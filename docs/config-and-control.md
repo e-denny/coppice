@@ -164,10 +164,12 @@ That is the trade: no schema, no sandbox, full power.
 
 ## 5. Configuration (D11, D141)
 
-**Status (D139, D141).**  The safe reader, the section schema and the declarative
-application are implemented and tested.  The evaluated Lisp config, hooks, advice and
-plugins are designed (D141) and are the next phase 6 items; the "implemented so far" note
-before §5.3 lists the boundary.  The rest of this section describes the target.
+**Status (D139, D141, D183).**  Implemented and tested: the evaluated Lisp config in
+`COPPICE-USER`, the section macros, the safe reader's checker (`--check-config`), the
+schema and atomic application, hooks, advice, the plugin loader, `reload-config` and
+`--debug-config`.  Not built yet, and said so where it matters: `define-command` and
+`(commands)`, `plugin-unload`, SIGHUP and inotify reload triggers, section-by-section
+diffing on reload, and `(rule ... :reapply t)`.
 
 ### 5.1 The file is Lisp, the way init.el is
 
@@ -178,10 +180,25 @@ reason: a configuration language with an escape hatch has the syntax of code and
 of neither, and a compositor whose state is an image should be as extensible as the editor
 whose state is an image.
 
-The declarative sections in §5.2 are functions and macros in `COPPICE.CONFIG`, not a
-separate language, so a file that only sets a layout and a few bindings still reads like
-data and is checked like it.  `COPPICE-USER` uses `COPPICE.CONFIG` and `COPPICE`, which is
-where the section forms and the commands come from.
+The declarative sections in §5.2 are macros in `COPPICE.CONFIG`, not a separate language,
+so a file that only sets a layout and a few bindings still reads like data and is checked
+like it.  `COPPICE-USER` uses `COPPICE.CONFIG` and imports the hooks, advice and plugin
+loader from `COPPICE.INIT`.
+
+A section macro records the form it was written as, without evaluating its arguments: in
+`(region main :groups ("1" "2"))`, `main` is a *name* and not a variable, which is what
+every document above means by a region name.  A section whose parts are computed asks for
+the recording explicitly:
+
+```lisp
+(defun panel-count () 2)
+(record-section (list 'layout :default :master :master-count (panel-count)))
+```
+
+Both end up as one form in one list, which the same schema checker reads, so a file may
+also wrap a section in `(when ...)` or build it with a helper function.  The evaluated file
+and a data file therefore meet the same checks; what differs is only how the forms got
+there.
 
 Reading and evaluation are separate steps, and that is what keeps the checker honest:
 
@@ -191,11 +208,11 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
   NIL, every `#` dispatch macro refused, a 512 KiB size cap, 32 levels of nesting, and line
   numbers.  It checks the syntax and every declarative form it can see, and it says that it
   did not run the code.  A clean check means the file is well formed, not that it works.
-- **A config error at startup is survivable.**  The form is reported with file and line and
-  the session continues on the previous configuration (or the defaults), because a
-  compositor that refuses to start over a typo is worse than one that starts and says what
-  is wrong.  `--debug-config` enters the debugger at the failing form instead, for a
-  terminal where a backtrace is what you want.
+- **A config error at startup is survivable.**  The file is reported, with the form when
+  the checker found it, and the session continues on the previous configuration (or the
+  defaults), because a compositor that refuses to start over a typo is worse than one that
+  starts and says what is wrong.  `--debug-config` lets the condition through instead, so a
+  terminal drops into the debugger at the failing form where a backtrace is what you want.
 
 ### 5.2 Shape
 
@@ -296,10 +313,12 @@ read and evaluate → collect the sections it registered → validate → resolv
 
 ### 5.5 Extending coppice: functions, redefinition, hooks and plugins
 
-**Status:** the design is accepted (D141, which supersedes D140's opt-in default and D11's
-read-as-data default).  The safe reader and the section checks exist (D139).  Evaluation,
-hooks, advice and the plugin loader are the next phase 6 items; this section describes what
-they will do.
+**Status:** implemented (D141, D183; supersedes D140's opt-in default and D11's read-as-data
+default).  What exists: evaluation in `COPPICE-USER`, the six hooks with `add-hook`,
+`remove-hook` and `run-hooks`, advice with `advise`/`unadvise`, `load-plugin`, and
+`(coppice:reload-config)`.  What does not: `define-command`/`(commands)`, `plugin-unload`,
+SIGHUP and inotify reload triggers, and per-section diffing on reload -- a reload re-checks
+the whole file and applies it whole.
 
 **One language, a few conventions.**  The file is Lisp.  The section forms are functions and
 macros in `COPPICE.CONFIG`, and `COPPICE-USER` uses that package and `COPPICE`, so a file may
@@ -316,13 +335,22 @@ be any mix of:
   a contract, not an archive entry.
 
 **Hooks.**  Events the compositor raises have hook variables, named with a `-hook` suffix,
-and `add-hook` (`:append` for order), `remove-hook` and `run-hooks` work on them.  The v1
-hooks are `startup-hook`, `config-reloaded-hook`, `window-mapped-hook`,
-`window-closed-hook`, `workspace-switched-hook` and `focus-changed-hook`.  A hook is how a
-plugin reacts to a window without redefining the function that placed it.
+and `add-hook` (`:append` for order), `remove-hook` and `run-hooks` work on them.  The hooks
+are `*startup-hook*`, `*config-reloaded-hook*`, `*window-mapped-hook*`,
+`*window-closed-hook*`, `*workspace-switched-hook*` and `*focus-changed-hook*`.  A hook is
+how a plugin reacts to a window without redefining the function that placed it.
 
-**Advice.**  `(advise 'switch-workspace 'around ...)` wraps a named function with `:before`,
-`:after` or `:around` code, and `unadvise` removes it.  Advice is for changing the behaviour
+The events are wired with the same `advise` a file gets: `cf:on-new-toplevel` for a mapped
+window, `cf:focus-surface` for a focus change, `coppice:switch-workspace` for a group
+switch, and the group's own `workspace-remove-window` for a window leaving it.  A hook
+function that signals is logged and the others still run, so one broken reaction cannot
+take the rest with it; `add-hook` keeps a function in a hook at most once, which is what
+makes a reload's repeated `add-hook` harmless.
+
+**Advice.**  `(advise 'coppice:switch-workspace :around ...)` wraps a named function with
+`:before`, `:after` or `:around` code, and `unadvise` removes it.  One piece of advice per
+position: advising the same position again replaces what was there, which is what a reload
+of the same file means, and `unadvise` gives the original function back.  Advice is for changing the behaviour
 of a function you do not own, including a built-in command.  For a documented generic, a
 `:before`, `:after` or `:around` method is the Lisp way and is preferred; advice is for the
 plain functions and commands that have no method dispatch.  It composes with redefinition in
@@ -350,8 +378,9 @@ risk.
 
 **When it runs.**  Command-line flags choose what must exist before anything else -- the
 output, its size, the workspace count -- and the session is created first.  The file is then
-evaluated form by form, before the first frame is presented, and `startup-hook` runs.  A
-definition takes effect on the next dispatch.
+evaluated form by form, its recorded sections checked, and applied; `startup-hook` runs once
+the session can draw and the configuration is in force.  A definition takes effect on the
+next dispatch.
 
 **Errors and reload.**  A form that signals is reported with file and line; the session
 continues on the previous configuration (or the defaults) unless `--debug-config` asked for

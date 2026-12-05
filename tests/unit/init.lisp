@@ -1,0 +1,413 @@
+;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
+;;;; SPDX-License-Identifier: GPL-3.0-or-later
+;;;;
+;;;; The evaluated configuration (D141): code in the file, hooks, advice and plugins.
+;;;;
+;;;; The config file is Lisp now, so these tests are about the bargain: the same file may
+;;;; define a function, compute a name and wrap a section in (when ...), the declarative
+;;;; sections still mean what they meant, and --check-config still refuses to evaluate
+;;;; anything.  The loader's report of a broken file, the debugger door, a reload and the
+;;;; plugin package are the other half.
+
+(in-package #:cl-user)
+
+(defpackage #:wayland.test.init
+  (:use #:cl #:rove)
+  (:local-nicknames (#:srv #:wayland.server)
+                    (#:scene #:cf.scene)
+                    (#:cf #:cf))
+  (:documentation "Tests for the evaluated configuration: code, hooks, advice, plugins."))
+
+(in-package #:wayland.test.init)
+
+;;; ---------------------------------------------------------------------------
+;;; Fixtures
+;;; ---------------------------------------------------------------------------
+
+(defvar *directory-counter* 0)
+
+(defun make-test-directory ()
+  (let ((path (format nil "/tmp/cl-wayland-init-test-~D-~D/"
+                      (get-universal-time) (incf *directory-counter*))))
+    (ensure-directories-exist path)
+    (wayland.ffi:chmod-path (string-right-trim "/" path) #o700)
+    path))
+
+(defun write-file (path text)
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede)
+    (format out "~A~%" text))
+  path)
+
+(defun with-directory (body)
+  (let ((directory (make-test-directory)))
+    (unwind-protect (funcall body directory)
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(defmacro with-test-directory ((directory) &body body)
+  `(with-directory (lambda (,directory) ,@body)))
+
+(defmacro with-coppice-session ((compositor &key config-path) &body body)
+  "A headless coppice session on a private socket, with a quiet server and no state file."
+  (let ((directory (gensym "DIRECTORY"))
+        (session (gensym "SESSION")))
+    `(let ((,directory (make-test-directory))
+           (srv:*log-level* :warn))
+       (unwind-protect
+            (let* ((,session (coppice:start :mode :headless
+                                            :width 400 :height 300
+                                            :display-name "coppice-init-test"
+                                            :runtime-dir ,directory
+                                            :state-file nil
+                                            :config-path ,config-path))
+                   (,compositor (coppice:session-compositor ,session)))
+              (unwind-protect (locally ,@body)
+                (coppice:stop ,session)))
+         (ignore-errors (uiop:delete-directory-tree (pathname ,directory)
+                                                    :validate t))))))
+
+(defun normalise (form)
+  "FORM with every symbol as its lower-case name, so two dialects can be compared.
+
+A recorded form carries the symbols of COPPICE-USER and a data file's carry
+COPPICE.CONFIG's; the checker compares names, and so does this."
+  (typecase form
+    (symbol (string-downcase (symbol-name form)))
+    (cons (mapcar #'normalise form))
+    (t form)))
+
+(defun clear-hooks ()
+  "Forget every hook a previous test installed, so one test cannot leak into another."
+  (dolist (variable '(coppice.init:*startup-hook*
+                      coppice.init:*config-reloaded-hook*
+                      coppice.init:*window-mapped-hook*
+                      coppice.init:*window-closed-hook*
+                      coppice.init:*workspace-switched-hook*
+                      coppice.init:*focus-changed-hook*))
+    (setf (symbol-value variable) nil)))
+
+;;; ---------------------------------------------------------------------------
+;;; The file is code
+;;; ---------------------------------------------------------------------------
+
+(deftest a-section-is-recorded-as-it-was-written
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(region main :groups (\"1\" \"2\"))")))
+      (multiple-value-bind (sections file) (coppice.init:eval-config-file path)
+        (ok (equal '(("region" "main" "groups" ("1" "2")))
+                   (mapcar #'normalise sections))
+            "a bare name stays a name, not a variable")
+        (ok (string= (namestring path) file))))))
+
+(deftest a-config-may-define-and-call-its-own-code
+  (with-test-directory (directory)
+    (let ((path (write-file
+                 (merge-pathnames "init.lisp" directory)
+                 "(defun panel-name () \"bar\")
+(defun panel-groups () (list \"1\" \"2\"))
+(region main :groups (\"1\" \"2\") :layout :dwindle)
+(record-section (list 'region (panel-name) :groups (panel-groups)))
+(when t (split :row 1/2 main bar))")))
+      (multiple-value-bind (sections file)
+          (coppice.init:eval-config-file path)
+        (declare (ignore file))
+        (ok (equal (normalise (first sections))
+                   '("region" "main" "groups" ("1" "2") "layout" "dwindle")))
+        (ok (equal (normalise (second sections))
+                   '("region" "bar" "groups" ("1" "2")))
+            "a computed name is a section like any other")
+        (ok (equal (normalise (third sections)) '("split" "row" 1/2 "main" "bar"))
+            "and code around a section changes when it is recorded, not how"))
+    ;; The definitions stay in COPPICE-USER, where the next load can call them.
+    (ok (fboundp (find-symbol "PANEL-NAME" "COPPICE-USER"))))))
+
+(deftest an-evaluated-file-and-a-data-file-meet-the-same-checker
+  (with-test-directory (directory)
+    (let* ((path (write-file (merge-pathnames "init.lisp" directory)
+                             "(layout :default :master :master-count 2)
+(region main :groups (\"1\" \"2\"))"))
+           (evaluated (coppice.init:load-config path :known-workspaces '("1" "2")))
+           (data (coppice:parse-config path :known-workspaces '("1" "2"))))
+      (ok (eql (coppice:config-section-count evaluated)
+               (coppice:config-section-count data))
+          "both paths count the same sections")
+      (ok (equal (coppice:config-default-layout evaluated)
+                 (coppice:config-default-layout data))
+          "and agree about what they mean")
+      (labels ((without-lines (regions)
+                 (mapcar (lambda (region)
+                           (let ((copy (copy-list region)))
+                             (remf copy :line)
+                             copy))
+                         regions)))
+        (ok (equal (without-lines (coppice:config-regions evaluated))
+                   (without-lines (coppice:config-regions data)))
+            "the same region descriptions, apart from a line number")))))
+
+(deftest check-config-still-refuses-code
+  (with-test-directory (directory)
+    (let ((reader-eval (write-file (merge-pathnames "eval.lisp" directory)
+                                   "(layout :default #.(progn 1 :master))")))
+      (multiple-value-bind (ok condition) (coppice:check-config reader-eval)
+        (ok (not ok) "the safe reader refuses #. and the rest")
+        (ok (search "#." (format nil "~A" condition))
+            "and says so in terms of the reader macro")))
+    ;; The same file evaluated is a config: the loaded path is code, by decision.
+    (let ((path (write-file (merge-pathnames "code.lisp" directory)
+                            "(defun my-layout () (list 'layout :default :master :master-count 3))
+(record-section (my-layout))")))
+      (let ((config (coppice.init:load-config path)))
+        (ok config "a file with code loads")
+        (ok (eq :master (getf (coppice:config-default-layout config) :type))
+            "and the answer its code computed is what the checker checked")))))
+
+(deftest a-broken-file-is-a-report-and-not-a-crash
+  (with-test-directory (directory)
+    (let* ((path (write-file (merge-pathnames "init.lisp" directory)
+                             "(layout :default :master)
+(undefined-function-here 1)"))
+           (coppice.init:*debug-config* nil))
+      (handler-case
+          (progn (coppice.init:load-config path)
+                 (ok nil "an undefined function must not load quietly"))
+        (coppice:config-error (condition)
+          (ok (string= (namestring path) (coppice:config-error-file condition))
+              "the report names the file")
+          (ok (search "UNDEFINED-FUNCTION" (coppice:config-error-detail condition))
+              "and what went wrong"))))))
+
+(deftest debug-config-lets-the-condition-through
+  (with-test-directory (directory)
+    (let* ((path (write-file (merge-pathnames "init.lisp" directory)
+                             "(undefined-function-here 1)"))
+           (coppice.init:*debug-config* t))
+      (handler-case
+          (progn (coppice.init:load-config path)
+                 (ok nil "the condition must not be swallowed"))
+        (coppice:config-error (condition)
+          (declare (ignore condition))
+          (ok nil "a raw error is what the debugger needs"))
+        (undefined-function ()
+          (ok t "an undefined function reaches the caller as itself"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Hooks
+;;; ---------------------------------------------------------------------------
+
+(deftest a-hook-keeps-its-functions-in-the-order-it-was-told
+  (clear-hooks)
+  (let ((calls '()))
+    (flet ((first-hook () (push :first calls))
+           (second-hook () (push :second calls)))
+      (coppice.init:add-hook 'coppice.init:*window-mapped-hook* #'first-hook)
+      (coppice.init:add-hook 'coppice.init:*window-mapped-hook* #'second-hook :append t)
+      (ok (equal (list #'first-hook #'second-hook)
+                 coppice.init:*window-mapped-hook*))
+      (coppice.init:run-hooks 'coppice.init:*window-mapped-hook*)
+      (ok (equal '(:second :first) calls) "a hook runs front to back")
+      ;; Adding the same function again moves it instead of duplicating it.
+      (coppice.init:add-hook 'coppice.init:*window-mapped-hook* #'first-hook)
+      (ok (equal (list #'first-hook #'second-hook)
+                 coppice.init:*window-mapped-hook*)
+          "a function is in a hook at most once")
+      (coppice.init:remove-hook 'coppice.init:*window-mapped-hook* #'first-hook)
+      (ok (equal (list #'second-hook) coppice.init:*window-mapped-hook*))
+      (setf calls nil)
+      (coppice.init:run-hooks coppice.init:*window-mapped-hook*)
+      (ok (equal '(:second) calls) "a hook value works as well as its symbol"))))
+
+(deftest one-bad-hook-does-not-silence-the-others
+  (clear-hooks)
+  (let ((ran nil))
+    (coppice.init:add-hook 'coppice.init:*startup-hook*
+                           (lambda (compositor)
+                             (declare (ignore compositor))
+                             (error "this hook is broken")))
+    (coppice.init:add-hook 'coppice.init:*startup-hook*
+                           (lambda (compositor)
+                             (declare (ignore compositor))
+                             (setf ran t))
+                           :append t)
+    (ok (= 1 (coppice.init:run-hooks 'coppice.init:*startup-hook* nil))
+        "the good hook ran and the broken one was reported")
+    (ok ran)))
+
+(deftest the-events-are-wired-to-their-hooks
+  (ok (coppice.init:advised-p 'cf:on-new-toplevel) "a window that maps")
+  (ok (coppice.init:advised-p 'cf:focus-surface) "a focus change")
+  (ok (coppice.init:advised-p 'coppice:switch-workspace) "a group switch")
+  (ok (coppice.init:advised-p 'coppice::workspace-remove-window) "a window that leaves"))
+
+;;; ---------------------------------------------------------------------------
+;;; Advice
+;;; ---------------------------------------------------------------------------
+
+(defun advice-test-function (value)
+  "A plain function for the advice tests: returns VALUE plus one."
+  (1+ value))
+
+(deftest advice-wraps-before-after-and-around
+  (unwind-protect
+       (let ((calls '()))
+         (coppice.init:advise 'advice-test-function :before
+                              (lambda (value)
+                                (push (list :before value) calls)))
+         (coppice.init:advise 'advice-test-function :after
+                              (lambda (value)
+                                (push (list :after value) calls)))
+         (ok (= 2 (advice-test-function 1)) "the original's answer comes back")
+         (ok (equal '((:after 1) (:before 1)) calls)
+             "after runs after the original, before runs before it")
+         (coppice.init:advise 'advice-test-function :around
+                              (lambda (original value)
+                                (push :around calls)
+                                (1+ (funcall original value))))
+         (setf calls nil)
+         (ok (= 3 (advice-test-function 1))
+             "the around advice may change the answer")
+         (ok (equal '((:after 1) :around (:before 1)) calls)
+             "the around advice wrapped the whole run"))
+    (coppice.init:unadvise 'advice-test-function))
+  (ok (not (coppice.init:advised-p 'advice-test-function)))
+  (ok (= 2 (advice-test-function 1)) "and the original is back"))
+
+(deftest advice-replaces-the-same-position
+  (unwind-protect
+       (progn
+         (coppice.init:advise 'advice-test-function :after (lambda (value) value))
+         (coppice.init:advise 'advice-test-function :after (lambda (value) value))
+         (ok (= 1 (length (gethash 'advice-test-function coppice.init::*advice*)))
+             "one piece per position, so a reload does not stack them"))
+    (coppice.init:unadvise 'advice-test-function))
+  (ok (signals (coppice.init:advise 'advice-test-function :sideways (lambda () nil)))
+      "a position that is not advice is refused"))
+
+;;; ---------------------------------------------------------------------------
+;;; Plugins
+;;; ---------------------------------------------------------------------------
+
+(deftest a-plugin-loads-into-its-own-package
+  (with-test-directory (directory)
+    (let* ((plugins (merge-pathnames "plugins/" directory))
+           (path (write-file (merge-pathnames "hello.lisp" plugins)
+                             "(defun hello () :from-the-plugin)
+(add-hook *startup-hook* (lambda (compositor) (declare (ignore compositor)) :waved))"))
+           (coppice.init:*plugin-path* plugins))
+      (clear-hooks)
+      (ok (equal path (coppice.init:load-plugin "hello")))
+      (let ((symbol (find-symbol "HELLO" "COPPICE.PLUGIN/HELLO")))
+        (ok symbol "the plugin's package exists")
+        (ok (eq :from-the-plugin (funcall symbol)) "and its function is there")
+        (ok (= 1 (length coppice.init:*startup-hook*))
+            "a plugin may add a hook like a configuration file"))
+      (ok (signals (coppice.init:load-plugin "no-such-plugin"))
+          "a name that does not exist is an error, not a silence"))))
+
+;;; ---------------------------------------------------------------------------
+;;; A session, a reload, and the hooks that fire
+;;; ---------------------------------------------------------------------------
+
+(deftest a-session-runs-its-startup-hook
+  (clear-hooks)
+  (let ((started nil)
+        (directory (make-test-directory)))
+    (unwind-protect
+         (progn
+           (coppice.init:add-hook 'coppice.init:*startup-hook*
+                                  (lambda (compositor) (setf started compositor)))
+           (let ((session (coppice:start :mode :headless :width 200 :height 150
+                                         :display-name "coppice-init-start"
+                                         :runtime-dir directory
+                                         :state-file nil :config-path nil)))
+             (unwind-protect
+                  (ok (eq (coppice:session-compositor session) started)
+                      "the hook saw the compositor the session started")
+               (coppice:stop session)))
+           (clear-hooks))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest a-window-maps-through-the-hook
+  (clear-hooks)
+  (with-coppice-session (compositor)
+    (let ((mapped nil))
+      (coppice.init:add-hook 'coppice.init:*window-mapped-hook*
+                             (lambda (surface compositor)
+                               (declare (ignore compositor))
+                               (setf mapped surface)))
+      (let* ((client (make-instance 'srv:client :id 501
+                                    :display (cf:compositor-display compositor)
+                                    :fd -1))
+             (surface (make-instance 'cf:cf-surface :client client :id 502
+                                                   :interface nil :version 1)))
+        (setf (srv:surface-owner surface)
+              (make-instance 'cf:cf-compositor :client client :id 503
+                                               :interface nil :version 1
+                                               :headless compositor)
+              (srv:surface-current-buffer surface)
+              (make-instance 'srv:shm-buffer :pool nil :offset 0 :width 4 :height 4
+                                             :stride 16 :format 0)
+              (srv:surface-mapped-p surface) t)
+        (cf:on-new-toplevel compositor surface)
+        (ok (eq surface mapped) "a window that maps runs the hook")))))
+
+(deftest a-reload-applies-the-new-file-and-runs-its-hook
+  (clear-hooks)
+  (let ((directory (make-test-directory))
+        (path nil)
+        (reloaded nil))
+    (unwind-protect
+         (progn
+           (setf path (write-file (merge-pathnames "init.lisp" directory)
+                                  "(layout :default :master :master-count 2)"))
+           (let ((session (coppice:start :mode :headless :width 400 :height 300
+                                         :display-name "coppice-init-reload"
+                                         :runtime-dir directory
+                                         :state-file nil :config-path path)))
+             (unwind-protect
+                  (let ((compositor (coppice:session-compositor session)))
+                    (ok (= 2 (coppice:master-count
+                              (coppice:workspace-layout
+                               (coppice:current-workspace compositor))))
+                        "the session started on the file's layout")
+                    (coppice.init:add-hook
+                     'coppice.init:*config-reloaded-hook*
+                     (lambda (compositor config)
+                       (declare (ignore compositor))
+                       (setf reloaded config)))
+                    (write-file path "(layout :default :master :master-count 4)")
+                    (let ((config (coppice:reload-config compositor)))
+                      (ok config "the reload returns the new configuration")
+                      (ok (eq config reloaded) "and the hook saw it")
+                      (ok (= 4 (coppice:master-count
+                                (coppice:workspace-layout
+                                 (coppice:current-workspace compositor))))
+                          "the new layout is in force")))
+               (coppice:stop session)))
+           (clear-hooks))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest a-reload-that-does-not-validate-changes-nothing
+  (clear-hooks)
+  (let ((directory (make-test-directory))
+        (path nil))
+    (unwind-protect
+         (progn
+           (setf path (write-file (merge-pathnames "init.lisp" directory)
+                                  "(layout :default :master :master-count 2)"))
+           (let ((session (coppice:start :mode :headless :width 400 :height 300
+                                         :display-name "coppice-init-bad-reload"
+                                         :runtime-dir directory
+                                         :state-file nil :config-path path)))
+             (unwind-protect
+                  (let ((compositor (coppice:session-compositor session)))
+                    (write-file path "(layout :default :master :master-count 0)")
+                    (ok (signals (coppice:reload-config compositor)
+                                 'coppice:config-error)
+                        "a bad file is refused")
+                    (ok (= 2 (coppice:master-count
+                              (coppice:workspace-layout
+                               (coppice:current-workspace compositor))))
+                        "and the session keeps the configuration it had"))
+               (coppice:stop session))))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))

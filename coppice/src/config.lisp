@@ -1389,15 +1389,35 @@ forms the file has at the top level and not for the ones inside them."
   (copy-list (cdr (assoc output alist :test #'equal))))
 
 (defun parse-config (path &key known-workspaces)
-  "Read and check the configuration at PATH and return a CONFIG.
+  "Read and check the configuration at PATH as data and return a CONFIG.
 
 KNOWN-WORKSPACES, when non-NIL, is the list of group names that will exist before the
 file is applied; a group named by the file must be one of them, or one the file declares
 in a region or group section.  Nothing is applied.  Signals CONFIG-ERROR for a missing
 file or any invalid form, including a region tree that does not place every region
-exactly once."
+exactly once.
+
+This is the safe path -- the reader, the schema and no evaluation -- and
+COPPICE.INIT:CHECK-CONFIG-FILE is what --check-config calls.  A session's own
+configuration goes through COPPICE.INIT:LOAD-CONFIG, which evaluates the file and hands
+the forms it recorded to CHECK-CONFIG-FORMS, below."
   (multiple-value-bind (forms lines) (config:read-config-file path)
-    (let* ((file (namestring (pathname path)))
+    (check-config-forms forms lines (namestring (pathname path))
+                        :known-workspaces known-workspaces)))
+
+(defun check-config-forms (forms lines file &key known-workspaces)
+  "Check FORMS -- a configuration's sections -- and return a CONFIG.
+
+LINES is one line number (or NIL) per form, which is what a data file's reader records and
+what an evaluated file's loader cannot: an evaluated form is reported with its file and
+itself rather than with a line.  FILE is the namestring for the report.  KNOWN-WORKSPACES
+is as PARSE-CONFIG's.
+
+Both config dialects end here: SAFE-PARSE-CONFIG reads a file as data first, and
+COPPICE.INIT:LOAD-CONFIG evaluates one and collects the forms it recorded.  The schema
+and the referential checks are therefore the same code in both cases."
+  (setf lines (or lines (make-list (length forms) :initial-element nil)))
+  (let* ((file file)
            (known-workspaces (and known-workspaces
                                   (union known-workspaces
                                          (declared-group-names forms)
@@ -1549,7 +1569,7 @@ exactly once."
                                :expected (region-names declared)
                                :hint (closest-from (car reference) (region-names declared))))))
             (make-instance 'config
-                           :path (pathname path)
+                           :path (pathname file)
                            :default-layout default-layout
                            :workspace-layouts (nreverse workspace-layouts)
                            :regions (sections-of regions nil)
@@ -1561,7 +1581,7 @@ exactly once."
                            :decoration decoration
                            :idle idle
                            :bindings (nreverse bindings)
-                           :section-count count)))))))
+                           :section-count count))))))
 
 (defun default-config-file (&key (config-home (uiop:getenv "XDG_CONFIG_HOME")))
   "The configuration file to use when none is named.
@@ -1573,21 +1593,6 @@ directory specification says.  Returns a pathname."
    (uiop:ensure-directory-pathname
     (or (and config-home (plusp (length config-home)) config-home)
         (merge-pathnames ".config/" (user-homedir-pathname))))))
-
-(defun load-config-for-start (path workspace-count)
-  "The CONFIG a session should start with, or NIL for the built-in defaults.
-
-PATH is a pathname, a string, :DEFAULT or NIL.  :DEFAULT reads DEFAULT-CONFIG-FILE and
-answers NIL when it does not exist, so a session without a config file starts on the
-defaults; NIL means no file at all; any other path must exist and be valid.  WORKSPACE-COUNT is how many
-workspaces the session will create, for the referential check."
-  (cond
-    ((eq path :default)
-     (let ((default (default-config-file)))
-       (when (probe-file default)
-         (parse-config default :known-workspaces (workspace-names workspace-count)))))
-    ((null path) nil)
-    (t (parse-config path :known-workspaces (workspace-names workspace-count)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Applying

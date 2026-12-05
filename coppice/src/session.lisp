@@ -135,7 +135,7 @@ session with no configuration file at all.
 Signals an error, after tearing down anything it had already opened, when the parent
 is missing, the seat is refused, or the screen cannot be programmed."
   (let* ((state-path (if (eq state-file :default) (default-state-file) state-file))
-         (config (load-config-for-start config-path workspace-count)))
+         (config (coppice.init:config-for-start config-path workspace-count)))
     (let ((session
            (ecase mode
       (:headless
@@ -238,6 +238,9 @@ is missing, the seat is refused, or the screen cannot be programmed."
       (when config
         (apply-config (session-compositor session) config))
       (setf *session* session)
+      ;; Startup hooks run once the session can draw and its configuration is in force:
+      ;; a hook that maps a window or reads a workspace should see both.
+      (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
       session)))
 
 (defun advance (session &key (timeout 0.05))

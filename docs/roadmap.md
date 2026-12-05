@@ -543,15 +543,17 @@ Core
 - [x] config checker: a safe reader (every `#` macro refused, dedicated package, size and
       depth caps, line index) and a per-section schema with suggestions and referential
       checks, used by `--check-config` (D139)
-- [ ] lisp config (D141): `init.lisp` evaluated in `COPPICE-USER`, the section forms as
-      functions and macros, startup diagnostics that report and recover to the previous
-      state, and `--debug-config`
-- [ ] hooks and advice: `add-hook`/`remove-hook`/`run-hooks` with the v1 hook set, and
-      `advise`/`unadvise` for registered commands and documented generics
-- [ ] plugins: `(load-plugin ...)`, `*plugin-path*`, an ASDF system in the plugin
-      directory, one package per plugin and `plugin-unload`
-- [ ] config reload: inotify watcher + SIGHUP + `(reload-config)`, diff-then-apply for
-      sections and re-evaluation for code, with state rolling back and definitions not
+- [x] lisp config (D141, D183): `init.lisp` evaluated in `COPPICE-USER`, the sections as
+      macros that record their form (`record-section` for a computed one), startup
+      diagnostics that report and recover, and `--debug-config`
+- [x] hooks and advice: `add-hook`/`remove-hook`/`run-hooks` with the six hooks (startup,
+      reload, window map/close, group switch, focus), wired to their events with advice,
+      and `advise`/`unadvise` (one piece per position)
+- [x] plugins: `(load-plugin ...)`, `*plugin-path*`, one package per plugin.  *Not yet:* an
+      ASDF system offered from the plugin directory and `plugin-unload`
+- [x] config reload: `(coppice:reload-config)`, re-evaluation of code and a checked,
+      atomic application of the sections, with a bad file leaving the running state in
+      force.  *Not yet:* an inotify watcher, SIGHUP, and per-section diffing
 - [x] config tooling: `(current-config)`, `(config-schema)` (D139)
 - [ ] migration table from Umbriel's TOML keys
 - [ ] `define-command` and `(commands)`, layout subclasses as the geometry extension point,

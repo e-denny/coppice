@@ -33,6 +33,7 @@
   --config PATH         the configuration file
                         (default $XDG_CONFIG_HOME/coppice/init.lisp)
   --check-config [PATH] validate the configuration (or PATH) and exit; nothing starts
+  --debug-config         let a configuration error into the debugger (a terminal)
   --help                this text
 
 With no mode, coppice nests when WAYLAND_DISPLAY names a live compositor and runs
@@ -131,6 +132,10 @@ for --state-file turns the state file off.  Returns :HELP when --help was given.
                                (not (char= #\- (char next 0))))
                       (setf check-path next)
                       (skip))))
+                 ((string= argument "--debug-config")
+                  ;; Set before START, so a failure while reading or evaluating the file
+                  ;; reaches the debugger instead of being reported.
+                  (setf coppice.init:*debug-config* t))
                  ((string= argument "--help") (setf help t))
                  (t (error "unknown option ~S" argument)))))
     (cond

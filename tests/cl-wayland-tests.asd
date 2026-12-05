@@ -80,6 +80,7 @@
                              (:file "buffer-lifetime")
                              (:file "screencopy")
                              (:file "multi-output")
+                             (:file "init")
                              (:file "activation-toplevels")
                              (:file "session-lock")
                              (:file "tinywl")

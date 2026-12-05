@@ -5,7 +5,11 @@
 
 (defpackage #:coppice.config
   (:use #:cl)
-  (:export #:read-config-file #:proper-list-p)
+  (:export #:read-config-file #:proper-list-p
+           ;; the sections, as macros, for a file evaluated in COPPICE-USER (D141)
+           #:section
+           #:layout #:workspace-layout #:region #:split #:group #:output
+           #:decoration #:rule #:layer-rule #:bind #:idle)
   (:documentation
    "The package configuration forms are read into.
 
@@ -13,6 +17,8 @@ Configuration is data, not code: the reader interns every symbol here, and a for
 such as (bind ... (quit)) is inspected and executed by COPPICE rather than evaluated
 by the Lisp reader.  Keeping the symbols in their own package is what makes that
 possible without polluting the compositor's namespace."))
+
+(in-package #:cl-user)
 
 (defpackage #:coppice
   (:use #:cl)
@@ -124,10 +130,12 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:cursor-shape-for-edges
    #:default-config-file
    #:parse-config
+   #:check-config-forms
    #:check-config
    #:report-config-check
    #:apply-config
    #:current-config
+   #:reload-config
    #:config-schema
    ;; outputs, regions and workspaces
    #:coppice-output
@@ -423,3 +431,94 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:stacking
    #:make-stacking-layout
    #:stacking-step))
+
+;;;; The evaluated configuration's packages (D141).
+;;;;
+;;;; COPPICE.INIT holds the hooks, advice and plugin loading; COPPICE-USER is where a
+;;;; configuration file is evaluated.  They are defined here, after COPPICE, because
+;;;; COPPICE.INIT imports the compositor's checker and COPPICE-USER uses COPPICE.CONFIG --
+;;;; and because the section macros at the bottom of this file name RECORD-SECTION, which
+;;;; the reader must be able to intern.
+
+(defpackage #:coppice.init
+  (:use #:cl)
+  (:import-from #:coppice
+                #:check-config-forms
+                #:check-config
+                #:config-error)
+  (:import-from #:coppice.config
+                #:read-config-file)
+  (:documentation
+   "The evaluated configuration: COPPICE-USER, its hooks, advice and plugin loading.
+
+LOAD-CONFIG evaluates a file in COPPICE-USER and returns the CONFIG the checker made of the
+forms it recorded.  Everything else here is what a configuration file may call.")
+  (:export
+   #:load-config
+   #:eval-config-file
+   #:config-for-start
+   #:reload-config-for
+   #:record-section
+   #:*sections*
+   #:*config-file*
+   #:*debug-config*
+   #:*startup-hook*
+   #:*config-reloaded-hook*
+   #:*window-mapped-hook*
+   #:*window-closed-hook*
+   #:*workspace-switched-hook*
+   #:*focus-changed-hook*
+   #:add-hook
+   #:remove-hook
+   #:run-hooks
+   #:advise
+   #:unadvise
+   #:advised-p
+   #:load-plugin
+   #:*plugin-path*
+   #:plugin-package))
+
+(defpackage #:coppice-user
+  (:use #:cl #:coppice.config)
+  (:import-from #:coppice.init
+                #:record-section
+                #:add-hook #:remove-hook #:run-hooks
+                #:advise #:unadvise #:advised-p
+                #:load-plugin #:*plugin-path*
+                #:*startup-hook* #:*config-reloaded-hook*
+                #:*window-mapped-hook* #:*window-closed-hook*
+                #:*workspace-switched-hook* #:*focus-changed-hook*)
+  (:documentation
+   "The package a configuration file is read and evaluated in.
+
+Sections come from COPPICE.CONFIG; hooks, advice and plugins from COPPICE.INIT.  A file
+that needs the compositor's commands writes its own IMPORT-FROM, or calls them with the
+package prefix; a function it defines stays here, where the next load can call it."))
+
+(in-package #:coppice.config)
+
+;;;; The sections as macros (D141).
+;;;;
+;;;; A configuration evaluated in COPPICE-USER writes (region main :groups ("1")) and gets
+;;;; a recorded form: the arguments are not evaluated, because MAIN is a name and not a
+;;;; variable, and a dialect in which a bare name had to be quoted would be a data format
+;;;; wearing Lisp's clothes.  A section whose parts are computed calls
+;;;; COPPICE.INIT:RECORD-SECTION instead, which is one line and says what it is doing.
+;;;; The expansion is a quoted list, so the checker sees exactly the form the file wrote.
+
+(defmacro section (name &rest arguments)
+  "Record (NAME . ARGUMENTS), unevaluated, as a configuration section."
+  `(coppice.init:record-section ',(cons name arguments)))
+
+(defmacro layout (&rest arguments) `(coppice.init:record-section ',(cons 'layout arguments)))
+(defmacro workspace-layout (&rest arguments)
+  `(coppice.init:record-section ',(cons 'workspace-layout arguments)))
+(defmacro region (&rest arguments) `(coppice.init:record-section ',(cons 'region arguments)))
+(defmacro split (&rest arguments) `(coppice.init:record-section ',(cons 'split arguments)))
+(defmacro group (&rest arguments) `(coppice.init:record-section ',(cons 'group arguments)))
+(defmacro output (&rest arguments) `(coppice.init:record-section ',(cons 'output arguments)))
+(defmacro decoration (&rest arguments) `(coppice.init:record-section ',(cons 'decoration arguments)))
+(defmacro rule (&rest arguments) `(coppice.init:record-section ',(cons 'rule arguments)))
+(defmacro layer-rule (&rest arguments) `(coppice.init:record-section ',(cons 'layer-rule arguments)))
+(defmacro bind (&rest arguments) `(coppice.init:record-section ',(cons 'bind arguments)))
+(defmacro idle (&rest arguments) `(coppice.init:record-section ',(cons 'idle arguments)))

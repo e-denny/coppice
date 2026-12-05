@@ -31,6 +31,10 @@ and a control surface that is just the running Lisp image."
                (:file "src/drag")
                (:file "src/overview")
                (:file "src/config")
+               ;; The evaluated configuration: COPPICE-USER, its section macros' recording,
+               ;; hooks and advice (D141).  After CONFIG, because it hands the forms it
+               ;; collects to the checker, and before SESSION, which loads with it.
+               (:file "src/init")
                (:file "src/lock")
                (:file "src/logind")
                (:file "src/session")

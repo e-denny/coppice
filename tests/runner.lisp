@@ -64,6 +64,7 @@
     wayland.test.buffer-lifetime
     wayland.test.screencopy
     wayland.test.multi-output
+    wayland.test.init
     wayland.test.activation-toplevels
     wayland.test.session-lock
     wayland.test.tinywl

@@ -244,8 +244,13 @@ What exists:
   (D157) -- Alt+j and Alt+k walk the windows, Alt along with 1-9 switches group, a closed
   window's frame is given back, and the current group per output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
-  configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`) is read with every `#` reader
-  macro disabled and checked against a schema before anything is applied: `layout`,
+  configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`) is *evaluated* Lisp, the way
+  `init.el` is (D141, D183): the sections are macros that record their form, so a file may
+  also define functions, compute a section with `record-section`, add hooks
+  (`*startup-hook*`, `*window-mapped-hook*`, `*focus-changed-hook*` and three more),
+  advise a command, or load a plugin; `(coppice:reload-config)` re-reads it, while
+  `--check-config` still reads the file as data with every `#` reader macro disabled and
+  checks it without evaluating anything.  `layout`,
   `workspace-layout`, `region`, `split`, `group`, `decoration`, `rule` and `bind`
   sections are supported
   today --
