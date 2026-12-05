@@ -1700,6 +1700,53 @@ the hardware positions a plane in."
   (atomic-set-plane device request plane-id "CRTC_W" crtc-width)
   (atomic-set-plane device request plane-id "CRTC_H" crtc-height))
 
+(defun drm-connector-dpms (device connector-id)
+  "CONNECTOR-ID's DPMS property as two values: its id and its name-to-value table.
+
+NIL when the connector has no DPMS property, which is a driver that does not offer
+one rather than an error.  Reading it is what makes the write speak the kernel's words:
+the property is an enum whose values are the driver's, so `On' and `Off' are looked up
+rather than assumed to be 0 and 1."
+  (let ((property-id (drm-property-id device connector-id "DPMS"
+                                      :object-type +drm-mode-object-connector+)))
+    (when property-id
+      (let ((detail (drm-property-description device property-id)))
+        (when detail
+          (values property-id (getf detail :enums)))))))
+
+(defun dpms-enum-value (enums on-p)
+  "The value ENUMS gives DPMS `On' (ON-P true) or `Off', or NIL when it has neither.
+
+The DPMS property is an enum, and which number means `off' is the driver's business:
+some drivers number `On' 0, others number it last.  Looking the name up is the only
+translation that does not guess."
+  (cdr (assoc (if on-p "On" "Off") enums :test #'string-equal)))
+
+(defun drm-set-connector-dpms (device connector-id on-p)
+  "Turn CONNECTOR-ID's output on (ON-P true) or off with one atomic commit.
+
+Returns the value it wrote, or NIL when the connector has no DPMS property.  Signals
+DRM-ERROR when the card refuses the commit; a caller that cannot afford a condition --
+a blank on a card that has just been replugged -- wraps it.
+
+The commit names only the connector's DPMS property, so the CRTC keeps its mode, its
+framebuffer and its plane: what changes is whether the output drives a signal.  That is
+what makes waking cheap -- there is nothing to re-program -- and it is why this is not
+the same thing as closing the scanout."
+  (multiple-value-bind (property-id enums) (drm-connector-dpms device connector-id)
+    (cond
+      ((null property-id) nil)
+      (t
+       (let ((value (dpms-enum-value enums on-p)))
+         (unless value
+           (drm-failed (format nil "connector ~D's DPMS property has no ~A value"
+                               connector-id (if on-p "On" "Off"))
+                       :errno nil :path (drm-device-path device)))
+         (with-atomic-request (request device)
+           (atomic-set-connector device request connector-id "DPMS" value)
+           (atomic-commit device request 0))
+         value)))))
+
 (defun atomic-commit (device request flags &key user-data)
   "Commit REQUEST.  Signals DRM-ERROR carrying the kernel's errno when it refuses.
 

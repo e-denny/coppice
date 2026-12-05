@@ -4048,6 +4048,78 @@ once per frame: ~S" (cursor-plane-calls scanout)))
                               (reverse (cursor-plane-calls scanout))))
         "and the run can read both pictures out of the log")))
 
+;;; ---------------------------------------------------------------------------
+;;; DPMS: a blank that stops driving the connector
+;;; ---------------------------------------------------------------------------
+
+(defun make-power-output (compositor-device &key (atomic-p t))
+  "A VT output with a screen on it and a scanout that may or may not be atomic."
+  (let* ((connector (drm::%make-drm-connector :id 57 :name "HDMI-A-1"))
+         (scanout (make-instance 'drm:drm-scanout
+                                 :device compositor-device :crtc-id 108
+                                 :connector connector :mode nil
+                                 :buffers (vector) :atomic-p atomic-p))
+         (output (make-instance 'vt:vt-output :session nil :path "nowhere")))
+    (setf (vt::vt-output-scanout output) scanout)
+    output))
+
+(deftest a-blank-switches-the-connector-s-signal-off-and-back-on
+  (let* ((device (new-screen-device))
+         (output (make-power-output device))
+         (calls '())
+         (vt:*dpms-setter* (lambda (device connector-id on-p)
+                             (push (list connector-id on-p) calls)
+                             3)))
+    (ok (vt:vt-output-set-power output nil)
+        "an atomic screen on our VT is switched off")
+    (ok (vt:vt-output-set-power output t)
+        "and on again")
+    (ok (equal '((57 t) (57 nil)) calls)
+        "both commits named the connector and asked the right way")))
+
+(deftest a-legacy-screen-is-not-switched-off
+  (let* ((device (new-screen-device))
+         (output (make-power-output device :atomic-p nil))
+         (calls '())
+         (vt:*dpms-setter* (lambda (device connector-id on-p)
+                             (declare (ignore device connector-id on-p))
+                             (push :called calls)
+                             3)))
+    (ok (null (vt:vt-output-set-power output nil))
+        "a legacy CRTC has no atomic DPMS here, so the frame is the blank")
+    (ok (null calls) "and the card is not asked")))
+
+(deftest a-screen-we-do-not-own-is-not-switched-off
+  (let* ((device (new-screen-device))
+         (output (make-power-output device))
+         (calls '())
+         (vt:*dpms-setter* (lambda (device connector-id on-p)
+                             (declare (ignore device connector-id on-p))
+                             (push :called calls)
+                             3)))
+    (setf (vt::vt-output-scanout output) nil)
+    (ok (null (vt:vt-output-set-power output nil))
+        "a VT switched away has no screen to switch")
+    (ok (null calls))))
+
+(deftest a-card-that-refuses-the-switch-keeps-the-blank
+  (let* ((device (new-screen-device))
+         (output (make-power-output device))
+         (vt:*dpms-setter* (lambda (device connector-id on-p)
+                             (declare (ignore device connector-id on-p))
+                             (error 'drm:drm-error :operation 'queue-flip :errno 22
+                                                    :path "nowhere"))))
+    (ok (null (vt:vt-output-set-power output nil))
+        "a refusal is answered, not signalled, so an idle blank cannot fail")))
+
+(deftest the-dpms-property-is-read-in-the-driver-s-words
+  (ok (= 1 (drm:dpms-enum-value '(("On" . 1) ("Standby" . 2) ("Off" . 3)) t))
+      "On is the value the driver gave it")
+  (ok (= 3 (drm:dpms-enum-value '(("On" . 1) ("Standby" . 2) ("Off" . 3)) nil))
+      "and Off is its own number, not zero by assumption")
+  (ok (null (drm:dpms-enum-value '(("Standby" . 2)) t))
+      "a table with no On is nothing to write"))
+
 (deftest the-cursor-commit-shows-the-buffer-it-was-given
   ;; D127's first run on card1: 616 frames of `cursor=frame`, `cursorplane=0`,
   ;; `cursorerr=0`, `cursorbuf=1` -- and no refusal in the log to explain any of it.

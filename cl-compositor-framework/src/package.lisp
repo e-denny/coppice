@@ -1064,6 +1064,9 @@ card would have been given.")
    #:+drm-mode-object-connector+
    #:+drm-mode-object-plane+
    #:drm-scanout-atomic-p
+   #:drm-connector-dpms
+   #:dpms-enum-value
+   #:drm-set-connector-dpms
    #:drm-scanout-atomic-note
    #:drm-scanout-plane
    #:drm-scanout-cursor-plane
@@ -1621,6 +1624,8 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-target
    #:compositor-frame-count
    #:compositor-frame-preparer
+   #:compositor-output-power
+   #:call-output-power
    #:compositor-frame-presenter
    #:compositor-dirty-p
    #:write-frame-png
@@ -1657,6 +1662,8 @@ frame at a time, remembers what each buffer may still be trusted to hold, answer
 hotplug or a resume as a question a compositor asks, and can log a line per frame to
 the console.")
   (:export
+   #:vt-output-set-power
+   #:*dpms-setter*
    ;; The output
    #:vt-output
    #:open-vt-output
@@ -2030,6 +2037,8 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:inject-pointer-button
                 #:inject-pointer-axis
                 #:compositor-frame-count
+                #:compositor-output-power
+                #:call-output-power
                 #:compositor-dirty-p
                 #:cf-surface
                 #:cf-compositor
@@ -2294,6 +2303,8 @@ defines it.")
    #:resume-input
    #:input-driver-open-fds
    #:compositor-frame-count
+   #:compositor-output-power
+   #:call-output-power
    #:write-png
    #:write-frame-png
    ;; The font and the switcher

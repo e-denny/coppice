@@ -15,11 +15,12 @@
 ;;;; timestamp instead of sleeping, and the reactor timer is only the thing that calls it
 ;;;; on the monotonic clock in a running session.
 ;;;;
-;;;; Two things deliberately do not happen here.  A blank is a black frame, not DPMS:
-;;;; the output keeps scanning it out, because turning a card's output off and on again
-;;;; is the backend's business and no backend offers it yet.  And a lock is a client's,
-;;;; so the timeout asks REQUEST-SESSION-LOCK: the framework cannot hold the session
-;;;; itself, and a compositor names the program that will.
+;;;; The blank itself is a black frame: the output keeps scanning it out, because a frame
+;;;; is the one thing every backend can do.  A backend that can also stop driving the
+;;;; connector offers COMPOSITOR-OUTPUT-POWER, and the blank asks it after the frame is on
+;;;; the screen while waking asks it before the frame is drawn (D182).  And a lock is a
+;;;; client's, so the timeout asks REQUEST-SESSION-LOCK: the framework cannot hold the
+;;;; session itself, and a compositor names the program that will.
 
 (in-package #:cf.backend.headless)
 
@@ -140,6 +141,18 @@ screen had been blank, NIL otherwise."
       (progn (unblank-outputs compositor) t)
       nil))
 
+(defun call-output-power (compositor on-p)
+  "Ask the backend to switch the output's signal ON-P, or off; return true when it did.
+
+This is the one part of a blank a compositor cannot do with pixels: a card can stop
+driving a connector, and the monitor then says so instead of showing a black picture.
+The hook is the backend's because the card is; a compositor without one -- headless,
+nested -- answers NIL, and its blank remains the black frame it drew.  A backend that
+refuses or cannot (a legacy CRTC, a screen that is not ours) answers NIL for the same
+reason: the frame is still the blank."
+  (let ((hook (compositor-output-power compositor)))
+    (and hook (funcall hook compositor on-p) t)))
+
 (defun blank-outputs (compositor)
   "Blank COMPOSITOR's screen until it is used again, and return COMPOSITOR.
 
@@ -152,7 +165,11 @@ on it is a screen somebody is looking at."
   (hide-cursor compositor :blank)
   (invalidate-output compositor)
   (srv:log-message :debug "idle: the screen is blank")
+  ;; The frame first: a card that stops driving its connector while the previous frame
+  ;; is still in flight would leave the screen showing what it had, and a blank that
+  ;; arrives before its pixels is not a blank.
   (render-frame compositor)
+  (call-output-power compositor nil)
   compositor)
 
 (defun unblank-outputs (compositor)
@@ -163,6 +180,9 @@ about is the blank one and this frame's items are back."
   (when (compositor-idle-blanked-p compositor)
     (setf (compositor-idle-blanked-p compositor) nil)
     (show-cursor compositor :blank)
+    ;; The signal first: the waking frame is about to be drawn, and an output switched
+    ;; on afterwards would show its first frames late.
+    (call-output-power compositor t)
     (invalidate-output compositor)
     (srv:log-message :debug "idle: the screen is awake")
     (request-frame compositor))

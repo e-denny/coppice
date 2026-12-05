@@ -842,8 +842,10 @@ a tab out of a frame, and rich text in a title.
   locked (D173).
 - **A blank** paints the screen the blank's own opaque colour (black), hides the pointer and
   gives every mapped client its buffer and frame callback back, so nothing stalls.  Input
-  wakes it with one full frame.  It is black pixels, not a monitor turned off: DPMS belongs
-  to a backend that does not offer it yet.
+  wakes it with one full frame.  A backend that can also stop driving the connector does so
+  -- the VT backend switches the connector's DPMS property off after the black frame is on
+  the screen and on again before the waking frame (D182); headless and nested sessions keep
+  the black frame, which is the whole blank there.
 - **An idle inhibitor** — a client such as a video player that asked the output not to blank
   or lock — keeps the session awake and wakes a blanked screen; the countdown restarts from
   the moment the last inhibitor went away.

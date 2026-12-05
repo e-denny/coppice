@@ -187,6 +187,12 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; gained) and DAMAGE (what this frame had to paint): a frame can gain nothing,
    ;; paint nothing, and still have copied a frame's worth of pixels.
    (frame-copy :initform nil :accessor compositor-frame-copy)
+   ;; A backend's way to switch the output's signal off and on again: called with TRUE
+   ;; to wake and NIL to blank, after the blank frame is on the screen and before the
+   ;; waking frame is drawn.  NIL when the backend has no such switch, which is the
+   ;; headless and nested case: there, a blank is exactly the black frame.
+   (output-power :initarg :output-power :initform nil
+                 :accessor compositor-output-power)
    ;; A third hook a backend may supply: given the target and what this frame will
    ;; paint, repair the part of the buffer's debt the paint will *not* cover -- for the
    ;; VT backend, by copying it out of the other scanout buffer.  It runs after the

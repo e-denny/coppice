@@ -229,6 +229,37 @@ compositor with more globals would change."
       (ok (not (cf:compositor-idle-blanked-p compositor)))
       (ok (cf:compositor-cursor-visible-p compositor) "and the pointer comes back"))))
 
+(deftest a-blank-asks-the-backend-to-switch-the-signal-off
+  (with-idle-compositor (compositor)
+    (let ((calls '()))
+      (setf (cf:compositor-output-power compositor)
+            (lambda (compositor on-p)
+              (declare (ignore compositor))
+              (push on-p calls)
+              t))
+      (cf:set-idle-policy compositor :blank 10)
+      (let ((start (start compositor)))
+        (ok (eq :blanked (cf:idle-tick compositor (+ start 11))))
+        (ok (equal '(nil) calls) "the blank switched the signal off")
+        (ok (= #xFF000000 (cf:frame-pixel compositor 40 40))
+            "and the black frame was drawn before the hook ran")
+        (cf:note-input-activity compositor)
+        (ok (equal '(t nil) calls) "waking switched it on again")
+        ;; Waking with nothing to wake must not touch the card.
+        (cf:note-input-activity compositor)
+        (ok (equal '(t nil) calls) "an awake screen asks for nothing")))))
+
+(deftest a-backend-that-cannot-switch-the-signal-still-blanks
+  (with-idle-compositor (compositor)
+    (setf (cf:compositor-output-power compositor) (lambda (compositor on-p)
+                                                   (declare (ignore compositor on-p))
+                                                   nil))
+    (cf:set-idle-policy compositor :blank 10)
+    (let ((start (start compositor)))
+      (ok (eq :blanked (cf:idle-tick compositor (+ start 11)))
+          "the frame is the blank when the card has no switch")
+      (ok (= #xFF000000 (cf:frame-pixel compositor 40 40))))))
+
 (deftest the-idle-timer-drives-the-clock
   (with-idle-compositor (compositor)
     (let ((cf.backend.headless::*idle-tick-interval* 0.01))

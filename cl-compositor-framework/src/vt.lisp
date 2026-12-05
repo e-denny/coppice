@@ -2136,6 +2136,41 @@ the answer is NIL and the debt is painted, which is slower and always correct."
                                                (vt-output-current-frame output)
                                                region))))))))
 
+(defparameter *dpms-setter* nil
+  "The call that switches one connector's DPMS, or NIL for the real one.
+
+A function of (device connector-id on-p), answering the value it wrote or NIL when the
+connector has no DPMS property.  A test replaces it to record what a blank asked for
+without a card; a session leaves it NIL and gets DRM:DRM-SET-CONNECTOR-DPMS.")
+
+(defun vt-output-set-power (output on-p)
+  "Switch OUTPUT's connector ON-P, or off with it; return true when the card did.
+
+Only a screen this session still owns is switched: a VT switched away from, a pulled
+cable and a card that fell back to the legacy path all answer NIL, and the blank frame is
+then the whole blank.  A refusal from the card is logged and answered with NIL for the
+same reason: an idle blank must not turn into an error a person has to read.
+
+The commit names the connector's DPMS property and nothing else, so the mode, the
+framebuffer and the plane stay programmed and waking costs one more commit.  Returns true
+when the output's signal was changed."
+  (let ((scanout (vt-output-scanout output)))
+    (when (and scanout (vt-output-screen-p output) (drm:drm-scanout-atomic-p scanout))
+      (handler-case
+          (let ((value (funcall (or *dpms-setter* #'drm:drm-set-connector-dpms)
+                                (drm:drm-scanout-device scanout)
+                                (drm:drm-connector-id (drm:drm-scanout-connector scanout))
+                                on-p)))
+            (when value
+              (srv:log-message :info "vt: the screen is ~A (DPMS ~D)"
+                               (if on-p "on" "off") value)
+              t))
+        (drm:drm-error (condition)
+          (srv:log-message :warn
+                           "vt: the card refused to switch the screen ~A: ~A"
+                           (if on-p "on" "off") condition)
+          nil)))))
+
 (defun install-vt-frame-hooks (compositor output &key frame-log)
   "Wire COMPOSITOR's frames to OUTPUT: which buffer, what to repair, when to flip.
 
@@ -2148,7 +2183,13 @@ the copy, and nothing on screen says so.  Returns COMPOSITOR."
       (make-vt-frame-hooks output :frame-log frame-log)
     (setf (headless:compositor-frame-preparer compositor) preparer
           (headless:compositor-frame-presenter compositor) presenter
-          (headless:compositor-frame-repairer compositor) repairer)
+          (headless:compositor-frame-repairer compositor) repairer
+          ;; An idle blank can switch the connector's signal off, which is what makes it
+          ;; a blank of the screen rather than a black picture of pixels.
+          (headless:compositor-output-power compositor)
+          (lambda (compositor on-p)
+            (declare (ignore compositor))
+            (vt-output-set-power output on-p)))
     ;; The fourth hook, and the one a frame does not need: it decides whether the
     ;; pointer is a plane's business at all.  Installed here rather than at enable so
     ;; that a VT switch (which destroys the scanout and makes another) does not have

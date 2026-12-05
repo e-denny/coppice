@@ -215,7 +215,9 @@ What exists:
   timeout, a blanking delay and the program that holds the session, the timeout starts
   that program with this session's socket, blanking paints the screen black and gives
   every client its buffer back, while locked only the lock client hears keys and
-  clicks, and unlocking returns the keyboard to the window that had it;
+  clicks, and unlocking returns the keyboard to the window that had it; a blank also
+  switches a VT session's connector off through its DPMS property, and on again as the
+  waking frame is drawn (D182);
   `scripts/lock-demo.sh` is the demonstration client that drives it.  logind's sleep
   and session lock signals arrive through a D-Bus client the tree speaks itself, so a
   suspend or a `loginctl lock-session` locks through the same path, and a session with

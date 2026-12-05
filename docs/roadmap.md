@@ -739,6 +739,10 @@ Decorations and text
       bitmap as the no-Pango fallback (D164)
 
 Session
+- [x] output power: a blank on the VT backend switches the connector's DPMS off after the
+      black frame and on again before the waking frame; headless and nested keep the frame
+      (D182, unit-tested against a recording card; not yet walked on a real monitor, which
+      takes the screen).  *Not yet:* a product lock screen with PAM.
 - [x] lock screen flow; idle timeouts; logind sleep/lid; child process supervision.
       *Landed (D174):* the idle clock and its two delays, the blank (a frame with no
       items, the pointer hidden, buffers still released), the lock request hook and
