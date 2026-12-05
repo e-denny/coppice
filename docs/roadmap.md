@@ -345,7 +345,10 @@ explicitly authorized step (it maps a window on the user's desktop).
 - [x] hotplug: a pulled cable gives the screen back and keeps the card, a returned one is
       reprogrammed with its own mode (D62, polled -- no udev). Walked 2026-11-27 on `card1`:
       several pull/replace cycles, the desktop back with its windows each time
-- [ ] multi-output: a second connector as its own output; output re-layout
+- [x] multi-output in the framework: several outputs sharing one scene, each with its own
+      target, damage, scale, usable area and cascade; windows placed on the output under the
+      pointer, per-output fullscreen, screencopy, session lock and `wl_surface.enter` (D181)
+- [ ] a second connector driven by a real card, and an output re-layout on a connector change
 - [x] suspend/resume: found from the `CLOCK_BOOTTIME`/`CLOCK_MONOTONIC` gap, full repaint
       after it, CRTC verified and reprogrammed if needed, input reopened (D63). Walked
       2026-11-27: several suspends, the desktop fully redrawn each return
@@ -532,8 +535,9 @@ bullets of phase 5's exit gate are met.
 ## Phase 6 — `coppice` v1 (14-20 weeks)
 
 Core
-- [x] compositor object, one output per session, named workspaces, a master/stack layout,
-      and a headless session that takes real clients (D137)
+- [x] compositor object, named workspaces, a master/stack layout, and a headless session
+      that takes real clients (D137); several outputs, each with its own regions and groups,
+      from `add-output`/`remove-output` and the framework's outputs (D181)
 - [x] nested and DRM sessions, the seat and device wiring, shutdown that gives the
       screen back, and a state file that remembers each output's workspace (D138)
 - [x] config checker: a safe reader (every `#` macro refused, dedicated package, size and

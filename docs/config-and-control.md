@@ -658,6 +658,10 @@ it (D156-D158), the keys that nudge and resize it with snapping to the region's 
 (D160), and the overview, drawn as a grid of every group with pictures and drop targets and
 chosen by keys, click, drag or a close box (D161), and a tree per output, named after the
 connector the session programmed, with an unnamed output left on a one-region screen (D162).
+`(add-output :name "HDMI-A-1" ...)` gives a running session another output -- a framework
+output with a target and a `wl_output` global, and its own regions, groups, layout,
+exclusive zones and cascade -- and `(remove-output output)` takes it away again, moving its
+windows to the output that is left; a window maps on the output under the pointer (D181).
 What does not: a themed cursor or `cursor-shape-v1`, so
 a client cannot ask for an arrow of its own, a way to name a client or an overview entry, so
 the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), snapping to another
@@ -668,7 +672,8 @@ closes behind it, `:reapply`,
 a rule that names a size or a layer surface, a region name that a binding can qualify by
 output, a state file that remembers a region
 tree -- structure belongs to the configuration, so a restart rebuilds it from the file -- and a
-session with two outputs walked on a real card.
+session with two outputs whose second one is a real card's connector (the framework renders
+several outputs, D181; a backend still hands it one target).
 
 ### 5.7 Layouts: the six built in, and writing your own (D148)
 

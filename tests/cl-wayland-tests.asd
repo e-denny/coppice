@@ -79,6 +79,7 @@
                              (:file "damage-buffer")
                              (:file "buffer-lifetime")
                              (:file "screencopy")
+                             (:file "multi-output")
                              (:file "activation-toplevels")
                              (:file "session-lock")
                              (:file "tinywl")

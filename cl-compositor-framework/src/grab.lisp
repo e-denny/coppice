@@ -172,11 +172,15 @@ is a window the user cannot get back."
   (let ((limit (- output-size size)))
     (max (min 0 limit) (min (max 0 limit) position))))
 
-(defun clamp-node-to-output (node output-width output-height)
+(defun clamp-node-to-output (node output-width output-height
+                                  &key (origin-x 0) (origin-y 0))
   "Move NODE so its window's *visible* box fits inside the output; returns NODE.
 
 OUTPUT-WIDTH and OUTPUT-HEIGHT are the output's size; either may be NIL, meaning
 the framework does not know where that edge is and does not clamp on that axis.
+ORIGIN-X and ORIGIN-Y place that output in the compositor's layout space, so a
+window on a second output is kept inside *that* output rather than inside one at
+the origin.
 
 The node's position is where its buffer starts, and a decorated client's buffer
 starts earlier than its window (a shadow).  Clamping the node would leave the
@@ -187,11 +191,15 @@ output rather than sliding off it, which is CLAMP-TO-OUTPUT's rule."
     (let ((x (scene:node-x node))
           (y (scene:node-y node)))
       (when output-width
-        (setf x (- (clamp-to-output (+ x geometry-x) (max 1 width) output-width)
-                   geometry-x)))
+        (setf x (+ origin-x
+                   (- (clamp-to-output (- (+ x geometry-x) origin-x)
+                                       (max 1 width) output-width)
+                      geometry-x))))
       (when output-height
-        (setf y (- (clamp-to-output (+ y geometry-y) (max 1 height) output-height)
-                   geometry-y)))
+        (setf y (+ origin-y
+                   (- (clamp-to-output (- (+ y geometry-y) origin-y)
+                                       (max 1 height) output-height)
+                      geometry-y))))
       (scene:set-node-position node x y))))
 
 (defclass move-grab (grab)

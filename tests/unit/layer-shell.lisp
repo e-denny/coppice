@@ -754,8 +754,9 @@ before the compositor has arranged it."
   ((areas :initform nil :accessor recording-areas))
   (:documentation "A compositor that remembers each usable area it was told about."))
 
-(defmethod cf:usable-area-changed ((compositor area-recording-compositor)
+(defmethod cf:usable-area-changed ((compositor area-recording-compositor) output
                                    x y width height)
+  (declare (ignore output))
   (push (list x y width height) (recording-areas compositor)))
 
 (deftest the-usable-area-is-announced-when-it-changes

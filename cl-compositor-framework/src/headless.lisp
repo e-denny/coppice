@@ -29,8 +29,15 @@
 ;; input translation live in their own modules, and this file wires them together.
 
 (defclass cf-surface (srv:surface)
-  ;; Whether wl_surface.enter has been sent to this surface's client yet.
-  ((entered-p :initform nil :accessor surface-entered-p)
+  ;; Whether wl_surface.enter has been sent to this surface's client yet, and for
+  ;; which outputs.  A surface can be on more than one output, so the answer is a
+  ;; list of HEADLESS-OUTPUT states rather than a flag.
+  ((entered-outputs :initform nil :accessor surface-entered-outputs)
+   ;; The one output this surface belongs to: where a window is placed, what scale
+   ;; it is drawn at, and whose exclusive zones its frame must fit into.  NIL until
+   ;; it maps, and for a roleless surface that is only ever drawn where its attach
+   ;; offset says.
+   (output :initform nil :accessor surface-output-state)
    ;; The scene node this surface is drawn and hit-tested through, once it maps.
    ;; NIL before the first mapped commit and after the surface is forgotten.
    (scene-node :initform nil :accessor surface-scene-node)
@@ -79,37 +86,88 @@ different one."))
 (defclass cf-output (srv:output)
   ((compositor :initarg :compositor :initform nil
                :accessor cf-output-compositor)
-   ;; True for the one output this compositor renders into, false for an output
-   ;; announced for a hotplug.  A capture of the second kind has nothing behind
-   ;; it, so this is the difference between a frame and a failed event.
+   ;; The output this resource is a view of.  A wl_output is a per-client object; the
+   ;; pixels, the scale and the exclusive zones belong to the compositor's own state,
+   ;; and this is the link from one to the other.
+   (state :initarg :state :initform nil :accessor cf-output-state)
+   ;; True for the output the compositor was made with.  Kept because a capture or a
+   ;; frame readback asked through the compositor rather than through an output is
+   ;; about that one.
    (primary-p :initform nil :accessor cf-output-primary-p))
   (:documentation
-   "A wl_output that knows the compositor it belongs to.
+   "A wl_output that knows the compositor and the output state behind it.
 
-The resource itself says what the output is.  COMPOSITOR is how a method reached
-through a client's output finds the pixels behind it, and PRIMARY-P says whether
-those pixels exist: a second output announced through ADD-OUTPUT-GLOBAL is not
-primary, so clients can describe it and a screen capture of it answers failed
-rather than showing the first output's contents."))
+The resource itself says what the output is: its name, its logical rectangle and its
+scale.  COMPOSITOR is how a method reached through a client's output finds the
+compositor, and STATE is the HEADLESS-OUTPUT whose target, damage and exclusive zones
+answer for it.  PRIMARY-P says whether this is the output the compositor was made
+with."))
+
+(defclass headless-output ()
+  ((compositor :initarg :compositor :reader output-compositor)
+   ;; The wl_output global this output is announced through, or NIL for an output
+   ;; that is only part of the model.
+   (global :initarg :global :initform nil :accessor output-global)
+   (name :initarg :name :initform "HEADLESS-1" :accessor output-name)
+   (description :initarg :description
+                :initform "cl-compositor-framework headless output"
+                :accessor output-description)
+   ;; The output's rectangle in the compositor's layout space.  Two outputs side by
+   ;; side are (0, 0) and (width, 0); the scene is one tree in that space and each
+   ;; output draws the part of it inside its own rectangle.
+   (x :initarg :x :initform 0 :accessor output-x)
+   (y :initarg :y :initform 0 :accessor output-y)
+   (width :initarg :width :initform 256 :accessor output-width)
+   (height :initarg :height :initform 256 :accessor output-height)
+   ;; Device pixels per layout coordinate.  Per output rather than per compositor: a
+   ;; laptop panel and a television are allowed to disagree, and each output's frame
+   ;; is built at its own scale.
+   (scale :initarg :scale :initform 1 :accessor output-scale)
+   ;; Where this output draws, and what its last frame held.  The diff that decides a
+   ;; frame's damage is against *this* output's previous draw list, which is why the
+   ;; accounting is here rather than on the compositor.
+   (target :initarg :target :initform nil :accessor output-target)
+   (last-items :initform nil :accessor output-last-items)
+   (frame-history-p :initform nil :accessor output-frame-history-p)
+   (damage-region :initform nil :accessor output-damage-region)
+   ;; The area this output's exclusive zones last left, as (X Y WIDTH HEIGHT) in the
+   ;; compositor's layout space, announced once per change.
+   (usable-area :initform nil :accessor output-usable-area)
+   ;; Where the next window on this output goes: its own cascade, so two outputs do
+   ;; not push each other's windows down the screen.
+   (placement-x :initform 0 :accessor output-placement-x)
+   (placement-y :initform 0 :accessor output-placement-y)
+   ;; client -> the wl_output resource that client bound for this output.
+   (resources :initform (make-hash-table) :reader output-resources)
+   (primary-p :initarg :primary-p :initform nil :accessor output-primary-p))
+  (:documentation
+   "One output the compositor renders into.
+
+The geometry is in layout coordinates and SCALE is device pixels per layout
+coordinate; TARGET is where this output's frames go.  The damage accounting lives
+here because each output draws its own part of the shared scene and diffs against its
+own previous frame.  USABLE-AREA is the rectangle this output's exclusive zones leave,
+PLACEMENT-X and PLACEMENT-Y are its cascade, and RESOURCES maps a client to the
+wl_output it bound for this output -- a client binds each output separately.
+
+Outputs are made by ADD-HEADLESS-OUTPUT and by MAKE-HEADLESS-COMPOSITOR for the first
+one, and they are what OUTPUTS on the compositor holds."))
 
 (defclass headless-compositor ()
   ((display :initarg :display :reader compositor-display)
-   (width :initarg :width :accessor compositor-width)
-   (height :initarg :height :accessor compositor-height)
-   ;; Device pixels per layout coordinate.  The output, the scene and every policy
-   ;; stay in layout coordinates; only the target and a client's buffer scale deal in
-   ;; device pixels, and both of them get there through this one number.
-   (scale :initarg :scale :initform 1 :accessor compositor-scale)
+   ;; The outputs this compositor renders into, in draw order: the first is the one
+   ;; it was made with.  Each has its own target, damage history and usable area.
+   (output-list :initform nil :accessor compositor-outputs-list)
+   (primary-output :initform nil :accessor compositor-primary-output)
    ;; What the last frame drew, so the next frame can diff against it, and the
-   ;; region that diff (plus the clients' own damage) produces.
-   (last-items :initform nil :accessor compositor-last-items)
+   ;; region that diff (plus the clients' own damage) produces.  These are the
+   ;; *primary* output's, reached through COMPOSITOR-LAST-ITEMS and friends; every
+   ;; output keeps its own on its HEADLESS-OUTPUT.
    ;; Whether a frame has been drawn at all.  The flag is separate from LAST-ITEMS
    ;; because the item list of an empty scene is NIL, which would otherwise look
    ;; like "no frame yet" and turn every frame into a full repaint.  An empty output
    ;; is a real state, and repainting it costs nothing, but knowing the difference is
    ;; what makes the damage accounting honest.
-   (frame-history-p :initform nil :accessor compositor-frame-history-p)
-   (damage-region :initform nil :accessor compositor-damage-region)
    ;; What the last frame changed on the screen -- its difference from the frame
    ;; before -- before any backend's own buffer staleness is merged in: :FULL, or a
    ;; region this compositor reuses, so a backend that records it must copy it before
@@ -154,7 +212,6 @@ rather than showing the first output's contents."))
    (presented-count :initform 0 :accessor compositor-presented-count)
    (last-damage :initform :full :accessor compositor-last-damage)
    (background :initarg :background :initform #xFF000000 :reader compositor-background)
-   (target :initarg :target :accessor compositor-target)
    ;; A backend supplies the frame's destination and its presentation.  NIL is the
    ;; headless case: the target is COMPOSITOR-TARGET and presenting is nothing.
    ;; The nested backend sets both: the destination is a wl_shm buffer it owns, and
@@ -234,12 +291,8 @@ rather than showing the first output's contents."))
    ;; to a composited one or back -- leaves a stale image on the screen if nothing
    ;; repaints it, so the change is recorded and forces the next frame to be full.
    (cursor-plane-p :initform nil :accessor compositor-cursor-plane-p)
-   ;; Where the next toplevel goes: a cascade, so two windows are two windows.
-   (placement-x :initform 0 :accessor compositor-placement-x)
-   (placement-y :initform 0 :accessor compositor-placement-y)
-   ;; The area the layer shells' exclusive zones last left, as (X Y WIDTH HEIGHT), and
-   ;; when it changed.  NIL before the first arrangement, so the first one announces it.
-   (usable-area :initform nil :accessor compositor-usable-area)
+   ;; Where the next toplevel goes: a cascade, so two windows are two windows.  The
+   ;; primary output's cascade; every output has its own.
    ;; The interaction that owns the pointer, if any.  One at a time: a second grab
    ;; supersedes the first, which is how a move that starts during a move ends the old
    ;; one exactly once.
@@ -254,7 +307,10 @@ rather than showing the first output's contents."))
    ;; Alt+Esc, Alt+F1 and Alt+Tab by default: the smallest table that exercises the
    ;; path, which a compositor adds to with CF:ADD-KEYBINDING.
    (keybindings :initform nil :accessor compositor-keybindings)
-   ;; client -> the wl_output resource that client bound, for wl_surface.enter.
+   ;; client -> the wl_output resource that client bound, for the primary output.
+   ;; Every output has the same table on its HEADLESS-OUTPUT; this one is the
+   ;; primary's, kept here because most callers ask about the output a client bound
+   ;; without knowing which output that is.
    (outputs :initform (make-hash-table) :reader compositor-outputs)
    (dirty-p :initform t :accessor compositor-dirty-p)
    ;; Whether a frame has been asked for and the idle that draws it is still queued.
@@ -286,6 +342,173 @@ ON-POINTER-BUTTON for what a press means, and the keybinding table for what a ke
 does.  The frame loop, the scene wiring, the focus stack and the grab belong to the
 framework."))
 
+;;; ---------------------------------------------------------------------------
+;;; Outputs
+;;;
+;;; A compositor has one or more outputs.  The scene is one tree in a shared layout
+;;; space -- a window on the second output sits at its global coordinates -- and each
+;;; output draws the part of the tree inside its own rectangle, at its own scale, into
+;;; its own target.  The accessors below are the primary output's, so the single-output
+;;; code that asks "the" width or "the" target keeps working and keeps meaning the
+;;; output the compositor was made with.
+;;; ---------------------------------------------------------------------------
+
+(defun compositor-width (compositor)
+  "The primary output's width in layout coordinates."
+  (output-width (compositor-primary-output compositor)))
+
+(defun (setf compositor-width) (value compositor)
+  (setf (output-width (compositor-primary-output compositor)) value))
+
+(defun compositor-height (compositor)
+  "The primary output's height in layout coordinates."
+  (output-height (compositor-primary-output compositor)))
+
+(defun (setf compositor-height) (value compositor)
+  (setf (output-height (compositor-primary-output compositor)) value))
+
+(defun compositor-scale (compositor)
+  "The primary output's device pixels per layout coordinate."
+  (output-scale (compositor-primary-output compositor)))
+
+(defun (setf compositor-scale) (value compositor)
+  (setf (output-scale (compositor-primary-output compositor)) value))
+
+(defun compositor-target (compositor)
+  "Where the primary output draws, or NIL before it has one."
+  (output-target (compositor-primary-output compositor)))
+
+(defun (setf compositor-target) (value compositor)
+  (setf (output-target (compositor-primary-output compositor)) value))
+
+(defun compositor-last-items (compositor)
+  "The primary output's previous draw list, for the damage diff."
+  (output-last-items (compositor-primary-output compositor)))
+
+(defun (setf compositor-last-items) (value compositor)
+  (setf (output-last-items (compositor-primary-output compositor)) value))
+
+(defun compositor-frame-history-p (compositor)
+  "Whether the primary output has been drawn at least once."
+  (output-frame-history-p (compositor-primary-output compositor)))
+
+(defun (setf compositor-frame-history-p) (value compositor)
+  (setf (output-frame-history-p (compositor-primary-output compositor)) value))
+
+(defun compositor-damage-region (compositor)
+  "The primary output's scratch region for this frame's damage."
+  (output-damage-region (compositor-primary-output compositor)))
+
+(defun (setf compositor-damage-region) (value compositor)
+  (setf (output-damage-region (compositor-primary-output compositor)) value))
+
+(defun compositor-usable-area (compositor)
+  "The primary output's usable area as (X Y WIDTH HEIGHT), or NIL before one is known."
+  (output-usable-area (compositor-primary-output compositor)))
+
+(defun (setf compositor-usable-area) (value compositor)
+  (setf (output-usable-area (compositor-primary-output compositor)) value))
+
+(defun compositor-placement-x (compositor)
+  "Where the primary output's next cascaded window goes, horizontally."
+  (output-placement-x (compositor-primary-output compositor)))
+
+(defun (setf compositor-placement-x) (value compositor)
+  (setf (output-placement-x (compositor-primary-output compositor)) value))
+
+(defun compositor-placement-y (compositor)
+  "Where the primary output's next cascaded window goes, vertically."
+  (output-placement-y (compositor-primary-output compositor)))
+
+(defun (setf compositor-placement-y) (value compositor)
+  (setf (output-placement-y (compositor-primary-output compositor)) value))
+
+(defun compositor-outputs (compositor)
+  "Every output COMPOSITOR renders into, in draw order; the primary one first."
+  (compositor-outputs-list compositor))
+
+(defun output-device-width (output)
+  "OUTPUT's width in device pixels: its layout width times its scale."
+  (* (output-width output) (output-scale output)))
+
+(defun output-device-height (output)
+  "OUTPUT's height in device pixels: its layout height times its scale."
+  (* (output-height output) (output-scale output)))
+
+(defun output-device-rect (output)
+  "OUTPUT's own device rectangle as (X Y WIDTH HEIGHT): the clip its frames use."
+  (list 0 0 (output-device-width output) (output-device-height output)))
+
+(defun output-contains-p (output x y)
+  "Whether layout point X, Y is inside OUTPUT's rectangle."
+  (and (<= (output-x output) x) (< x (+ (output-x output) (output-width output)))
+       (<= (output-y output) y) (< y (+ (output-y output) (output-height output)))))
+
+(defun output-at (compositor x y)
+  "The output whose rectangle contains layout point X, Y, else the primary one.
+
+A pointer outside every output -- which a stale injected event can produce -- answers
+the primary output rather than nothing: placement has to put a window somewhere."
+  (or (find-if (lambda (output) (output-contains-p output x y))
+               (compositor-outputs compositor))
+      (compositor-primary-output compositor)))
+
+(defun output-client-resource (output client)
+  "CLIENT's wl_output resource for OUTPUT, or NIL when it did not bind it.
+
+A released resource is forgotten and NIL is answered: a client may release an output
+-- toytoolkit does, after reading the scale -- and its id is then free to be reused
+for whatever it creates next.  Remembering the resource is not enough."
+  (let ((resource (gethash client (output-resources output))))
+    (cond
+      ((null resource) nil)
+      ((srv:resource-destroyed-p resource)
+       (remhash client (output-resources output))
+       nil)
+      (t resource))))
+
+(defun surface-output (surface)
+  "The output SURFACE belongs to, defaulting to its compositor's primary one."
+  (or (surface-output-state surface)
+      (let ((owner (srv:surface-owner surface)))
+        (and owner (cf-compositor-headless owner)
+             (compositor-primary-output (cf-compositor-headless owner))))))
+
+(defun (setf surface-output) (value surface)
+  "Record that SURFACE now belongs to VALUE; returns VALUE."
+  (setf (surface-output-state surface) value))
+
+(defun surface-output-of (compositor surface)
+  "The output SURFACE is on in COMPOSITOR, falling back to its primary one.
+
+A surface with no owner -- a test's surface, or one whose client is gone -- still has
+to be drawn and clamped somewhere, and the compositor is the answer where the surface's
+own record is not."
+  (or (surface-output-state surface)
+      (compositor-primary-output compositor)))
+
+(defmethod initialize-instance :after ((compositor headless-compositor)
+                                       &key width height (scale 1) &allow-other-keys)
+  "A compositor made directly with WIDTH and HEIGHT gets a primary output.
+
+MAKE-HEADLESS-COMPOSITOR builds its own output, with a wl_output global on it; a caller
+that makes an instance itself -- a test whose subject never opens a display -- still
+means the size it passed, so the output exists without being announced anywhere."
+  (when (and width height)
+    (let* ((scale (max 1 (round scale)))
+           (output (make-instance 'headless-output
+                                  :compositor compositor
+                                  :name "HEADLESS-1"
+                                  :width width :height height :scale scale
+                                  :primary-p t
+                                  :target (render:make-render-target
+                                           (or (compositor-renderer compositor)
+                                               (render:reference-renderer))
+                                           (* width scale) (* height scale)))))
+      (setf (compositor-primary-output compositor) output
+            (compositor-outputs-list compositor) (list output))
+      (render:fill-target (output-target output) (compositor-background compositor)))))
+
 (defun send-output-events (output width height &key (scale 1) (x 0) (y 0)
                                                 (name "HEADLESS-1")
                                                 (description
@@ -315,66 +538,143 @@ can change while a client is bound."
   (wl-output.description output description)
   (wl-output.done output))
 
-(defun add-output-global (compositor &key (name "HEADLESS-2")
-                                          (description "cl-compositor-framework headless output")
-                                          (x 0) (y 0) width height (scale 1))
-  "Advertise an extra wl_output on COMPOSITOR and return its GLOBAL.
-
-WIDTH and HEIGHT default to the compositor's layout size and SCALE to its scale.
-The output is a protocol object with its own logical rectangle; this compositor
-still renders into one scene, so it is an output clients can describe rather than
-one windows are placed on.  Removing it with REMOVE-OUTPUT-GLOBAL is the other half
-of a hotplug announcement.  Returns the GLOBAL."
-  (let ((width (or width (compositor-width compositor)))
-        (height (or height (compositor-height compositor))))
-    (srv:add-global (compositor-display compositor)
-                    :interface "wl_output"
-                    :version 4
-                    :resource-class 'cf-output
-                    :bind (lambda (resource)
-                            (setf (cf-output-compositor resource) compositor)
-                            (send-output-events resource width height
-                                                :scale scale :x x :y y
-                                                :name name
-                                                :description description)))))
-
-(defun remove-output-global (compositor global)
-  "Withdraw a wl_output GLOBAL from COMPOSITOR's display.
-
-Clients receive wl_registry.global_remove, as a hotplug removal does; clients that
-already bound it keep their resource until they release it.  This compositor does not
-move windows off a withdrawn output, because it renders one scene.  Returns GLOBAL."
-  (srv:remove-global (compositor-display compositor) global))
-
 (defun update-output-events (compositor)
-  "Tell every bound primary output, and every fractional-scale surface, what changed.
+  "Tell every bound output, and every fractional-scale surface, what changed.
 
 Called after a resize: the wl_output events go out with a new mode and done, the
-xdg-output handles follow with their logical size, and each fractional-scale object
-is told the preferred scale again (the scale itself may not have changed, but the
-message is idempotent and the size has).  Returns COMPOSITOR."
-  (let ((width (compositor-width compositor))
-        (height (compositor-height compositor))
-        (scale (compositor-scale compositor)))
-    (loop for output being the hash-values of (compositor-outputs compositor)
-          do (unless (srv:resource-destroyed-p output)
-               (send-output-events output width height :scale scale)
-               (srv:notify-xdg-output-changed output)))
-    (dolist (surface (compositor-surfaces compositor))
-      (srv:notify-fractional-scale-changed surface)))
+xdg-output handles follow with their logical size and position, and each
+fractional-scale object is told the preferred scale again (the scale itself may not
+have changed, but the message is idempotent and the size has).  Returns COMPOSITOR."
+  (dolist (state (compositor-outputs compositor))
+    (loop for resource being the hash-values of (output-resources state)
+          do (unless (srv:resource-destroyed-p resource)
+               (send-output-events resource (output-width state) (output-height state)
+                                   :scale (output-scale state)
+                                   :x (output-x state) :y (output-y state)
+                                   :name (output-name state)
+                                   :description (output-description state))
+               (srv:notify-xdg-output-changed resource))))
+  (dolist (surface (compositor-surfaces compositor))
+    (srv:notify-fractional-scale-changed surface))
   compositor)
 
-(defmethod srv:surface-preferred-scale ((surface cf-surface))
-  "The output's scale in 120ths, because this framework has one output.
+(defun make-headless-output (compositor &key (name "HEADLESS-1")
+                                           (description
+                                            "cl-compositor-framework headless output")
+                                           (x 0) (y 0) width height (scale 1)
+                                           (primary-p nil) (target t))
+  "Make one output on COMPOSITOR, announce it, and return it.
 
-A surface whose owner is not a framework compositor, or one that has not been
-committed yet, answers the identity scale so a client is never told zero."
-  (let* ((owner (srv:surface-owner surface))
-         (compositor (and (typep owner 'cf-compositor)
-                          (cf-compositor-headless owner))))
-    (if compositor
-        (round (* 120 (compositor-scale compositor)))
-        120)))
+NAME and DESCRIPTION are what wl_output and xdg-output say, X and Y are the output's
+position in the compositor's layout space, and WIDTH, HEIGHT and SCALE are its size and
+its device pixels per layout coordinate.  TARGET may be a render target the caller owns
+-- a backend with a screen -- or the symbol T, which makes a memory target of the
+output's device size; NIL leaves the output without one, which a compositor that only
+models outputs may want.
+
+A PRIMARY-P output also becomes the compositor's own, which is what COMPOSITOR-WIDTH,
+COMPOSITOR-TARGET and the frame readback answer about.  The output is announced through
+the display immediately; a client that binds it later is told its geometry at bind time
+rather than at announcement time, because an output can be resized in between."
+  (let* ((target (if (eq target t)
+                     (render:make-render-target
+                      (or (compositor-renderer compositor) (render:reference-renderer))
+                      (* width scale) (* height scale))
+                     target))
+         (output (make-instance 'headless-output
+                                :compositor compositor
+                                :name name :description description
+                                :x x :y y :width width :height height :scale scale
+                                :target target
+                                :primary-p primary-p))
+         (global (srv:add-global
+                  (compositor-display compositor)
+                  :interface "wl_output"
+                  :version 4
+                  :resource-class 'cf-output
+                  :bind (lambda (resource)
+                          (setf (cf-output-compositor resource) compositor
+                                (cf-output-state resource) output
+                                (cf-output-primary-p resource) (output-primary-p output)
+                                (gethash (srv:resource-client resource)
+                                         (output-resources output))
+                                resource)
+                          ;; Read at bind time, not captured at start: a client that
+                          ;; binds after the output was resized (a nested session
+                          ;; following its parent) must be told the size it has now.
+                          (send-output-events resource
+                                              (output-width output)
+                                              (output-height output)
+                                              :scale (output-scale output)
+                                              :x (output-x output)
+                                              :y (output-y output)
+                                              :name (output-name output)
+                                              :description (output-description output))))))
+    (setf (output-global output) global
+          (compositor-outputs-list compositor)
+          (append (compositor-outputs-list compositor) (list output)))
+    (when primary-p
+      (setf (compositor-primary-output compositor) output))
+    (when (and target (not (output-primary-p output)))
+      (render:fill-target target (compositor-background compositor)))
+    output))
+
+(defun add-output-global (compositor &key (name "HEADLESS-2")
+                                          (description "cl-compositor-framework headless output")
+                                          (x nil) (y 0) width height (scale 1))
+  "Advertise and render an extra output on COMPOSITOR; return its wl_output GLOBAL.
+
+WIDTH, HEIGHT and SCALE default to the primary output's, and X defaults to the primary
+output's right-hand edge, so a plain ADD-OUTPUT-GLOBAL puts the new output beside the
+first one rather than on top of it.  The output is a full participant: it gets a target
+of its own, windows can be placed on it, its exclusive zones are its own and a screen
+capture of it returns its pixels.  Remove it with REMOVE-OUTPUT-GLOBAL.
+
+Returns the GLOBAL, which is what REMOVE-OUTPUT-GLOBAL takes; the output state itself
+is also on COMPOSITOR-OUTPUTS."
+  (let ((primary (compositor-primary-output compositor)))
+    (output-global
+     (make-headless-output compositor
+                           :name name
+                           :description description
+                           :x (or x (+ (output-x primary) (output-width primary)))
+                           :y y
+                           :width (or width (output-width primary))
+                           :height (or height (output-height primary))
+                           :scale scale))))
+
+(defun remove-output-global (compositor global)
+  "Withdraw a wl_output GLOBAL from COMPOSITOR's display and stop drawing it.
+
+Clients receive wl_registry.global_remove, as a hotplug removal does; clients that
+already bound it keep their resource until they release it, and a surface that was on
+the removed output is moved to the primary one rather than left at coordinates nobody
+renders.  The primary output is not removed: a compositor always has one.  Returns
+GLOBAL."
+  (let ((output (find global (compositor-outputs compositor)
+                      :key #'output-global :test #'eql)))
+    (when (and output (not (output-primary-p output)))
+      (setf (compositor-outputs-list compositor)
+            (remove output (compositor-outputs-list compositor)))
+      (let ((target (output-target output)))
+        (when target
+          (render:destroy-target target)
+          (setf (output-target output) nil)))
+      (dolist (surface (compositor-surfaces compositor))
+        (when (eq (surface-output-state surface) output)
+          (setf (surface-output surface) (compositor-primary-output compositor))))
+      (srv:remove-global (compositor-display compositor) global)
+      (setf (compositor-dirty-p compositor) t))
+    global))
+
+(defmethod srv:surface-preferred-scale ((surface cf-surface))
+  "The scale of the output SURFACE is on, in 120ths.
+
+A surface whose owner is not a framework compositor, or one that has no output yet,
+answers the identity scale so a client is never told zero."
+  (if (srv:surface-owner surface)
+      (round (* 120 (output-scale (surface-output surface))))
+      120))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Activation and the taskbar's view of the windows
@@ -427,61 +727,59 @@ when the window was shown."
     (show-and-focus-surface (and surface (fullscreen-compositor-of surface)) surface)))
 
 (defmethod srv:foreign-toplevel-outputs ((toplevel srv:xdg-toplevel) client)
-  "The wl_output CLIENT bound, when TOPLEVEL is a window of this framework.
+  "The wl_outputs CLIENT bound that TOPLEVEL is on, or NIL.
 
-One output is rendered, so a window is on it; a taskbar client that never bound
-wl_output is told about no output, because an event can only name objects the
-client owns."
+A window is on one output, and that output's resource is the answer when the taskbar
+bound it.  A taskbar that never bound wl_output is told about no output, because an
+event can only name objects the client owns."
   (let* ((surface (toplevel-wl-surface toplevel))
          (compositor (and surface (fullscreen-compositor-of surface)))
-         (output (and compositor (gethash client (compositor-outputs compositor)))))
-    (when (and output (not (srv:resource-destroyed-p output)))
-      (list output))))
+         (output (and surface (surface-output surface)))
+         (resource (and compositor output
+                          (output-client-resource output client))))
+    (when resource
+      (list resource))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Screen capture
 ;;;
-;;; A screenshot client asks for an output's pixels.  The output it named says which
-;;; compositor to ask, and only the output this compositor renders into has a frame:
-;;; an announced second output is a rectangle clients may describe, and a capture of
-;;; it is a failed event rather than a copy of the first output's contents.
+;;; A screenshot client asks for an output's pixels.  The output it named is the one
+;;; whose frame answers: every output has a target of its own, so a capture of the
+;;; second output is its pixels rather than a copy of the first's.
 ;;; ---------------------------------------------------------------------------
 
 (defmethod srv:screencopy-output-geometry ((output cf-output))
-  "The frame size of the output this compositor renders into, or NIL.
+  "The frame size of OUTPUT, or NIL when it has no target behind it.
 
 Answers WIDTH and HEIGHT in layout coordinates and the output's SCALE, so a
-capture's buffer is the target's own device size.  NIL for an announced output
-that has no frame behind it."
-  (let* ((compositor (cf-output-compositor output))
-         (target (and compositor (cf-output-primary-p output)
-                      (compositor-target compositor))))
-    (when target
-      (values (compositor-width compositor)
-              (compositor-height compositor)
-              (max 1 (compositor-scale compositor))))))
+capture's buffer is the target's own device size.  NIL for an output that was
+announced but never given a target by a backend."
+  (let ((state (cf-output-state output)))
+    (when (and state (output-target state))
+      (values (output-width state)
+              (output-height state)
+              (max 1 (output-scale state))))))
 
 (defmethod srv:screencopy-frame-octets ((output cf-output) &key overlay-cursor)
   "The pixels of the frame this compositor last drew for OUTPUT, or NIL.
 
 A frame that is due is drawn first, so a capture taken between a client's commit
 and the next idle render reports the committed pixels rather than the previous
-ones.  The octets are the target's, packed row by row, with the target's own
-width and height in device pixels; a nested session's target is the parent's
-buffer, which is exactly what the parent is showing.
+ones.  The octets are that output's target, packed row by row, with its own width
+and height in device pixels; a nested session's target is the parent's buffer,
+which is exactly what the parent is showing.
 
-OVERLAY-CURSOR is accepted and not acted on: this compositor has one target, and
-the frame in it contains the pointer exactly when the scene drew the pointer
-there, so a capture cannot remove what the screen is showing.  The argument is
-part of the seam because a compositor that renders a capture into a scratch
-target can honour it."
+OVERLAY-CURSOR is accepted and not acted on: the frame contains the pointer
+exactly when the scene drew the pointer there, so a capture cannot remove what the
+screen is showing.  The argument is part of the seam because a compositor that
+renders a capture into a scratch target can honour it."
   (declare (ignore overlay-cursor))
   (let* ((compositor (cf-output-compositor output))
-         (primary (and compositor (cf-output-primary-p output))))
-    (when (and primary (compositor-target compositor))
+         (state (cf-output-state output)))
+    (when (and state (output-target state))
       (when (compositor-dirty-p compositor)
         (render-frame compositor))
-      (let ((target (compositor-target compositor)))
+      (let ((target (output-target state)))
         (when target
           (values (render:target-octets-copy target)
                   (render:target-width target)
@@ -540,19 +838,19 @@ global stays at version 3 rather than naming a device that does not exist."
          (renderer (or renderer (render:reference-renderer)))
          (compositor (make-instance compositor-class
                                     :display display
-                                    :width width
-                                    :height height
-                                    :scale scale
                                     :background background
                                     :seat seat
                                     :renderer renderer
-                                    :scene (scene:make-scene width height :scale scale)
-                                    :target (render:make-render-target
-                                             renderer (* width scale) (* height scale)))))
-    ;; The display's policy object.  A session lock names no surface, so its
-    ;; request reaches the compositor through this link rather than through
-    ;; SURFACE-OWNER.
+                                    :scene (scene:make-scene width height :scale scale))))
     (setf (srv:display-compositor display) compositor)
+    ;; The first output, announced through its own wl_output global.  It is the one
+    ;; COMPOSITOR-WIDTH, COMPOSITOR-TARGET and the frame readback answer about; more
+    ;; outputs are ADD-HEADLESS-OUTPUT's job.
+    (make-headless-output compositor
+                          :name "HEADLESS-1"
+                          :x 0 :y 0
+                          :width width :height height :scale scale
+                          :primary-p t)
     ;; wl_compositor version 4: v3 is the lowest version that lets a real
     ;; pointer-using client connect (weston's window.c binds 3 unconditionally) and
     ;; adds set_buffer_scale, which is honoured.  v4 adds damage_buffer, which this
@@ -589,24 +887,6 @@ global stays at version 3 rather than naming a device that does not exist."
                                :scanout-formats scanout-formats
                                :scanout-device scanout-device
                                :main-device main-device)
-    (srv:add-global display
-                               :interface "wl_output"
-                               :version 4
-                               :resource-class 'cf-output
-                               :bind (lambda (resource)
-                                       (setf (cf-output-compositor resource) compositor)
-                                       (setf (cf-output-primary-p resource) t)
-                                       (setf (gethash (srv:resource-client resource)
-                                                      (compositor-outputs compositor))
-                                             resource)
-                                       ;; Read at bind time, not captured at start:
-                                       ;; a client that binds after the output was
-                                       ;; resized (a nested session following its
-                                       ;; parent) must be told the size it has now.
-                                       (send-output-events resource
-                                                           (compositor-width compositor)
-                                                           (compositor-height compositor)
-                                                           :scale (compositor-scale compositor))))
     (srv:add-global display
                                :interface "xdg_wm_base"
                                :version 1
@@ -713,20 +993,30 @@ that puts every window at (0,0) makes hit testing impossible to demonstrate.  A 
 placement policy belongs to a compositor's ON-NEW-TOPLEVEL, not to the framework's
 default.")
 
-(defun advance-placement (compositor)
-  "Move the cascade one step down and right, within the area the layers leave.
+(defun advance-placement (compositor output)
+  "Move OUTPUT's cascade one step down and right, within the area the layers leave.
 
 The area is the one exclusive zones leave rather than the output: a cascade that walks
-under a bar puts the next window where nobody can see it."
+under a bar puts the next window where nobody can see it.  Each output has its own
+cascade, so a window on the second output does not chase one on the first."
   (multiple-value-bind (x y width height)
-      (layer-usable-area compositor)
+      (layer-usable-area compositor :output output)
     (declare (ignore x y))
     (let ((limit-x (max 1 (- width 64)))
           (limit-y (max 1 (- height 64))))
-      (setf (compositor-placement-x compositor)
-            (mod (+ (compositor-placement-x compositor) +placement-step+) limit-x)
-            (compositor-placement-y compositor)
-            (mod (+ (compositor-placement-y compositor) +placement-step+) limit-y)))))
+      (setf (output-placement-x output)
+            (mod (+ (output-placement-x output) +placement-step+) limit-x)
+            (output-placement-y output)
+            (mod (+ (output-placement-y output) +placement-step+) limit-y)))))
+
+(defun output-for-new-window (compositor)
+  "The output a newly mapped window goes on: the one under the pointer.
+
+That is the placement a person expects -- the window appears where they are looking --
+and it needs no configuration.  A pointer outside every output, which a synthetic
+event can produce, answers the primary output."
+  (let ((cursor (scene:scene-cursor (compositor-scene compositor))))
+    (output-at compositor (scene:node-x cursor) (scene:node-y cursor))))
 
 (defgeneric on-new-toplevel (compositor surface)
   (:documentation
@@ -739,40 +1029,46 @@ job, so a compositor specialises this to choose *where* a window belongs -- a
 workspace, a layout or a rule (docs/framework.md §9) -- and CALL-NEXT-METHOD still
 places a window that needs no special treatment.")
   (:method ((compositor headless-compositor) surface)
-    (multiple-value-bind (usable-x usable-y usable-width usable-height)
-        (layer-usable-area compositor)
-      (declare (ignore usable-width usable-height))
-      (let ((x (+ usable-x (compositor-placement-x compositor)))
-            (y (+ usable-y (compositor-placement-y compositor))))
-        (advance-placement compositor)
-        (let ((node (scene:scene-add-node (compositor-scene compositor)
+    ;; A window belongs to one output, and it is the one it was given at map time: a
+    ;; window that is dragged to the other side of a gap keeps its output unless a
+    ;; policy moves it, because "which output" decides its scale and its zones.
+    (let ((output (or (surface-output-state surface)
+                      (output-for-new-window compositor))))
+      (setf (surface-output surface) output)
+      (multiple-value-bind (usable-x usable-y usable-width usable-height)
+          (layer-usable-area compositor :output output)
+        (declare (ignore usable-width usable-height))
+        (let ((x (+ usable-x (output-placement-x output)))
+              (y (+ usable-y (output-placement-y output))))
+          (advance-placement compositor output)
+          (let ((node (scene:scene-add-node (compositor-scene compositor)
                                             (scene:make-buffer-node surface)
                                             :x x :y y)))
-          (setf (surface-scene-node surface) node)
-          ;; A window that asked to be fullscreen before its first commit has already
-          ;; been configured at the output's size, so the cascade must not undo that:
-          ;; the node goes to the origin.  Nothing is remembered as a place to return
-          ;; to, because the window has never been anywhere else (a request after the
-          ;; first commit does record one, in the hook below).
-          (let* ((shell (srv:surface-shell-surface surface))
-                 (role (and shell (srv:xdg-surface-role shell))))
-            (when (and (typep role 'srv:xdg-toplevel)
-                       (srv:xdg-toplevel-fullscreen-p role))
-              (scene:set-node-position node 0 0)))
-          ;; A window maps after the panels that were already there, so the top of the
-          ;; stack would put it over them.  It joins the windows' band instead.
-          (raise-window-with-popups compositor node)
-          (srv:log-message :debug "client ~D: surface ~D placed at (~D, ~D)"
-                           (srv:client-id (srv:resource-client surface))
-                           (srv:resource-id surface) x y)
-          ;; A window that is now on screen is a toplevel a taskbar should know about.
-          ;; The announcement is idempotent, so a compositor that overrides this and
-          ;; calls CALL-NEXT-METHOD gets exactly one.
-          (let* ((shell (srv:surface-shell-surface surface))
-                 (role (and shell (srv:xdg-surface-role shell))))
-            (when (typep role 'srv:xdg-toplevel)
-              (srv:announce-foreign-toplevel (compositor-display compositor) role)))
-          node)))))
+            (setf (surface-scene-node surface) node)
+            ;; A window that asked to be fullscreen before its first commit has already
+            ;; been configured at the output's size, so the cascade must not undo that:
+            ;; the node goes to the usable origin.  Nothing is remembered as a place to
+            ;; return to, because the window has never been anywhere else (a request
+            ;; after the first commit does record one, in the hook below).
+            (let* ((shell (srv:surface-shell-surface surface))
+                   (role (and shell (srv:xdg-surface-role shell))))
+              (when (and (typep role 'srv:xdg-toplevel)
+                         (srv:xdg-toplevel-fullscreen-p role))
+                (scene:set-node-position node usable-x usable-y)))
+            ;; A window maps after the panels that were already there, so the top of
+            ;; the stack would put it over them.  It joins the windows' band instead.
+            (raise-window-with-popups compositor node)
+            (srv:log-message :debug "client ~D: surface ~D placed at (~D, ~D) on ~A"
+                             (srv:client-id (srv:resource-client surface))
+                             (srv:resource-id surface) x y (output-name output))
+            ;; A window that is now on screen is a toplevel a taskbar should know
+            ;; about.  The announcement is idempotent, so a compositor that overrides
+            ;; this and calls CALL-NEXT-METHOD gets exactly one.
+            (let* ((shell (srv:surface-shell-surface surface))
+                   (role (and shell (srv:xdg-surface-role shell))))
+              (when (typep role 'srv:xdg-toplevel)
+                (srv:announce-foreign-toplevel (compositor-display compositor) role)))
+            node))))))
 
 (defgeneric on-new-layer-surface (compositor surface layer-surface)
   (:documentation
@@ -783,14 +1079,23 @@ policy -- layers, anchors, margins and exclusive zones -- specialises this to pu
 node where the protocol's state says; the framework still owns the node, its record on
 the surface and the pruning when the surface goes away.")
   (:method ((compositor headless-compositor) surface layer-surface)
+    ;; A layer surface belongs to the output its client named, or to the one under the
+    ;; pointer: its exclusive zone shrinks that output and no other.
+    (setf (surface-output surface)
+          (or (let ((named (srv:layer-surface-output layer-surface)))
+                (and named (cf-output-state named)))
+              (output-for-new-window compositor)))
     (let ((node (scene:scene-add-node (compositor-scene compositor)
-                                      (scene:make-buffer-node surface))))
+                                      (scene:make-buffer-node surface)
+                                      :x (output-x (surface-output surface))
+                                      :y (output-y (surface-output surface)))))
       (setf (surface-scene-node surface) node)
-      (srv:log-message :debug "client ~D: surface ~D mapped as a layer surface (~A ~S)"
+      (srv:log-message :debug "client ~D: surface ~D mapped as a layer surface (~A ~S) on ~A"
                        (srv:client-id (srv:resource-client surface))
                        (srv:resource-id surface)
                        (srv:layer-surface-layer layer-surface)
-                       (srv:zwlr-layer-surface-v1-namespace layer-surface))
+                       (srv:zwlr-layer-surface-v1-namespace layer-surface)
+                       (output-name (surface-output surface)))
       node)))
 
 (defgeneric on-new-lock-surface (compositor surface lock-surface)
@@ -802,11 +1107,17 @@ origin; the policy that covers the output's rectangle and draws it above everyth
 is in SESSION-LOCK.LISP.  The framework still owns the node, its record on the
 surface, and the pruning when the surface goes away.")
   (:method ((compositor headless-compositor) surface lock-surface)
-    (declare (ignore lock-surface))
-    (let ((node (scene:scene-add-node (compositor-scene compositor)
-                                      (scene:make-buffer-node surface))))
-      (setf (surface-scene-node surface) node)
-      node)))
+    ;; A lock surface covers exactly the output it names, so it belongs to that output
+    ;; and starts at its origin; the locked session's policy draws it above everything.
+    (let* ((named (srv:ext-session-lock-surface-v1-output lock-surface))
+           (output (or (and named (cf-output-state named))
+                       (output-for-new-window compositor))))
+      (setf (surface-output surface) output)
+      (let ((node (scene:scene-add-node (compositor-scene compositor)
+                                        (scene:make-buffer-node surface)
+                                        :x (output-x output) :y (output-y output))))
+        (setf (surface-scene-node surface) node)
+        node))))
 
 (defgeneric on-new-subsurface (compositor surface subsurface)
   (:documentation
@@ -857,33 +1168,38 @@ on the surface, and the pruning when the surface goes away.")
     (and owner (cf-compositor-headless owner))))
 
 (defmethod srv:toplevel-fullscreen-requested ((surface cf-surface) toplevel output)
-  (declare (ignore output))
+  "A client asked for the screen: put its window in the usable area of its output.
+
+OUTPUT is the wl_output the client named, or NIL for "the one it is on".  A fullscreen
+window fills the area the layer shells leave on that output, so a bar stays visible and
+the window's top row is not under it.  A compositor that would rather give the whole
+output to the client specialises this and asks for the output's size instead."
   (let ((compositor (fullscreen-compositor-of surface)))
     (if (null compositor)
         (call-next-method)
-        ;; A fullscreen window fills the area the layer shells leave rather than the
-        ;; whole output, so a bar stays visible and the window's top row is not under
-        ;; it.  A compositor that would rather give the screen to the client
-        ;; specialises this and asks for the output's size instead.
-        (multiple-value-bind (usable-x usable-y usable-width usable-height)
-            (layer-usable-area compositor)
-          (let ((node (surface-scene-node surface)))
-            (when (and node (null (surface-fullscreen-origin surface)))
-              (setf (surface-fullscreen-origin surface)
-                    (multiple-value-list (scene:node-position node)))
-              (scene:set-node-position node usable-x usable-y))
-            (srv:set-toplevel-fullscreen toplevel usable-width usable-height)
-            (srv:log-message :info "client ~D: surface ~D fullscreen at ~Dx~D~@[ (~D, ~D)~]"
-                             (srv:client-id (srv:resource-client surface))
-                             (srv:resource-id surface)
-                             usable-width usable-height
-                             (unless (and (zerop usable-x) (zerop usable-y))
-                               usable-x)
-                             (unless (and (zerop usable-x) (zerop usable-y))
-                               usable-y))
-            (srv:notify-foreign-toplevel-state toplevel)
-            (request-frame compositor)
-            t)))))
+        (let ((state (or (and output (cf-output-state output))
+                         (surface-output surface))))
+          (setf (surface-output surface) state)
+          (multiple-value-bind (usable-x usable-y usable-width usable-height)
+              (layer-usable-area compositor :output state)
+            (let ((node (surface-scene-node surface)))
+              (when (and node (null (surface-fullscreen-origin surface)))
+                (setf (surface-fullscreen-origin surface)
+                      (multiple-value-list (scene:node-position node)))
+                (scene:set-node-position node usable-x usable-y))
+              (srv:set-toplevel-fullscreen toplevel usable-width usable-height)
+              (srv:log-message :info "client ~D: surface ~D fullscreen at ~Dx~D~@[ (~D, ~D)~] on ~A"
+                               (srv:client-id (srv:resource-client surface))
+                               (srv:resource-id surface)
+                               usable-width usable-height
+                               (unless (and (zerop usable-x) (zerop usable-y))
+                                 usable-x)
+                               (unless (and (zerop usable-x) (zerop usable-y))
+                                 usable-y)
+                               (output-name state))
+              (srv:notify-foreign-toplevel-state toplevel)
+              (request-frame compositor)
+              t))))))
 
 (defmethod srv:toplevel-fullscreen-ended ((surface cf-surface) toplevel)
   (let ((compositor (fullscreen-compositor-of surface))
@@ -1878,15 +2194,21 @@ thing the lock exists to prevent."
   (handle-key compositor name state))
 
 (defun clamp-pointer (compositor x y)
-  "A grab's copy of the pointer position, clamped into the output; two values.
+  "A grab's copy of the pointer position, clamped into the outputs; two values.
 
-X and Y are the device's position, which may lie outside the output.  A drag past an
-edge still means something on the other axis: a person dragging a window's bottom-right
-corner past the bottom of the screen expects it to keep growing to the right rather
-than to stop growing at all.  Only the *grab* sees the clamped position; the cursor
-node keeps the coordinates the device reported.  Returns the clamped X and Y."
-  (values (max 0 (min x (max 0 (1- (compositor-width compositor)))))
-          (max 0 (min y (max 0 (1- (compositor-height compositor)))))))
+X and Y are the device's position, which may lie outside the outputs.  The clamp is the
+bounding box of every output -- the space a pointer can be on -- rather than one
+output's, so a drag on the second output is not pulled back to the first.  A drag past
+an edge still means something on the other axis: a person dragging a window's
+bottom-right corner past the bottom of the screen expects it to keep growing to the
+right rather than to stop growing at all.  Only the *grab* sees the clamped position;
+the cursor node keeps the coordinates the device reported.  Returns the clamped X and Y."
+  (let ((right 0) (bottom 0))
+    (dolist (output (compositor-outputs compositor))
+      (setf right (max right (+ (output-x output) (output-width output)))
+            bottom (max bottom (+ (output-y output) (output-height output)))))
+    (values (max 0 (min x (max 0 (1- right))))
+            (max 0 (min y (max 0 (1- bottom)))))))
 
 (defun inject-pointer-motion (compositor x y)
   "Move the pointer to (X, Y) in output space and let the scene decide who hears it.
@@ -2130,7 +2452,7 @@ window would be acting on pixels the lock is hiding."
   (srv:send-pointer-axis (compositor-seat compositor) axis value))
 
 (defun client-output (compositor client)
-  "The wl_output CLIENT bound, or NIL when it has released it.
+  "The primary output's wl_output resource that CLIENT bound, or NIL.
 
 CLIENT is the wayland client whose output is wanted.  A client may release the output
 -- toytoolkit does, after reading the scale -- and the id is then free to be reused for
@@ -2138,25 +2460,72 @@ anything the client creates next.  Remembering the resource is not enough: sendi
 `wl_surface.enter' with a released output's id is an object reference to whatever now
 holds it, which is how weston-terminal reported \"invalid object (3), type
 (wl_shm_pool), message enter(uoff)\" and exited."
-  (let ((output (gethash client (compositor-outputs compositor))))
-    (cond
-      ((null output) nil)
-      ((srv:resource-destroyed-p output)
-       (remhash client (compositor-outputs compositor))
-       nil)
-      (t output))))
+  (output-client-resource (compositor-primary-output compositor) client))
 
 (defun enter-surface (compositor surface)
-  "Tell the client its surface is on the output, once, on the first frame that draws it.
+  "Tell the client which outputs SURFACE is on, once per output.
 
-SURFACE is the mapped surface and COMPOSITOR answers which wl_output its client bound.
-A client hears wl_surface.enter once per surface, because the enter is what tells it
-which output's scale to honour."
-  (unless (surface-entered-p surface)
-    (let ((output (client-output compositor (srv:resource-client surface))))
-      (when output
-        (setf (surface-entered-p surface) t)
-        (wl-surface.enter surface output)))))
+SURFACE is the mapped surface and COMPOSITOR knows every output it could be on.  A
+client hears wl_surface.enter once per output per surface, because the enter is what
+tells it which output's scale to honour; when a surface stops being drawn on an output
+it hears leave.  A surface that is on two outputs hears both, which is how a client
+spanning a gap learns that its pixels are split.
+
+Sending is skipped for a client that released its wl_output for the output: an event
+can only name objects the client still owns."
+  (let* ((client (srv:resource-client surface))
+         (now (loop for output in (surface-outputs compositor surface)
+                    when (output-client-resource output client)
+                      collect output)))
+    (let ((before (surface-entered-outputs surface)))
+      (dolist (output now)
+        (unless (member output before)
+          (let ((resource (output-client-resource output client)))
+            (when resource (wl-surface.enter surface resource)))))
+      (dolist (output before)
+        (unless (member output now)
+          (let ((resource (output-client-resource output client)))
+            (when resource (wl-surface.leave surface resource))))))
+    (setf (surface-entered-outputs surface) now))
+  surface)
+
+(defun surface-reaches-output-p (surface output)
+  "Whether SURFACE has any pixel inside OUTPUT's rectangle.
+
+A buffer node knows its surface's layout size, which is what makes a window that
+straddles two outputs belong to both: the client is told its pixels are split, and the
+output that only shows an edge still draws that edge."
+  (let ((node (surface-scene-node surface)))
+    (and node
+         (multiple-value-bind (geometry-x geometry-y width height)
+             (grab:node-geometry node)
+           ;; The geometry is in the node's own space, so the node's position is what
+           ;; puts it on an output.
+           (let ((x (+ (scene:node-x node) geometry-x))
+                 (y (+ (scene:node-y node) geometry-y)))
+             (and (< x (+ (output-x output) (output-width output)))
+                  (< (output-x output) (+ x width))
+                  (< y (+ (output-y output) (output-height output)))
+                  (< (output-y output) (+ y height))))))))
+
+(defun surface-outputs (compositor surface)
+  "The outputs SURFACE is drawn on: those one of its pixels reaches.
+
+This is the geometry half of wl_surface.enter, kept apart from the sending so a
+compositor can ask the question without a client: a window that straddles a gap is on
+both outputs, and one that is wholly inside a rectangle is on one."
+  (when (and (srv:surface-mapped-p surface) (surface-scene-node surface))
+    (remove-if-not (lambda (output) (surface-reaches-output-p surface output))
+                   (compositor-outputs compositor))))
+
+(defun sync-surface-outputs (compositor)
+  "Bring every mapped surface's wl_surface.enter/leave up to date.
+
+Run once per frame, after the scene has placed everything: a window does not move
+outputs by committing anything, so the only moment at which the answer can change is
+the frame that moved it."
+  (dolist (surface (compositor-surfaces compositor))
+    (enter-surface compositor surface)))
 
 (defun forget-surface (compositor surface)
   "Drop SURFACE's node and any focus it held.
@@ -2173,6 +2542,7 @@ message about an object it no longer has."
     (when node
       (scene:scene-remove-node node)
       (setf (surface-scene-node surface) nil))
+    (setf (surface-entered-outputs surface) nil)
     (let ((seat (compositor-seat compositor)))
       (let ((had-focus (eq surface (srv:seat-keyboard-focus seat))))
         ;; The window leaves the history whether or not it had the keys: an unmapped
@@ -2217,14 +2587,15 @@ render loop is walking, and keeps a long session from accumulating tombstones."
   (* (compositor-height compositor) (compositor-scale compositor)))
 
 (defun invalidate-output (compositor)
-  "Repaint the whole output on the next frame; returns COMPOSITOR.
+  "Repaint every output in full on the next frame; returns COMPOSITOR.
 
 The honest escape hatch, and a REPL function in its own right: a mode change, a scale
 change, a rearranged stacking order, or a person who suspects the screen is stale calls
 it instead of waiting for something to be damaged.  The next frame repaints everything,
 and the frame after that goes back to repainting damage."
-  (setf (compositor-last-items compositor) nil
-        (compositor-frame-history-p compositor) nil)
+  (dolist (output (compositor-outputs compositor))
+    (setf (output-last-items output) nil
+          (output-frame-history-p output) nil))
   (mark-dirty compositor)
   compositor)
 
@@ -2242,16 +2613,17 @@ touched.  Returns INTO."
       (render:region-add-box into rect)))
   into)
 
-(defun frame-damage (compositor items required &key target repairer)
-  "The device region this frame has to repaint, or :FULL.
+(defun frame-damage (compositor output items required &key target repairer)
+  "The device region OUTPUT's frame has to repaint, or :FULL.
 
-ITEMS is this frame's draw list and REQUIRED is what a backend with its own buffers
-says those buffers can still be trusted to hold: :FULL, a region, or NIL for a target
-that keeps its pixels, as the headless target does.
+ITEMS is this output's draw list, already translated into its own device space and
+clipped to it, and REQUIRED is what a backend with its own buffers says those buffers
+can still be trusted to hold: :FULL, a region, or NIL for a target that keeps its
+pixels, as the headless target does.
 
 Two answers are merged here.  The *difference* between this frame's draw list and the
-last one, plus the damage clients reported since (SCENE-DAMAGE-BETWEEN), says what
-changed; REQUIRED is the floor under it.  The change is kept on the compositor
+last one on OUTPUT, plus the damage clients reported since (SCENE-DAMAGE-BETWEEN), says
+what changed; REQUIRED is the floor under it.  The change is kept on the compositor
 (COMPOSITOR-FRAME-CHANGE) *before* REQUIRED is merged into it, because the two are
 different facts: what changed on the screen is a property of the frame, and what a
 buffer has to repaint because it is whole is a property of that buffer.  A backend that
@@ -2267,7 +2639,7 @@ and then the debt is painted as it always was.  That fallback matters: a resume 
 the frame history because the pixels cannot be trusted, and copying from a buffer that
 may not have survived a sleep would put garbage on the screen, so the copy declines and
 the frame repaints."
-  (let ((previous (compositor-last-items compositor)))
+  (let ((previous (output-last-items output)))
     ;; Recorded first, for every path below: the clients' own damage is a fact about
     ;; this frame whatever the compositor then has to repaint because of it.
     (setf (compositor-client-damage compositor)
@@ -2281,15 +2653,15 @@ the frame repaints."
     ;; frame's answer in the log or in the presenter's decision to flip.
     (setf (compositor-frame-copy compositor) nil)
     (cond
-      ((not (compositor-frame-history-p compositor))
+      ((not (output-frame-history-p output))
        (setf (compositor-frame-change compositor) :full)
        :full)
       (t
        (let ((change (or (compositor-frame-change-region compositor)
                          (setf (compositor-frame-change-region compositor)
                                (render:make-region))))
-             (damage (or (compositor-damage-region compositor)
-                         (setf (compositor-damage-region compositor)
+             (damage (or (output-damage-region output)
+                         (setf (output-damage-region output)
                                (render:make-region)))))
          (render:region-clear change)
          (cond
@@ -2313,8 +2685,8 @@ the frame repaints."
                (when (and required (null (compositor-frame-copy compositor)))
                  (render:region-union damage damage required))
                (render:region-intersect-rect
-                damage damage 0 0 (compositor-device-width compositor)
-                (compositor-device-height compositor))
+                damage damage 0 0 (output-device-width output)
+                (output-device-height output))
                damage)))))))))
 
 (defun render-frame (compositor)
@@ -2337,139 +2709,182 @@ half-drawn depending on when it happens to read.
 
 A frame repaints its damage and nothing else.  A frame with no damage at all draws
 nothing and presents nothing, but still releases buffers and fires callbacks, because
-those are answers to clients rather than to pixels."
-  (let* ((preparer (compositor-frame-preparer compositor))
+those are answers to clients rather than to pixels.
+
+Every output draws its own part of the shared scene: the scene is one tree in the
+compositor's layout space, and RENDER-OUTPUT-FRAME translates and clips it into one
+output's target at that output's scale.  A surface that spans two outputs is drawn on
+both and gets one release and one frame callback, not two."
+  (let ((scene (compositor-scene compositor))
+        (surfaces '())
+        (target nil))
+    ;; The compositor decides whether an output draws a pointer image; the scene draws
+    ;; what it is told.  Two questions are projected onto the scene here rather than
+    ;; duplicated.  CURSOR-VISIBLE-P is whether a pointer should be seen at all (a
+    ;; nested session sets it to NIL because its parent draws one).
+    ;; CURSOR-DRAWN-ELSEWHERE-P is whether a plane is drawing it, in which case the
+    ;; frame must contain neither the built-in arrow nor a client's image.
+    ;;
+    ;; The client's pointer image is not a thing a frame is told about; it is a thing a
+    ;; frame asks for.  Asked before the draw, so the frames that are about to be
+    ;; presented already have the right picture.
+    (sync-cursor-image compositor)
+    ;; A backend that draws the pointer itself answers here too, and may give up (see
+    ;; SYNC-HARDWARE-CURSOR), which is why the scene is told afterwards.
+    (setf (scene:scene-cursor-visible-p scene)
+          (compositor-cursor-visible-p compositor)
+          (scene:scene-cursor-drawn-elsewhere-p scene)
+          (eq :plane (sync-hardware-cursor compositor)))
+    (prune-surfaces compositor)
+    ;; A popup's place is a function of its parent's place, and its parent may have
+    ;; moved since the last frame (a drag, a resize, a cycle).  Asked here, before the
+    ;; draw, for the same reason the pointer's image is.
+    (sync-popup-positions compositor)
+    ;; A sub-surface's place is a function of its parent's too, and its stacking among
+    ;; its siblings is the protocol's rather than the window's, so the run is gathered
+    ;; around the parent's node here as well.
+    (sync-subsurface-nodes compositor)
+    ;; The tree is final now, so each output reads one list for both its damage and its
+    ;; draw: they cannot disagree about what that output's frame contains.
+    (dolist (output (compositor-outputs compositor))
+      (multiple-value-bind (drawn frame-target)
+          (render-output-frame compositor output)
+        (when (eq output (compositor-primary-output compositor))
+          (setf target frame-target))
+        (dolist (surface drawn)
+          (pushnew surface surfaces :test #'eq))))
+    ;; The pixels are in the targets now, so the clients may have their buffers back --
+    ;; before the frame callbacks, so a client that redraws on the callback already
+    ;; knows which buffer is free.  A double-buffered client deadlocks without this.
+    (dolist (surface surfaces)
+      (srv:release-surface-buffer surface)
+      (srv:surface-presented surface)
+      (incf (compositor-presented-count compositor)))
+    ;; A window that moved between outputs this frame is announced as such once, after
+    ;; the frame that moved it.
+    (sync-surface-outputs compositor)
+    (incf (compositor-frame-count compositor))
+    (setf (compositor-dirty-p compositor) nil)
+    (setf (compositor-surfaces compositor)
+          (remove-if #'srv:resource-destroyed-p (compositor-surfaces compositor)))
+    target))
+
+(defun render-output-frame (compositor output)
+  "Draw OUTPUT's part of the scene into its target; return the surfaces it drew.
+
+NIL when OUTPUT has nothing to draw into: a nested backend whose parent has not
+released a buffer yet, or an output a backend never gave a target.  The output stays
+dirty in that case, and the backend re-arms the frame when a buffer comes free.
+
+The draw list is the shared scene translated into OUTPUT's own device space and
+clipped to it, at OUTPUT's scale, so a window on another output is not drawn at a
+negative coordinate.  The damage is this output's own: it is diffed against the list
+this output drew last, which is what keeps a frame on the second output from repainting
+the first one.
+
+The frame preparer, presenter and repairer are the *primary* output's.  They are the
+seam a backend with one physical output -- a nested parent buffer, a VT's pair of
+scanout buffers -- uses, and a second output on such a backend draws only what the
+framework owns."
+  (let* ((primary-p (eq output (compositor-primary-output compositor)))
+         (preparer (and primary-p (compositor-frame-preparer compositor)))
+         (scene (compositor-scene compositor))
          (target nil)
          (required nil)
          (copied nil))
     (if preparer
         (multiple-value-setq (target required copied) (funcall preparer compositor))
-        (setf target (compositor-target compositor)))
+        (setf target (output-target output)))
     (unless target
-      (return-from render-frame nil))
-    (setf (compositor-target compositor) target)
+      (return-from render-output-frame nil))
+    (setf (output-target output) target)
     ;; What the backend copied into TARGET before the scene ran.  It is recorded here
     ;; rather than derived from DAMAGE because it is the opposite claim: DAMAGE is what
     ;; this frame painted, and a copied region is what it deliberately did not paint.
     ;; The presenter reads it to decide whether there is anything to present at all.
     (setf (compositor-frame-copy compositor) copied)
-    (let ((scene (compositor-scene compositor)))
-      ;; The compositor decides whether this output draws a pointer image; the scene
-      ;; draws what it is told.  Two questions are projected onto the scene here rather
-      ;; than duplicated.  CURSOR-VISIBLE-P is whether a pointer should be seen at all
-      ;; (a nested session sets it to NIL because its parent draws one).
-      ;; CURSOR-DRAWN-ELSEWHERE-P is whether a plane is drawing it, in which case the
-      ;; frame must contain neither the built-in arrow nor a client's image.
-      ;;
-      ;; The client's pointer image is not a thing a frame is told about; it is a thing
-      ;; a frame asks for.  Asked before the draw, so the frame that is about to be
-      ;; presented already has the right picture.
-      (sync-cursor-image compositor)
-      ;; A backend that draws the pointer itself answers here too, and may give up (see
-      ;; SYNC-HARDWARE-CURSOR), which is why the scene is told afterwards.
-      (setf (scene:scene-cursor-visible-p scene)
-            (compositor-cursor-visible-p compositor)
-            (scene:scene-cursor-drawn-elsewhere-p scene)
-            (eq :plane (sync-hardware-cursor compositor)))
-      (prune-surfaces compositor)
-      ;; A popup's place is a function of its parent's place, and its parent may have
-      ;; moved since the last frame (a drag, a resize, a cycle).  Asked here, before the
-      ;; draw, for the same reason the pointer's image is.
-      (sync-popup-positions compositor)
-      ;; A sub-surface's place is a function of its parent's too, and its stacking
-      ;; among its siblings is the protocol's rather than the window's, so the run is
-      ;; gathered around the parent's node here as well.
-      (sync-subsurface-nodes compositor)
-      ;; The tree is final now, so this is the one list both the damage and the draw
-      ;; read: they cannot disagree about what the frame contains.
-      (let* ((scene-items (scene:scene-draw-list scene))
-             ;; A blanked screen holds no items.  The diff against the last frame then
-             ;; removes every item once, the background is painted over the whole of
-             ;; that, and a client that keeps committing while the screen is blank costs
-             ;; a buffer release and a callback rather than a repaint.  The items are
-             ;; still the list the release walk uses, so no client stalls waiting for a
-             ;; buffer back.
-             (blanked (compositor-idle-blanked-p compositor))
-             (items (unless blanked scene-items))
-             ;; FRAME-DAMAGE asks the repairer itself, because the question it answers
-             ;; -- what of the debt the paint will not cover -- needs the change as well
-             ;; as the debt.  A backend without one gets its debt merged, as before.
-             (damage (frame-damage compositor items required
-                                   :target target
-                                   :repairer (compositor-frame-repairer compositor)))
-             (full (eq damage :full))
-             (empty (and (not full) (render:region-empty-p damage)))
-             (drawn '()))
-        (let ((draw-start (ffi:monotonic-seconds))
-              (renderer (compositor-renderer compositor)))
-          (unless empty
-            ;; The card's own cost of this frame, if the renderer can ask for it: opened
-            ;; before the first draw and closed after the last, so the answer is the
-            ;; GPU's time for *this* frame's commands and not for the flip or the vblank
-            ;; that follows them.
-            (when renderer (render:begin-gpu-timing renderer))
-            ;; The background is the bottom layer, so it is painted only where no item
-            ;; paints over it opaquely: a client's opaque region covers its whole window,
-            ;; and filling under it is a write the next composite overwrites anyway.
-            (let ((background (scene:scene-background-region
-                               scene items (unless full damage))))
-              (setf (compositor-background-bounds compositor)
-                    (render:region-bounds background))
-              (unless (render:region-empty-p background)
-                (render:target-set-clip target background)
-                (render:fill-target target
-                                    (cond ((compositor-locked-p compositor)
-                                           (compositor-session-lock-background compositor))
-                                          (blanked
-                                           (compositor-blank-background compositor))
-                                          (t
-                                           (compositor-background compositor))))
-                (render:target-clear-clip target))))
-          ;; Even an empty frame walks the items: no pixel is touched, but every mapped
-          ;; surface comes back in DRAWN, so its buffer is released and its frame callback
-          ;; fires.  A client that asks for a frame without damaging anything is waiting
-          ;; for exactly that, and a nested backend needs it to give back the parent buffer
-          ;; it was holding.  A blanked frame walks them the same way and draws none of
-          ;; them.
-          (setf drawn (scene:scene-render-items scene target :items scene-items
-                                                      :damage (unless full damage)
-                                                      :blank blanked))
-          (when renderer (render:end-gpu-timing renderer))
-          (setf (compositor-draw-ms compositor)
-                (* 1000 (- (ffi:monotonic-seconds) draw-start))))
-        ;; The pixels are in the target now, so this is the first moment at which
-        ;; presenting them is truthful; see this function's docstring for what presenting
-        ;; first cost.  An empty frame is still announced, and the backend decides whether
-        ;; that means anything to present (a nested buffer that already holds these pixels
-        ;; has nothing to send).
-        (let ((presenter (compositor-frame-presenter compositor)))
-          (when presenter
-            (funcall presenter compositor target (if full :full damage))))
-        (dolist (surface drawn)
-          (enter-surface compositor surface)
-          ;; The pixels are in the target now, so the client may have its buffer back --
-          ;; before the frame callback, so a client that redraws on the callback already
-          ;; knows which buffer is free.  A double-buffered client deadlocks without this.
-          (srv:release-surface-buffer surface)
-          (srv:surface-presented surface)
-          (incf (compositor-presented-count compositor)))
-        ;; The damage has been paid; the next frame starts from this one's list.
-        (setf (compositor-frame-history-p compositor) t
-              (compositor-last-items compositor) items)
-        (scene:scene-consume-damage items)
-        (unless full
-          (incf (compositor-partial-frame-count compositor)))
-        (setf (compositor-last-damage compositor)
-              (if full :full (render:region-bounds damage))))
-      (incf (compositor-frame-count compositor))
-      (setf (compositor-dirty-p compositor) nil)
-      (setf (compositor-surfaces compositor)
-            (remove-if #'srv:resource-destroyed-p (compositor-surfaces compositor)))
-      target)))
+    (let* ((scale (output-scale output))
+           (rect (output-device-rect output))
+           (scene-items (scene:scene-draw-list scene
+                                               :scale scale
+                                               :origin-x (output-x output)
+                                               :origin-y (output-y output)
+                                               :clip rect))
+           ;; A blanked screen holds no items.  The diff against the last frame then
+           ;; removes every item once, the background is painted over the whole of that,
+           ;; and a client that keeps committing while the screen is blank costs a buffer
+           ;; release and a callback rather than a repaint.  The items are still the list
+           ;; the release walk uses, so no client stalls waiting for a buffer back.
+           (blanked (compositor-idle-blanked-p compositor))
+           (items (unless blanked scene-items))
+           ;; FRAME-DAMAGE asks the repairer itself, because the question it answers --
+           ;; what of the debt the paint will not cover -- needs the change as well as
+           ;; the debt.  A backend without one gets its debt merged, as before.
+           (damage (frame-damage compositor output items required
+                                 :target target
+                                 :repairer (and primary-p
+                                                (compositor-frame-repairer compositor))))
+           (full (eq damage :full))
+           (empty (and (not full) (render:region-empty-p damage)))
+           (drawn '()))
+      (let ((draw-start (ffi:monotonic-seconds))
+            (renderer (compositor-renderer compositor)))
+        (unless empty
+          ;; The card's own cost of this frame, if the renderer can ask for it: opened
+          ;; before the first draw and closed after the last, so the answer is the GPU's
+          ;; time for *this* frame's commands and not for the flip or the vblank that
+          ;; follows them.
+          (when renderer (render:begin-gpu-timing renderer))
+          ;; The background is the bottom layer, so it is painted only where no item
+          ;; paints over it opaquely: a client's opaque region covers its whole window,
+          ;; and filling under it is a write the next composite overwrites anyway.
+          (let ((background (scene:scene-background-region
+                             scene items (unless full damage) :rect rect)))
+            (setf (compositor-background-bounds compositor)
+                  (render:region-bounds background))
+            (unless (render:region-empty-p background)
+              (render:target-set-clip target background)
+              (render:fill-target target
+                                  (cond ((compositor-locked-p compositor)
+                                         (compositor-session-lock-background compositor))
+                                        (blanked
+                                         (compositor-blank-background compositor))
+                                        (t
+                                         (compositor-background compositor))))
+              (render:target-clear-clip target))))
+        ;; Even an empty frame walks the items: no pixel is touched, but every mapped
+        ;; surface comes back in DRAWN, so its buffer is released and its frame callback
+        ;; fires.  A client that asks for a frame without damaging anything is waiting
+        ;; for exactly that, and a nested backend needs it to give back the parent buffer
+        ;; it was holding.  A blanked frame walks them the same way and draws none of
+        ;; them.
+        (setf drawn (scene:scene-render-items scene target :items scene-items
+                                                    :damage (unless full damage)
+                                                    :blank blanked))
+        (when renderer (render:end-gpu-timing renderer))
+        (setf (compositor-draw-ms compositor)
+              (* 1000 (- (ffi:monotonic-seconds) draw-start))))
+      ;; The pixels are in the target now, so this is the first moment at which
+      ;; presenting them is truthful; see RENDER-FRAME's docstring for what presenting
+      ;; first cost.  An empty frame is still announced, and the backend decides whether
+      ;; that means anything to present (a nested buffer that already holds these pixels
+      ;; has nothing to send).
+      (let ((presenter (and primary-p (compositor-frame-presenter compositor))))
+        (when presenter
+          (funcall presenter compositor target (if full :full damage))))
+      ;; The damage has been paid; the next frame on this output starts from this list.
+      (setf (output-frame-history-p output) t
+            (output-last-items output) items)
+      (scene:scene-consume-damage items)
+      (unless full
+        (incf (compositor-partial-frame-count compositor)))
+      (setf (compositor-last-damage compositor)
+            (if full :full (render:region-bounds damage)))
+      (values (nreverse drawn) target))))
 
 (defun reclamp-windows (compositor)
-  "Keep every window inside the output after the output changed size; returns how many
-moved.
+  "Keep every window inside its own output after the output changed size; returns how
+many moved.
 
 A parent configure that shrinks a nested session would otherwise leave its windows
 where they were, half of them outside the new output and unreachable.  The rule is the
@@ -2482,15 +2897,18 @@ its parent on the next frame, which is where their placement lives."
       (when (and (srv:surface-mapped-p surface) (window-surface-p surface))
         (let ((node (surface-scene-node surface)))
           (when node
-            (multiple-value-bind (old-x old-y) (scene:node-position node)
-              (grab:clamp-node-to-output node
-                                         (compositor-width compositor)
-                                         (compositor-height compositor))
-              (multiple-value-bind (new-x new-y) (scene:node-position node)
-                (unless (and (= old-x new-x) (= old-y new-y))
-                  (incf moved)
-                  (srv:log-message :debug "window ~D re-clamped from (~D, ~D) to (~D, ~D)"
-                                   (srv:resource-id surface) old-x old-y new-x new-y))))))))
+            (let ((output (surface-output-of compositor surface)))
+              (multiple-value-bind (old-x old-y) (scene:node-position node)
+                (grab:clamp-node-to-output node
+                                           (output-width output)
+                                           (output-height output)
+                                           :origin-x (output-x output)
+                                           :origin-y (output-y output))
+                (multiple-value-bind (new-x new-y) (scene:node-position node)
+                  (unless (and (= old-x new-x) (= old-y new-y))
+                    (incf moved)
+                    (srv:log-message :debug "window ~D re-clamped from (~D, ~D) to (~D, ~D)"
+                                     (srv:resource-id surface) old-x old-y new-x new-y)))))))))
     moved))
 
 (defun resize-compositor (compositor width height)
@@ -2520,12 +2938,14 @@ repaint, because the new target holds nothing that can be trusted."
       (render:fill-target (compositor-target compositor)
                           (compositor-background compositor)))
     ;; The windows are the size they are; the output is not.  Anything that no longer
-    ;; fits is brought back inside.
+    ;; fits is brought back inside, each into the output it belongs to.
     (reclamp-windows compositor)
     ;; The target is new (headless) or the parent's buffer is (nested), so nothing it
-    ;; holds can be trusted: this is a full repaint.
+    ;; holds can be trusted: every output repaints in full.
     (setf (compositor-last-items compositor) nil
           (compositor-frame-history-p compositor) nil)
+    (dolist (output (compositor-outputs compositor))
+      (setf (output-frame-history-p output) nil))
     (setf (compositor-dirty-p compositor) t)
     (update-output-events compositor))
   compositor)

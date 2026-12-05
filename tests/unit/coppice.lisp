@@ -455,6 +455,33 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
     (ok (null (coppice:sync-output-size compositor))
         "a second call has nothing to change")))
 
+(deftest a-second-output-gets-its-own-regions-groups-and-place
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((second (coppice:add-output :compositor compositor
+                                      :name "output-2" :x 400 :width 320 :height 240
+                                      :workspace-count 2)))
+      (ok (= 2 (length (coppice:compositor-outputs compositor)))
+          "the model has both outputs")
+      (ok (eq second (second (coppice:compositor-outputs compositor))))
+      (ok (= 400 (coppice:output-x second))
+          "the second output starts where the first one ends")
+      (let ((region (coppice:output-primary-region second)))
+        (ok (= 400 (coppice:region-x region))
+            "its region is at its own place, not the first output's")
+        (ok (= 240 (coppice:region-height region)))
+        (ok (= 2 (length (coppice:region-groups region)))
+            "and it has the groups it asked for"))
+      (ok (equal (list (list 400 0 320 240))
+                 (loop for output in (rest (coppice:compositor-outputs compositor))
+                       collect (multiple-value-list
+                                (cf:layer-usable-area compositor
+                                                      :output (coppice:output-headless
+                                                               output)))))
+          "its usable area is its own rectangle")
+      (coppice:remove-output second compositor)
+      (ok (= 1 (length (coppice:compositor-outputs compositor)))
+          "removing it leaves the first output alone"))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The state file
 ;;; ---------------------------------------------------------------------------

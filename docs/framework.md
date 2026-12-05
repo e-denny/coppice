@@ -414,7 +414,7 @@ better than magic, so the default is a flag, and autocreate is a convenience wra
 stacking, hit testing and the cursor. Phase 2b added damage, clipping, opaque culling and the
 scale between layout coordinates and device pixels (D48, D49). The Alt+Tab switcher added the
 overlay root and a text node (`cf.font`, D51), and the picture in each of its rows (a
-`snapshot-node`, D52). Layers and per-output layout are still ahead.*
+`snapshot-node`, D52); layers landed in D166 and several outputs in D181, below.*
 
 *One frame is one list.* `scene-draw-list` turns the tree into draw items in device pixels, back
 to front, with the cursor last; `scene-render-items` draws them, each through a clip that is its
@@ -443,10 +443,21 @@ cursor, and `snapshot`, a window's picture taken once, D52), and `text` (a strin
 `cf.text` or the 5x7 font, D51), with `offscreen` arriving with phase 7's effects. Every
 node has a position in its parent's space, a visibility flag and a parent.
 
-- **Coordinates**: a node's position is in its parent's space; a root child's is therefore
-  output-local, which is the space every policy, the renderer and hit testing use. That space is
-  *layout* space: the target's pixels are layout times the output's scale, and the conversion
-  happens once per frame in `scene-draw-list`. A node's width is the *layout* size of its
+- **Several outputs, one tree** (D181).  A node's position is in its parent's space and a root
+  child's is in the compositor's *layout space* -- the union of the outputs' rectangles, which
+  is the space xdg-output already declares.  Each output keeps its own target, damage history,
+  usable area, cascade and scale, and draws the part of the tree inside its own rectangle:
+  `scene-draw-list` takes `:origin-x`/`:origin-y` (subtract the output's position before the
+  item is built) and `:clip` (a device rectangle outside which nothing is returned), and
+  translating an item moves every rectangle it carries -- its own, its surface origin, its
+  opaque regions, its content damage and a viewport's destination.  A window on the second
+  output is therefore a window at its global coordinates that only the second output's list
+  contains; the frame's damage is diffed against the list *that output* drew last.  The
+  alternative -- a scene per output -- would put an output parameter on every position, policy
+  and hit test, so it was not taken.
+- **Coordinates**: a node's position is in its parent's space, which is layout space: the
+  target's pixels are layout times the output's scale, and the conversion happens once per
+  frame in `scene-draw-list`. A node's width is the *layout* size of its
   surface — its buffer divided by the client's buffer scale, axes swapped for a quarter turn —
   so hit testing, configure sizes and grabs are all in the same units the client was told about
   (D49). A node's own position
@@ -809,8 +820,7 @@ the live set is a list on the `wl_surface`.  An inhibitor whose surface is destr
 unmapped or hidden is not honoured, but the client's object stays alive and destroyable;
 `surface-destroyed` is how the surface tells it to let go.  The compositor-facing answer is
 `cf:idle-inhibited-p`: true when a mapped surface of the compositor holds a live inhibitor.
-Occlusion is not modelled, since the framework has one output and no occluded-surface
-state.  The idle clock in `src/idle.lisp` asks it on every tick (D174): an inhibitor keeps
+Occlusion is not modelled, since the framework has no occluded-surface state.  The idle clock in `src/idle.lisp` asks it on every tick (D174): an inhibitor keeps
 the session awake, restarts the countdown from the moment it goes away, and wakes a
 blanked screen.
 
@@ -836,10 +846,10 @@ double-buffers a source rectangle and a destination size on the surface; a fract
 source without a destination is `bad_size`, a source outside the buffer is
 `out_of_buffer`, and the scene applies the result as a destination size.  A cropped item
 is drawn by stretching the whole buffer into an expanded rectangle and clipping it to the
-destination, so the existing renderer scale path does the work.  The compositor can
-announce and withdraw extra `wl_output` globals (`add-output-global`/`remove-output-global`),
-but it still renders one scene: a second output is described, not hosted.  Multi-output
-rendering remains the roadmap item.
+destination, so the existing renderer scale path does the work.  A second output is a
+full participant: `add-output-global` announces it *and* gives it a target, and
+`make-headless-output` is the same thing without a global.  See §4 for how one scene is
+drawn into several targets (D181).
 
 **cursor-shape-v1**: a manager hands a client a device for one `wl_pointer`;
 `set_shape` names one of the CSS cursors, and the compositor draws its own picture instead

@@ -41,20 +41,28 @@
          (srv:ext-session-lock-v1-locked-p lock)
          t)))
 
-(defun lock-pointer-surface (compositor)
-  "The mapped lock surface of the lock in force, or NIL.
+(defun lock-pointer-surface (compositor &optional (x (compositor-cursor-x compositor))
+                                             (y (compositor-cursor-y compositor)))
+  "The mapped lock surface of the lock in force under X, Y, or the first one.
 
 This is who the pointer belongs to while the session is locked.  It is looked up rather
 than remembered because a lock client may commit its surface, replace it or lose it, and
-the answer should follow the scene instead of a copy of it."
-  (let ((lock (compositor-session-lock compositor)))
+the answer should follow the scene instead of a copy of it.  X and Y are layout
+coordinates and default to the pointer's: with one lock surface per output, the one the
+pointer is over is the one that gets the pointer."
+  (let ((lock (compositor-session-lock compositor))
+        (fallback nil))
     (when lock
-      (loop for surface in (compositor-surfaces compositor)
-            for shell = (srv:surface-shell-surface surface)
-            when (and (typep shell 'srv:ext-session-lock-surface-v1)
-                      (eq (srv:ext-session-lock-surface-v1-lock shell) lock)
-                      (srv:surface-mapped-p surface))
-              return surface))))
+      (dolist (surface (compositor-surfaces compositor))
+        (let ((shell (srv:surface-shell-surface surface)))
+          (when (and (typep shell 'srv:ext-session-lock-surface-v1)
+                     (eq (srv:ext-session-lock-surface-v1-lock shell) lock)
+                     (srv:surface-mapped-p surface))
+            (let ((output (surface-output surface)))
+              (cond ((and output (output-contains-p output x y))
+                     (return-from lock-pointer-surface surface))
+                    ((null fallback) (setf fallback surface))))))))
+    fallback))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hiding and restoring the session
@@ -189,15 +197,16 @@ Returns NIL."
   nil)
 
 (defmethod srv:session-lock-surface-size ((output cf-output))
-  "The size a lock surface for OUTPUT must be: the output's layout rectangle.
+  "The size a lock surface for OUTPUT must be: that output's layout rectangle.
 
 The configure is in the surface's own coordinates, and a lock surface's buffer is
-expected to be the size of the output it covers, so the compositor's layout size is
-the answer rather than the device size.  An output this compositor does not render
-falls back to the protocol layer's answer."
-  (let ((compositor (cf-output-compositor output)))
-    (if compositor
-        (values (compositor-width compositor) (compositor-height compositor))
+expected to be the size of the output it covers, so the output's layout size is the
+answer rather than the device size -- each output's own, because a lock surface covers
+one output and not the union of them.  An output with no state behind it falls back to
+the protocol layer's answer."
+  (let ((state (cf-output-state output)))
+    (if state
+        (values (output-width state) (output-height state))
         (call-next-method))))
 
 (defmethod srv:session-lock-surface-committed ((surface cf-surface)
@@ -215,7 +224,8 @@ displayed while the lock succeeded.  Returns NIL."
     (when (and compositor node)
       (if (lock-surface-node-visible-p compositor lock-surface)
           (progn
-            (scene:set-node-position node 0 0)
+            (let ((output (surface-output surface)))
+              (scene:set-node-position node (output-x output) (output-y output)))
             (scene:node-raised node)
             (setf (scene:node-visible-p node) t)
             ;; This surface owns the pointer now, at the position it already has; it is

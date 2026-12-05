@@ -515,30 +515,63 @@ invalid_buffer."
 ;;; A compositor that cannot capture an output
 ;;; ---------------------------------------------------------------------------
 
-(deftest an-output-with-no-frame-behind-it-fails
-  (with-screencopy-compositor (compositor :width 16 :height 12)
+(deftest a-second-output-is-captured-from-its-own-frame
+  (with-screencopy-compositor (compositor :width 16 :height 12
+                                          :background #xFF203040)
     (let* ((display (cf:compositor-display compositor))
-           (extra (cf:add-output-global compositor :name "HEADLESS-2"
-                                                    :x 16))
+           ;; A second output beside the first, smaller, so the frame the capture
+           ;; comes back with can only be that output's.
+           (second (cf:make-headless-output compositor :name "SECOND-1"
+                                            :x 16 :y 0 :width 8 :height 6))
            (socket (raw-connect display)))
       (unwind-protect
            (progn
              (bind-screencopy display socket)
-             (send-message socket 2 0
-                           (lambda (buffer)
-                             (wire:put-uint buffer (srv:global-name extra))
-                             (wire:put-string buffer "wl_output")
-                             (wire:put-uint buffer 4)
-                             (wire:put-new-id buffer 35)))
+             (send-bind socket 2 (srv:global-name (cf:output-global second))
+                        "wl_output" 4 35)
              (run-server display)
              (read-events socket)
              (let ((events (capture-output display socket :output-id 35)))
+               (ok (= 2 (length events)) "a buffer event and buffer_done")
+               (destructuring-bind ((id1 op1 reader1) (id2 op2 reader2)) events
+                 (declare (ignore reader2))
+                 (ok (= 40 id1))
+                 (ok (= 0 op1) "buffer")
+                 (ok (= srv:+wl-shm-format-argb8888+ (wire:read-uint reader1)))
+                 (ok (= 8 (wire:read-uint reader1))
+                     "the second output's own width")
+                 (ok (= 6 (wire:read-uint reader1))
+                     "and its own height")
+                 (ok (= 32 (wire:read-uint reader1)) "stride")
+                 (ok (= 6 op2) "buffer_done ends the list at version 3")))
+             (multiple-value-bind (fd size) (make-pool display socket 8 6)
+               (unwind-protect
+                    (progn
+                      (send-copy display socket)
+                      (ok (= 2 (length (read-events socket)))
+                          "the frame copies")
+                      (ok (= #xFF203040 (pixel (pooled-pixels fd size 8 6) 8 0 0))
+                          "and the pixels are the second output's"))
+                 (ffi:close-fd fd))))
+        (ffi:close-fd socket)))))
+
+(deftest an-output-with-no-target-behind-it-fails
+  (with-screencopy-compositor (compositor :width 16 :height 12)
+    (let* ((display (cf:compositor-display compositor))
+           (socket (raw-connect display)))
+      (unwind-protect
+           (progn
+             (bind-screencopy display socket)
+             ;; A backend between targets -- a DRM session that lost its card, or one
+             ;; that announced a connector it cannot drive -- leaves an output with
+             ;; nothing to copy.
+             (setf (cf:output-target (cf:compositor-primary-output compositor)) nil)
+             (let ((events (capture-output display socket)))
                (ok (= 1 (length events)) "failed, without a buffer shape")
                (ok (= 3 (second (first events))))
                (ok (eq :failed
                        (srv:zwlr-screencopy-frame-v1-state
                         (server-object display 40))))))
-        (srv:remove-global (cf:compositor-display compositor) extra)
         (ffi:close-fd socket)))))
 
 ;;; ---------------------------------------------------------------------------

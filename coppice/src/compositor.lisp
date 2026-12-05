@@ -32,45 +32,58 @@ that is running rather than naming it on every call.")
 
 (defclass coppice-output ()
   ((name :initarg :name :initform "output-1" :reader output-name)
+   (x :initarg :x :initform 0 :accessor output-x)
+   (y :initarg :y :initform 0 :accessor output-y)
    (width :initarg :width :initform 1280 :accessor output-width)
    (height :initarg :height :initform 800 :accessor output-height)
    (regions :initarg :regions :initform nil :accessor output-regions)
    ;; The rectangle the layer shells' exclusive zones last left, as (X Y WIDTH HEIGHT),
    ;; or NIL before the first sync.  The region tree's root is this rectangle, so a
    ;; bar's zone reaches the layout rather than drawing over it.
-   (usable-area :initform nil :accessor output-usable-area))
+   (usable-area :initform nil :accessor output-usable-area)
+   ;; The framework output this model describes: its target, its scale and its
+   ;; exclusive zones.  NIL for an output this compositor only models, which a test
+   ;; that wants a second screen without a backend uses.
+   (headless :initarg :headless :initform nil :accessor output-headless))
   (:documentation
    "One output of the compositor and the regions it shows.
 
 NAME is the output's name in queries.  WIDTH and HEIGHT are its size in layout
+coordinates, and the region tree is positioned at the output's own place in the
+compositor's layout space, so a second output's windows are not at the first one's
 coordinates.  REGIONS is a list of top-level REGION-NODEs -- normally one region
 covering the screen, or a split of several -- and the first leaf is the primary region,
-which is where a window goes when nothing else is asked for."))
+which is where a window goes when nothing else is asked for.  HEADLESS is the framework
+output behind it, or NIL for one only this model knows."))
 
-(defun make-coppice-output (&key (name "output-1") (width 1280) (height 800)
+(defun make-coppice-output (&key (name "output-1") (x 0) (y 0) (width 1280) (height 800)
                                  (workspace-count 9) (grouping :desktops)
-                                 (lifecycle :fixed) (minimum 1) layout)
-  "An output named NAME, WIDTH by HEIGHT, with WORKSPACE-COUNT groups.
+                                 (lifecycle :fixed) (minimum 1) layout headless)
+  "An output named NAME at X, Y, WIDTH by HEIGHT, with WORKSPACE-COUNT groups.
 
-The output has one region covering it, holding WORKSPACE-COUNT groups named \"1\"
-through the count, each with the region's LAYOUT.  GROUPING is :DESKTOPS by default,
-so the output behaves as a conventional set of virtual desktops; :TAGS makes the
-groups tags a client may belong to several of.  LIFECYCLE is :FIXED (the default:
-every group stays, empty or not) or :DYNAMIC (a group is created when a launch needs
-one and removed once its last client has gone, down to MINIMUM groups).  The two ways
-to start with empty groups are the same knob: a :fixed region with a count pre-defines
-that many, a :dynamic region with that count as its minimum does the same and then
-follows the clients.  WORKSPACE-COUNT must be positive.  Returns the output."
+X and Y place the output in the compositor's layout space and default to the origin, so
+a second output beside the first is at its right-hand edge.  HEADLESS is the framework
+output this model describes, or NIL for one only this model knows.  The output has one
+region covering it, holding WORKSPACE-COUNT groups named \"1\" through the count,
+each with the region's LAYOUT.  GROUPING is :DESKTOPS by default, so the output behaves
+as a conventional set of virtual desktops; :TAGS makes the groups tags a client may
+belong to several of.  LIFECYCLE is :FIXED (the default: every group stays, empty or
+not) or :DYNAMIC (a group is created when a launch needs one and removed once its last
+client has gone, down to MINIMUM groups).  The two ways to start with empty groups are
+the same knob: a :fixed region with a count pre-defines that many, a :dynamic region
+with that count as its minimum does the same and then follows the clients.
+WORKSPACE-COUNT must be positive.  Returns the output."
   (unless (and (integerp workspace-count) (plusp workspace-count))
     (error "WORKSPACE-COUNT must be a positive integer, not ~S" workspace-count))
-  (let ((region (make-region :x 0 :y 0 :width width :height height
+  (let ((region (make-region :x x :y y :width width :height height
                              :grouping grouping
                              :lifecycle lifecycle
                              :minimum minimum
                              :layout (or layout (make-master-stack-layout))
                              :workspace-count workspace-count)))
     (let ((output (make-instance 'coppice-output
-                                 :name name :width width :height height
+                                 :name name :x x :y y :width width :height height
+                                 :headless headless
                                  :regions (list region))))
       (setf (region-output region) output)
       output)))
@@ -143,13 +156,31 @@ because that is the name a configuration and the state file use.  When
 STATE-FILE is non-NIL and holds a state this build understands, each output shows the
 group it was showing when the file was written.  Makes COMPOSITOR *COMPOSITOR* and
 returns it."
-  (let ((output (make-coppice-output :name name :width width :height height
-                                     :workspace-count workspace-count
-                                     :grouping grouping
-                                     :lifecycle lifecycle
-                                     :minimum minimum)))
-    (setf (compositor-outputs compositor) (list output)
-          (focused-output compositor) output
+  (let ((outputs (loop for headless in (cf:compositor-outputs compositor)
+                       for index from 0
+                       collect (make-coppice-output
+                                :name (if (zerop index)
+                                          name
+                                          (cf:output-name headless))
+                                :x (cf:output-x headless)
+                                :y (cf:output-y headless)
+                                :width (cf:output-width headless)
+                                :height (cf:output-height headless)
+                                :workspace-count workspace-count
+                                :grouping grouping
+                                :lifecycle lifecycle
+                                :minimum minimum
+                                :headless headless))))
+    (setf (compositor-outputs compositor)
+          (or outputs
+              ;; A compositor made without a framework output -- a test that only
+              ;; exercises the model -- still gets the one output it asked for.
+              (list (make-coppice-output :name name :width width :height height
+                                         :workspace-count workspace-count
+                                         :grouping grouping
+                                         :lifecycle lifecycle
+                                         :minimum minimum)))
+          (focused-output compositor) (first (compositor-outputs compositor))
           (compositor-state-file compositor) state-file)
     (when state-file
       (restore-state compositor))
@@ -488,6 +519,75 @@ NAME is matched as a string, so both \"2\" and a symbol with that name work.  Re
 the WORKSPACE, or NIL when no group of that region has this name."
   (let ((region (and compositor (current-region compositor))))
     (and region (region-group region name))))
+
+(defun add-output (&key (compositor *compositor*) (name nil) (x nil) (y nil)
+                        (width nil) (height nil) (scale 1)
+                        (workspace-count 9) (grouping :desktops)
+                        (lifecycle :fixed) (minimum 1))
+  "Give COMPOSITOR another output, with regions and groups of its own; return it.
+
+The framework output is made first -- it is the thing with a target, a scale and a
+wl_output global -- and the model's COPPICE-OUTPUT is built around it, positioned at the
+framework output's own place.  NAME defaults to the framework output's name, X to just
+right of the last output, and WIDTH, HEIGHT, WORKSPACE-COUNT, GROUPING, LIFECYCLE and
+MINIMUM mean what they mean in MAKE-COPPICE-OUTPUT.  The new output's usable area is
+announced like any other's, so a bar that maps on it shrinks its layout and no other.
+
+Returns the COPPICE-OUTPUT.  A session started with one output can add a second with a
+single call, which is what a hotplug announcement will do."
+  (unless compositor
+    (error "ADD-OUTPUT needs a running compositor"))
+  (let* ((last (car (last (compositor-outputs compositor))))
+         (state (cf:add-output-global
+                 compositor
+                 :name (or name (format nil "output-~D"
+                                        (1+ (length (cf:compositor-outputs compositor)))))
+                 :x x
+                 :y (or y 0)
+                 :width (or width (and last (output-width last)))
+                 :height (or height (and last (output-height last)))
+                 :scale scale))
+         (headless (find state (cf:compositor-outputs compositor)
+                         :key #'cf:output-global :test #'eql))
+         (output (make-coppice-output
+                  :name (cf:output-name headless)
+                  :x (cf:output-x headless)
+                  :y (cf:output-y headless)
+                  :width (cf:output-width headless)
+                  :height (cf:output-height headless)
+                  :workspace-count workspace-count
+                  :grouping grouping
+                  :lifecycle lifecycle
+                  :minimum minimum
+                  :headless headless)))
+    (setf (compositor-outputs compositor)
+          (append (compositor-outputs compositor) (list output)))
+    (sync-usable-area compositor)
+    (apply-layout compositor)
+    output))
+
+(defun remove-output (output &optional (compositor *compositor*))
+  "Take OUTPUT off COMPOSITOR, framework output and model together; return it.
+
+The last output is refused: a compositor always has one to draw into.  The framework
+moves the surfaces that were on it to the primary output, and this model drops their
+regions with it -- a window on a vanished output has nowhere to be shown, and the
+framework's own answer is the output that is left."
+  (unless compositor
+    (error "REMOVE-OUTPUT needs a running compositor"))
+  (when (= 1 (length (compositor-outputs compositor)))
+    (error "REMOVE-OUTPUT refused: a compositor keeps at least one output"))
+  (let ((headless (output-headless output)))
+    (when headless
+      (let ((global (cf:output-global headless)))
+        (cf:remove-output-global compositor global)))
+    (setf (compositor-outputs compositor)
+          (remove output (compositor-outputs compositor)))
+    (when (eq (focused-output compositor) output)
+      (setf (focused-output compositor) (first (compositor-outputs compositor))))
+    (sync-usable-area compositor)
+    (apply-layout compositor)
+    output))
 
 (defun screens (&optional (compositor *compositor*))
   "Every leaf region of every output, in output order, as a list.
@@ -847,25 +947,28 @@ COMPOSITOR defaults to *COMPOSITOR*.  Returns COMPOSITOR."
   compositor)
 
 (defun sync-output-size (&optional (compositor *compositor*))
-  "Give the focused output the compositor's current size, and report a change.
+  "Copy every output's current size and position from the framework, and report a
+change.
 
 A nested session's window can be resized by its parent, and the framework updates the
-compositor's size while the output's cached layout size stays where it was.  This
-copies the new size to the output, resizes its region tree to match and returns true
-when it changed, so the caller can lay the output out again."
-  (let ((output (focused-output compositor)))
-    (when output
-      (let ((width (cf:compositor-width compositor))
-            (height (cf:compositor-height compositor)))
-        (unless (and (= width (output-width output))
-                     (= height (output-height output)))
-          (setf (output-width output) width
-                (output-height output) height)
-          ;; The usable area is computed from the output's size, so growing the output
-          ;; changes it and the region tree follows here.
-          (sync-usable-area compositor)
-          (apply-layout compositor)
-          t)))))
+output it resizes while this model's cached layout size stays where it was.  This copies
+the geometry to each output, resizes its region tree to match and returns true when
+anything changed, so the caller can lay the outputs out again."
+  (let ((changed nil))
+    (dolist (output (compositor-outputs compositor))
+      (let ((headless (output-headless output)))
+        (when headless
+          (unless (and (= (cf:output-width headless) (output-width output))
+                       (= (cf:output-height headless) (output-height output)))
+            (setf (output-width output) (cf:output-width headless)
+                  (output-height output) (cf:output-height headless))
+            (setf changed t)))))
+    (when changed
+      ;; The usable area is computed from the output's size, so growing an output
+      ;; changes it and the region tree follows here.
+      (sync-usable-area compositor)
+      (apply-layout compositor))
+    changed))
 
 (defun sync-usable-area (&optional (compositor *compositor*))
   "Fit every output's region tree to the area the layer shells' exclusive zones leave.
@@ -876,7 +979,10 @@ inherits the answer.  Returns true when an output's area changed, which is when 
 caller has to lay out again; an unchanged area costs one comparison."
   (let ((changed nil))
     (dolist (output (compositor-outputs compositor))
-      (multiple-value-bind (x y width height) (cf:layer-usable-area compositor)
+      (multiple-value-bind (x y width height)
+          (if (output-headless output)
+              (cf:layer-usable-area compositor :output (output-headless output))
+              (values 0 0 (output-width output) (output-height output)))
         (let ((area (list x y width height)))
           (unless (equal area (output-usable-area output))
             (setf (output-usable-area output) area)
@@ -908,14 +1014,14 @@ and stacking, the usable area and keyboard interactivity all follow the answer."
                         (srv:zwlr-layer-surface-v1-namespace layer-surface))
       (call-next-method)))
 
-(defmethod cf:usable-area-changed ((compositor coppice-compositor)
+(defmethod cf:usable-area-changed ((compositor coppice-compositor) output
                                    x y width height)
-  "A bar appeared, grew, shrank or went away: lay the windows out in what is left.
+  "A bar on OUTPUT appeared, grew, shrank or went away: lay that output out again.
 
 The framework calls this from an arrangement, which is the only moment a layer surface's
 exclusive zone can change.  X, Y, WIDTH and HEIGHT are the new area; SYNCHRONISE-AREA
 reads the same answer and moves the region tree to it.  Returns true when a layout ran."
-  (declare (ignore x y width height))
+  (declare (ignore output x y width height))
   (when (sync-usable-area compositor)
     (apply-layout compositor)
     t))
@@ -1208,6 +1314,13 @@ is raised and takes the keyboard.  A window that maps while its group is hidden 
 placed by that group when it is next shown.  A matching rule may name another region,
 group, layout or floating placement (PLACE-NEW-WINDOW).  Returns its scene node."
   (let ((node (call-next-method)))
+    ;; The window belongs to the output the framework put it on -- the one under the
+    ;; pointer -- so that is the output whose region it joins and whose layout arranges
+    ;; it.  A rule may still name another output or region, and does.
+    (let ((output (and (cf:surface-output surface)
+                       (find (cf:surface-output surface) (compositor-outputs compositor)
+                             :key #'output-headless))))
+      (when output (setf (focused-output compositor) output)))
     (when (current-region compositor)
       (place-new-window compositor surface)
       (let ((shown (scene-node surface)))

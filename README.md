@@ -138,7 +138,8 @@ What exists:
   left of phase 4 is tinywl on DRM and a cursor in the scanout buffer (4d); GPU rendering is
   phase 5.
 - `coppice` — the daily-driver compositor's first slices: a `coppice-compositor` over the
-  framework, one output per session, and a window model of four nested objects (D142-D146).
+  framework, one or more outputs sharing one scene (D181), and a window model of four nested
+  objects (D142-D146).
   An output is divided into **regions**, each with its own grouping model, group set,
   selection and layout, so an ultra-wide screen can run two arrangements side by side; a
   region shows one of its **groups**, and grouping is chosen per region: `:desktops` (a
@@ -226,6 +227,10 @@ What exists:
   A `(layer-rule :namespace ... :layer ...)` section puts a bar or a wallpaper in the
   layer the session wants, and a bar's exclusive zone shrinks the layout, so windows and
   fullscreen stop at it rather than going under it (D180).
+  Several outputs share one scene: each has its own target, damage, scale, exclusive zones
+  and cascade, a window maps on the output under the pointer, fullscreen and screenshots
+  answer the output they name, and `(add-output ...)`/`(remove-output ...)` add and take
+  one away (D181).
   A session is
   headless, nested inside another compositor,
   or on a VT:

@@ -17,17 +17,14 @@
 (in-package #:cf.backend.headless)
 
 (defmethod srv:presentation-sync-outputs ((surface cf-surface))
-  "The wl_output resource SURFACE's client bound, if the surface reached a compositor.
+  "The wl_output resource SURFACE's client bound for the output SURFACE is on.
 
-A surface with no owner, a client that never bound wl_output, or an output that has
-already been destroyed all answer NIL, and the protocol sends no sync_output.  With
-one output the client's single bound instance is the one that displayed the
-surface; a multi-output compositor narrows this per output."
+A surface with no owner, a client that never bound that wl_output, or an output that
+has already been destroyed all answer NIL, and the protocol sends no sync_output.  The
+output named is the one the surface's frame went to, which is the one whose scale and
+geometry the client needs the timings for."
   (let* ((owner (srv:surface-owner surface))
-         (compositor (and owner (cf-compositor-headless owner)))
-         (output (and compositor
-                       (gethash (srv:resource-client surface)
-                                (compositor-outputs compositor)))))
-    (and output
-         (not (srv:resource-destroyed-p output))
-         (list output))))
+         (output (and owner (surface-output surface)))
+         (resource (and output
+                        (output-client-resource output (srv:resource-client surface)))))
+    (and resource (list resource))))

@@ -111,6 +111,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:layer-rule-layer
    #:sync-usable-area
    #:output-usable-area
+   #:output-headless
    #:compositor-decoration
    #:sync-decorations
    #:window-frame
@@ -133,8 +134,12 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:make-coppice-output
    #:compositor-outputs
    #:focused-output
+   #:add-output
+   #:remove-output
    #:output-name
    #:output-named
+   #:output-x
+   #:output-y
    #:output-width
    #:output-height
    #:output-regions

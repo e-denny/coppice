@@ -1245,7 +1245,36 @@ than as the body of it."
                    items)))))))
   items)
 
-(defun scene-draw-list (scene &key (scale nil))
+(defun offset-draw-item (item dx dy)
+  "Shift every device rectangle ITEM carries by DX and DY; return ITEM.
+
+An item's place is not only its X and Y: the surface origin, the opaque
+rectangles, the content damage and a viewport's destination are all in the same
+space, and a compositor that moves a frame by moving only X and Y leaves damage
+and occlusion behind in the old place.  Zero offsets leave the item alone, which
+is the single-output case and allocates nothing."
+  (unless (and (zerop dx) (zerop dy))
+    (flet ((shift (rect)
+             (list (+ (first rect) dx) (+ (second rect) dy)
+                   (third rect) (fourth rect))))
+      (incf (draw-item-x item) dx)
+      (incf (draw-item-y item) dy)
+      (incf (draw-item-surface-x item) dx)
+      (incf (draw-item-surface-y item) dy)
+      (setf (draw-item-opaque item) (mapcar #'shift (draw-item-opaque item))
+            (draw-item-damage item) (mapcar #'shift (draw-item-damage item))
+            (draw-item-viewport-clip item) (let ((clip (draw-item-viewport-clip item)))
+                                            (and clip (shift clip))))))
+  item)
+
+(defun draw-item-intersects-rect-p (item x y width height)
+  "Whether ITEM's own rectangle overlaps the device rectangle X, Y, WIDTH, HEIGHT."
+  (and (< (draw-item-x item) (+ x width))
+       (< x (+ (draw-item-x item) (draw-item-width item)))
+       (< (draw-item-y item) (+ y height))
+       (< y (+ (draw-item-y item) (draw-item-height item)))))
+
+(defun scene-draw-list (scene &key (scale nil) origin-x origin-y clip)
   "Return every draw item the scene would draw this frame, back to front, in
 device pixels.
 
@@ -1253,17 +1282,39 @@ SCALE overrides the scene's scale.  The list holds the tree (the desktop), then
 the overlay drawn over it, then the cursor: the overlay and the cursor are the
 two things outside the tree, and neither is ever hit-tested.  This one list is
 what the damage diff and the draw both read, so they cannot disagree about what
-a frame contains."
+a frame contains.
+
+ORIGIN-X and ORIGIN-Y, in layout coordinates, are the point the device
+coordinates are measured from, and CLIP is a device rectangle: together they are
+how one shared scene is drawn as several outputs.  An output at (1280, 0) draws
+origin (1280, 0) with the clip (0, 0, its own device width and height), so an
+item on another output lands outside the clip and is dropped rather than drawn
+at a negative coordinate.  Both default to the whole scene at the origin, which
+is the single-output frame."
   (let* ((scale (or scale (scene-scale scene)))
          ;; COLLECT-DRAW-ITEMS pushes onto the list it is given and returns the
          ;; new head, so each root is collected into NIL and the result reversed
          ;; into draw order.
          (items (nreverse (collect-draw-items (scene-root scene) 0 0 scale nil)))
          (overlay (nreverse (collect-draw-items (scene-overlay scene) 0 0 scale nil)))
-         (cursor (make-cursor-item scene scale)))
-    ;; Appended, not pushed: the cursor is drawn *after* everything in the tree,
-    ;; and a pointer that is drawn under a window is a pointer nobody can see.
-    (append items overlay (if cursor (list cursor) nil))))
+         (cursor (make-cursor-item scene scale))
+         ;; Appended, not pushed: the cursor is drawn *after* everything in the
+         ;; tree, and a pointer that is drawn under a window is a pointer nobody
+         ;; can see.
+         (all (append items overlay (if cursor (list cursor) nil))))
+    (if (or origin-x origin-y clip)
+        (let ((dx (- (round (* (or origin-x 0) scale))))
+              (dy (- (round (* (or origin-y 0) scale)))))
+          (dolist (item all) (offset-draw-item item dx dy))
+          (if clip
+              (remove-if-not (lambda (item)
+                               (draw-item-intersects-rect-p item (first clip)
+                                                           (second clip)
+                                                           (third clip)
+                                                           (fourth clip)))
+                             all)
+              all))
+        all)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Damage: what changed since the last frame
@@ -1390,7 +1441,7 @@ Called once per drawn frame, not per built list: a frame that could not be drawn
 ;;; The draw
 ;;; ---------------------------------------------------------------------------
 
-(defun scene-background-region (scene items damage)
+(defun scene-background-region (scene items damage &key rect)
   "Return where the output's background is visible this frame as a region in
 device pixels: DAMAGE minus everything opaque.
 
@@ -1410,10 +1461,15 @@ one scratch region serve it: the caller paints it and nothing else."
         (render:region-copy region damage)
         ;; Device pixels, not layout: a scale-2 output fills a target twice the
         ;; size of its coordinate space, and a clip in layout coordinates would
-        ;; fill a quarter of it.
-        (render:region-set-rect region 0 0
-                                (* (scene-width scene) (scene-scale scene))
-                                (* (scene-height scene) (scene-scale scene))))
+        ;; fill a quarter of it.  RECT, when given, is the one output's device
+        ;; rectangle, which is what a compositor drawing a shared scene into
+        ;; several targets has to fill instead of the scene's whole size.
+        (if rect
+            (render:region-set-rect region (first rect) (second rect)
+                                    (third rect) (fourth rect))
+            (render:region-set-rect region 0 0
+                                    (* (scene-width scene) (scene-scale scene))
+                                    (* (scene-height scene) (scene-scale scene)))))
     (dolist (item items)
       (dolist (rect (draw-item-opaque item))
         (render:region-set-rect box (first rect) (second rect)

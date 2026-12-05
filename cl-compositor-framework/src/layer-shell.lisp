@@ -19,10 +19,10 @@
 ;;;;   * keyboard interactivity decides whether a surface can take the keyboard,
 ;;;;     and an `exclusive' surface on the top or overlay layer keeps it.
 ;;;;
-;;;; One output is the framework's model today, so an exclusive zone is the
-;;;; whole output's.  A multi-output compositor narrows each arrangement to its
-;;;; output's box, which is why the arithmetic takes a box rather than reading the
-;;;; compositor everywhere.
+;;;; One compositor may drive several outputs, and an exclusive zone is one output's:
+;;;; a bar on the laptop panel does not shrink the television beside it.  Every
+;;;; arrangement therefore works on one output's box, which is why the arithmetic takes
+;;;; an output rather than reading the compositor everywhere.
 
 (in-package #:cf.backend.headless)
 
@@ -69,23 +69,33 @@ says such a zone is treated as zero -- which is what NIL means here."
 ;;; The usable area
 ;;; ---------------------------------------------------------------------------
 
-(defun layer-usable-area (compositor &optional exclude)
-  "The output rectangle left after every mapped positive exclusive zone.
+(defun layer-surface-output-state (compositor layer-surface)
+  "The output LAYER-SURFACE belongs to, defaulting to its compositor's primary one."
+  (let ((surface (srv:zwlr-layer-surface-v1-surface layer-surface)))
+    (or (and surface (surface-output surface))
+        (compositor-primary-output compositor))))
 
-Returns four values: X, Y, WIDTH and HEIGHT in output space.  EXCLUDE is a layer
-surface to leave out, which is the surface being arranged: a bar does not reserve
-space from itself.  A zone's margin counts as part of the reservation, as the
-protocol says.
+(defun layer-usable-area (compositor &key exclude output)
+  "What is left of OUTPUT after every mapped positive exclusive zone.
+
+Returns four values: X, Y, WIDTH and HEIGHT in the compositor's layout space, so an
+output at (1280, 0) answers a rectangle starting at 1280 rather than at 0.  OUTPUT
+defaults to the primary output.  EXCLUDE is a layer surface to leave out, which is the
+surface being arranged: a bar does not reserve space from itself.  A zone's margin
+counts as part of the reservation, as the protocol says.
 
 Only a zone with an edge (LAYER-SURFACE-EXCLUSIVE-EDGE) reserves anything; the same
 surface that is treated as zero for placement because it is corner-anchored therefore
 reserves nothing.  A mapped surface with zone -1 reserves nothing either: it asked to
-stretch below the others."
-  (let ((left 0) (top 0) (right 0) (bottom 0))
+stretch below the others.  A surface on another output reserves nothing from this one."
+  (let ((output (or output (compositor-primary-output compositor)))
+        (left 0) (top 0) (right 0) (bottom 0))
     (dolist (surface (compositor-surfaces compositor))
       (let ((shell (and (layer-surface-mapped-p surface)
                         (srv:surface-shell-surface surface))))
-        (when (and shell (not (eq shell exclude)))
+        (when (and shell
+                   (not (eq shell exclude))
+                   (eq (surface-output surface) output))
           (let ((edge (layer-surface-exclusive-edge shell)))
             (when edge
               (let ((zone (srv:layer-surface-exclusive-zone shell)))
@@ -96,9 +106,10 @@ stretch below the others."
                     (:bottom (setf bottom (max bottom (+ zone margin-bottom))))
                     (:left (setf left (max left (+ zone margin-left))))
                     (:right (setf right (max right (+ zone margin-right))))))))))))
-    (let ((width (compositor-width compositor))
-          (height (compositor-height compositor)))
-      (values left top
+    (let ((width (output-width output))
+          (height (output-height output)))
+      (values (+ (output-x output) left)
+              (+ (output-y output) top)
               (max 0 (- width left right))
               (max 0 (- height top bottom))))))
 
@@ -106,52 +117,55 @@ stretch below the others."
 ;;; One surface's rectangle
 ;;; ---------------------------------------------------------------------------
 
-(defun layer-surface-placement (compositor layer-surface)
-  "Where LAYER-SURFACE belongs on COMPOSITOR, as X, Y, WIDTH and HEIGHT.
+(defun layer-surface-placement (compositor layer-surface &optional output)
+  "Where LAYER-SURFACE belongs on OUTPUT, as X, Y, WIDTH and HEIGHT.
 
-The rectangle is in output space.  A zero requested dimension is the span between the
-two opposite anchors, margins and any exclusive zones included; the protocol has
-already refused a zero dimension without opposite anchors.  A zero exclusive zone
-places the surface inside the usable area, so it moves out of the way of bars; a
-positive zone or -1 places it against the output's own edges."
-  (multiple-value-bind (usable-x usable-y usable-width usable-height)
-      (layer-usable-area compositor layer-surface)
-    (let* ((zone (srv:layer-surface-exclusive-zone layer-surface))
-           (relative (zerop zone))
-           (bounds-x (if relative usable-x 0))
-           (bounds-y (if relative usable-y 0))
-           (bounds-width (if relative usable-width (compositor-width compositor)))
-           (bounds-height (if relative usable-height (compositor-height compositor)))
-           (anchor (srv:layer-surface-anchor layer-surface))
-           (left-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-left+))
-           (right-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-right+))
-           (top-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-top+))
-           (bottom-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-bottom+)))
-      (multiple-value-bind (margin-top margin-right margin-bottom margin-left)
-          (srv:layer-surface-margins layer-surface)
-        (multiple-value-bind (requested-width requested-height)
-            (srv:layer-surface-size layer-surface)
-          (let* ((width (cond ((plusp requested-width) requested-width)
-                              ((and left-anchored right-anchored)
-                               (max 0 (- bounds-width margin-left margin-right)))
-                              (t 0)))
-                 (height (cond ((plusp requested-height) requested-height)
-                               ((and top-anchored bottom-anchored)
-                                (max 0 (- bounds-height margin-top margin-bottom)))
-                               (t 0)))
-                 (x (cond ((and left-anchored right-anchored)
-                           (+ bounds-x margin-left))
-                          (left-anchored (+ bounds-x margin-left))
-                          (right-anchored
-                           (- (+ bounds-x bounds-width) width margin-right))
-                          (t (+ bounds-x (floor (- bounds-width width) 2)))))
-                 (y (cond ((and top-anchored bottom-anchored)
-                           (+ bounds-y margin-top))
-                          (top-anchored (+ bounds-y margin-top))
-                          (bottom-anchored
-                           (- (+ bounds-y bounds-height) height margin-bottom))
-                          (t (+ bounds-y (floor (- bounds-height height) 2))))))
-            (values x y width height)))))))
+The rectangle is in the compositor's layout space, so an output at (1280, 0) places
+its bar at 1280 rather than at 0.  OUTPUT defaults to the surface's own output.  A zero
+requested dimension is the span between the two opposite anchors, margins and any
+exclusive zones included; the protocol has already refused a zero dimension without
+opposite anchors.  A zero exclusive zone places the surface inside the usable area, so
+it moves out of the way of bars; a positive zone or -1 places it against the output's
+own edges."
+  (let ((output (or output (layer-surface-output-state compositor layer-surface))))
+    (multiple-value-bind (usable-x usable-y usable-width usable-height)
+        (layer-usable-area compositor :exclude layer-surface :output output)
+      (let* ((zone (srv:layer-surface-exclusive-zone layer-surface))
+             (relative (zerop zone))
+             (bounds-x (if relative usable-x (output-x output)))
+             (bounds-y (if relative usable-y (output-y output)))
+             (bounds-width (if relative usable-width (output-width output)))
+             (bounds-height (if relative usable-height (output-height output)))
+             (anchor (srv:layer-surface-anchor layer-surface))
+             (left-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-left+))
+             (right-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-right+))
+             (top-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-top+))
+             (bottom-anchored (logtest anchor +zwlr-layer-surface-v1-anchor-bottom+)))
+        (multiple-value-bind (margin-top margin-right margin-bottom margin-left)
+            (srv:layer-surface-margins layer-surface)
+          (multiple-value-bind (requested-width requested-height)
+              (srv:layer-surface-size layer-surface)
+            (let* ((width (cond ((plusp requested-width) requested-width)
+                                ((and left-anchored right-anchored)
+                                 (max 0 (- bounds-width margin-left margin-right)))
+                                (t 0)))
+                   (height (cond ((plusp requested-height) requested-height)
+                                 ((and top-anchored bottom-anchored)
+                                  (max 0 (- bounds-height margin-top margin-bottom)))
+                                 (t 0)))
+                   (x (cond ((and left-anchored right-anchored)
+                             (+ bounds-x margin-left))
+                            (left-anchored (+ bounds-x margin-left))
+                            (right-anchored
+                             (- (+ bounds-x bounds-width) width margin-right))
+                            (t (+ bounds-x (floor (- bounds-width width) 2)))))
+                   (y (cond ((and top-anchored bottom-anchored)
+                             (+ bounds-y margin-top))
+                            (top-anchored (+ bounds-y margin-top))
+                            (bottom-anchored
+                             (- (+ bounds-y bounds-height) height margin-bottom))
+                            (t (+ bounds-y (floor (- bounds-height height) 2))))))
+              (values x y width height))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Stacking
@@ -169,15 +183,16 @@ follow the answer.")
     (declare (ignore compositor))
     (srv:layer-surface-layer layer-surface)))
 
-(defgeneric usable-area-changed (compositor x y width height)
+(defgeneric usable-area-changed (compositor output x y width height)
   (:documentation
-   "The area the exclusive zones leave has changed, now X, Y, WIDTH and HEIGHT.
+   "OUTPUT's usable area -- the rectangle its exclusive zones leave -- is now X, Y,
+WIDTH and HEIGHT.
 
 Called when an arrangement finds it different from the last one, which is how a window
 policy learns that a bar appeared, grew, shrank or went away: the zones are layer-shell
 state, and nothing else in the tree changes when one does.  The default does nothing.")
-  (:method ((compositor headless-compositor) x y width height)
-    (declare (ignore compositor x y width height))
+  (:method ((compositor headless-compositor) output x y width height)
+    (declare (ignore output x y width height))
     nil))
 
 (defun layer-rank (layer)
@@ -231,10 +246,10 @@ which the protocol leaves undefined, and the function never moves a non-layer no
 (defun arrange-layer-surfaces (compositor)
   "Place every mapped layer surface of COMPOSITOR and configure a changed size.
 
-Each surface is stacked by layer and moved to its rectangle; one whose decided size
-differs from the size it was last configured with is sent a configure, and the
-CONFIGURE-LAYER-SURFACE call is what decides that, so a commit that changed only a
-buffer costs no protocol traffic.  Returns true when any node moved."
+Each surface is stacked by layer and moved to its rectangle on its own output; one
+whose decided size differs from the size it was last configured with is sent a
+configure, and the CONFIGURE-LAYER-SURFACE call is what decides that, so a commit that
+changed only a buffer costs no protocol traffic.  Returns true when any node moved."
   (let ((moved nil))
     (dolist (surface (compositor-surfaces compositor))
       (let ((layer-surface (srv:surface-shell-surface surface)))
@@ -257,11 +272,14 @@ buffer costs no protocol traffic.  Returns true when any node moved."
                                      (effective-layer compositor layer-surface))))
             (srv:configure-layer-surface layer-surface width height)))))
     ;; The zones are layer-shell state, so an arrangement is the only place that can
-    ;; notice the area a window policy is allowed to use changing.
-    (multiple-value-bind (x y width height) (layer-usable-area compositor)
-      (unless (equal (list x y width height) (compositor-usable-area compositor))
-        (setf (compositor-usable-area compositor) (list x y width height))
-        (usable-area-changed compositor x y width height)))
+    ;; notice the area a window policy is allowed to use changing -- per output, because
+    ;; a bar on one output is not a bar on another.
+    (dolist (output (compositor-outputs compositor))
+      (multiple-value-bind (x y width height)
+          (layer-usable-area compositor :output output)
+        (unless (equal (list x y width height) (output-usable-area output))
+          (setf (output-usable-area output) (list x y width height))
+          (usable-area-changed compositor output x y width height))))
     moved))
 
 ;;; ---------------------------------------------------------------------------

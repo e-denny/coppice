@@ -1472,7 +1472,45 @@ the INJECT-* calls stand in for an input device.")
    #:resize-compositor
    #:add-output-global
    #:remove-output-global
+   #:make-headless-output
    #:update-output-events
+   #:headless-output
+   #:compositor-outputs
+   #:compositor-primary-output
+   #:output-compositor
+   #:output-global
+   #:output-name
+   #:output-description
+   #:output-x
+   #:output-y
+   #:output-width
+   #:output-height
+   #:output-scale
+   #:output-target
+   #:output-last-items
+   #:output-frame-history-p
+   #:output-damage-region
+   #:output-usable-area
+   #:output-placement-x
+   #:output-placement-y
+   #:output-resources
+   #:output-primary-p
+   #:output-device-width
+   #:output-device-height
+   #:output-device-rect
+   #:output-contains-p
+   #:output-at
+   #:output-client-resource
+   #:surface-output
+   #:surface-entered-outputs
+   #:surface-reaches-output-p
+   #:surface-outputs
+   #:enter-surface
+   #:sync-surface-outputs
+   #:surface-output-of
+   #:output-for-new-window
+   #:cf-output-state
+   #:render-output-frame
    #:compositor-surfaces
    #:compositor-shells
    #:compositor-seat
@@ -1848,7 +1886,45 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:resize-compositor
                 #:add-output-global
                 #:remove-output-global
+                #:make-headless-output
                 #:update-output-events
+                #:headless-output
+                #:compositor-outputs
+                #:compositor-primary-output
+                #:output-compositor
+                #:output-global
+                #:output-name
+                #:output-description
+                #:output-x
+                #:output-y
+                #:output-width
+                #:output-height
+                #:output-scale
+                #:output-target
+                #:output-last-items
+                #:output-frame-history-p
+                #:output-damage-region
+                #:output-usable-area
+                #:output-placement-x
+                #:output-placement-y
+                #:output-resources
+                #:output-primary-p
+                #:output-device-width
+                #:output-device-height
+                #:output-device-rect
+                #:output-contains-p
+                #:output-at
+                #:output-client-resource
+                #:surface-output
+                #:surface-entered-outputs
+                #:surface-reaches-output-p
+                #:surface-outputs
+                #:enter-surface
+                #:sync-surface-outputs
+                #:surface-output-of
+                #:output-for-new-window
+                #:cf-output-state
+                #:render-output-frame
                 #:compositor-surfaces
                 #:compositor-shells
                 #:compositor-seat
@@ -2072,6 +2148,43 @@ defines it.")
    #:resize-compositor
    #:add-output-global
    #:remove-output-global
+   #:make-headless-output
+   #:headless-output
+   #:compositor-outputs
+   #:compositor-primary-output
+   #:output-compositor
+   #:output-global
+   #:output-name
+   #:output-description
+   #:output-x
+   #:output-y
+   #:output-width
+   #:output-height
+   #:output-scale
+   #:output-target
+   #:output-last-items
+   #:output-frame-history-p
+   #:output-damage-region
+   #:output-usable-area
+   #:output-placement-x
+   #:output-placement-y
+   #:output-primary-p
+   #:output-device-width
+   #:output-device-height
+   #:output-device-rect
+   #:output-contains-p
+   #:output-at
+   #:output-client-resource
+   #:output-resources
+   #:surface-output
+   #:surface-entered-outputs
+   #:surface-reaches-output-p
+   #:surface-outputs
+   #:enter-surface
+   #:sync-surface-outputs
+   #:surface-output-of
+   #:output-for-new-window
+   #:cf-output-state
    #:update-output-events
    #:compositor-surfaces
    #:compositor-shells

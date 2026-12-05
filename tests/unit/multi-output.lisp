@@ -1,0 +1,319 @@
+;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
+;;;; SPDX-License-Identifier: GPL-3.0-or-later
+;;;;
+;;;; Multi-output tests: one scene, several targets.
+;;;;
+;;;; The compositor keeps one tree in a shared layout space, and each output draws the
+;;;; part of it inside its own rectangle at its own scale.  These tests are about the
+;;;; seam that makes that true: the translated and clipped draw list, the per-output
+;;;; damage, the per-output exclusive zones and usable area, and where a window on a
+;;;; second output ends up.  Pixels are read from each output's own target, which is
+;;;; what makes "it is on that output" a claim and not a bookkeeping note.
+
+(in-package #:cl-user)
+
+(defpackage #:wayland.test.multi-output
+  (:use #:cl #:rove)
+  (:import-from #:wayland.protocol #:resolve-interface)
+  (:local-nicknames (#:scene #:cf.scene)
+                    (#:render #:cf.render)
+                    (#:srv #:wayland.server))
+  (:documentation
+   "Tests for several outputs sharing one scene: draw lists, damage, zones, placement."))
+
+(in-package #:wayland.test.multi-output)
+
+;;; ---------------------------------------------------------------------------
+;;; Fixtures
+;;; ---------------------------------------------------------------------------
+
+(defvar *directory-counter* 0)
+(defvar *fake-id* 900)
+
+(defun next-id () (incf *fake-id*))
+
+(defun make-test-directory ()
+  (let ((path (format nil "/tmp/cl-wayland-multi-output-test-~D-~D/"
+                      (get-universal-time) (incf *directory-counter*))))
+    (ensure-directories-exist path)
+    (wayland.ffi:chmod-path (string-right-trim "/" path) #o700)
+    path))
+
+(defmacro with-outputs ((compositor &key (width 32) (height 16)) &body body)
+  "A headless compositor of WIDTH by HEIGHT on a private socket, and a quiet server."
+  (let ((directory (gensym "DIRECTORY")))
+    `(let ((,directory (make-test-directory))
+           (srv:*log-level* :warn))
+       (unwind-protect
+            (let ((,compositor (cf:make-headless-compositor
+                                :width ,width :height ,height
+                                :display-name "multi-output-test-0"
+                                :runtime-dir ,directory)))
+              ;; The pointer arrow would be the first pixel several tests read.
+              (setf (cf:compositor-cursor-visible-p ,compositor) nil)
+              (unwind-protect (locally ,@body)
+                (srv:close-display (cf:compositor-display ,compositor))))
+         (ignore-errors (uiop:delete-directory-tree (pathname ,directory)
+                                                    :validate t))))))
+
+(defun second-output (compositor &key (x 32) (y 0) (width 20) (height 10) (scale 1))
+  "A second output beside the first, small enough that its target is easy to read."
+  (cf:make-headless-output compositor
+                           :name "SECOND-1"
+                           :x x :y y :width width :height height :scale scale))
+
+(defun fake-client (compositor)
+  (make-instance 'srv:client :id (next-id)
+                             :display (cf:compositor-display compositor)
+                             :fd -1))
+
+(defun fake-surface (compositor &key (width 8) (height 8) (mapped t) client interface)
+  "A cf-surface with a buffer of a known size, owned by COMPOSITOR, mapped by default."
+  (let* ((client (or client (fake-client compositor)))
+         (surface (make-instance 'cf:cf-surface :client client :id (next-id)
+                                                :interface interface :version 1)))
+    (setf (srv:surface-owner surface)
+          (make-instance 'cf:cf-compositor :client client :id (next-id)
+                                           :interface nil :version 1
+                                           :headless compositor)
+          (srv:surface-current-buffer surface)
+          (make-instance 'srv:shm-buffer
+                         :pool nil :offset 0 :width width :height height
+                         :stride (* 4 width) :format 0)
+          (srv:surface-mapped-p surface) mapped
+          (srv:surface-committed-p surface) t)
+    (when mapped
+      (setf (cf:compositor-surfaces compositor)
+            (append (cf:compositor-surfaces compositor) (list surface))))
+    surface))
+
+(defun add-node (compositor surface x y)
+  "Put SURFACE's buffer in the shared scene at layout (X, Y) and return the node."
+  (let ((node (scene:scene-add-node (cf:compositor-scene compositor)
+                                    (scene:make-buffer-node surface)
+                                    :x x :y y)))
+    (setf (cf:surface-scene-node surface) node)
+    node))
+
+(defun rect-node (compositor x y width height &key (colour #xFF20C040))
+  "A rectangle in the shared scene at layout (X, Y), placed without a client's buffer."
+  (scene:scene-add-node (cf:compositor-scene compositor)
+                        (scene:make-rect-node width height colour)
+                        :x x :y y))
+
+(defun root-children (compositor)
+  (scene:node-children (scene:scene-root (cf:compositor-scene compositor))))
+
+(defun fake-layer-surface (compositor &key (layer :top) (anchor 13)
+                                        (width 0) (height 0) (zone 0)
+                                        (margins '(0 0 0 0))
+                                        (interactivity :none))
+  "A layer surface with a committed state and a mapped node.
+
+The output it is on is the one the surface record says, so a zone lands on one output."
+  (let* ((client (fake-client compositor))
+         (surface (fake-surface compositor :mapped nil :client client))
+         (layer-surface (make-instance 'srv:zwlr-layer-surface-v1
+                                       :client client :id (next-id)
+                                       :interface nil :version 4))
+         (state (srv:make-layer-surface-state)))
+    (setf (srv:layer-surface-state-layer state) layer
+          (srv:layer-surface-state-width state) width
+          (srv:layer-surface-state-height state) height
+          (srv:layer-surface-state-anchor state) anchor
+          (srv:layer-surface-state-exclusive-zone state) zone
+          (srv:layer-surface-state-margin-top state) (first margins)
+          (srv:layer-surface-state-margin-right state) (second margins)
+          (srv:layer-surface-state-margin-bottom state) (third margins)
+          (srv:layer-surface-state-margin-left state) (fourth margins)
+          (srv:layer-surface-state-keyboard-interactivity state) interactivity)
+    (setf (cf:compositor-surfaces compositor)
+          (append (cf:compositor-surfaces compositor) (list surface)))
+    (setf (srv:zwlr-layer-surface-v1-state layer-surface) state
+          (srv:zwlr-layer-surface-v1-pending layer-surface) state
+          (srv:surface-shell-surface surface) layer-surface
+          (srv:zwlr-layer-surface-v1-surface layer-surface) surface
+          (srv:zwlr-layer-surface-v1-mapped-p layer-surface) t)
+    (setf (srv:surface-mapped-p surface) t)
+    (add-node compositor surface 0 0)
+    layer-surface))
+
+(defun target-pixel (output x y)
+  "The pixel at device (X, Y) of OUTPUT's own target."
+  (render:target-pixel (cf:output-target output) x y))
+
+;;; ---------------------------------------------------------------------------
+;;; The draw list: one scene, one output's view of it
+;;; ---------------------------------------------------------------------------
+
+(deftest an-output-s-draw-list-is-translated-and-clipped
+  (with-outputs (compositor)
+    (second-output compositor)
+    (let* ((scene (cf:compositor-scene compositor))
+           (near (rect-node compositor 4 4 4 4 :colour #xFF102030))
+           (far (rect-node compositor 34 4 4 4 :colour #xFF405060))
+           (items (scene:scene-draw-list scene :origin-x 32 :clip '(0 0 20 10))))
+      (ok (= 1 (length items)) "only the item on this output is in its list")
+      (ok (eq far (scene:draw-item-node (first items))))
+      (ok (= 2 (scene:draw-item-x (first items)))
+          "the second output's origin is its own zero")
+      (ok (= 4 (scene:draw-item-y (first items)))
+          "and its vertical position is unchanged")
+      (ok (find near (scene:scene-draw-list scene :origin-x 0 :clip '(0 0 32 16))
+                :key #'scene:draw-item-node)
+          "the first output's list has the item that is on it"))))
+
+(deftest an-output-draws-only-its-own-part-of-the-scene
+  (with-outputs (compositor)
+    (let ((second (second-output compositor))
+          (primary (cf:compositor-primary-output compositor)))
+      (rect-node compositor 4 4 4 4 :colour #xFF102030)
+      (rect-node compositor 34 4 4 4 :colour #xFF405060)
+      (cf:render-frame compositor)
+      (ok (= #xFF102030 (target-pixel primary 5 5))
+          "the first output draws the item that is on it")
+      (ok (= #xFF000000 (target-pixel primary 30 5))
+          "and leaves the space beside it as the background")
+      (ok (= #xFF405060 (target-pixel second 3 5))
+          "the second output draws the item that is on it, at its own coordinates")
+      (ok (= #xFF000000 (target-pixel second 0 0))
+          "and nothing from the first output leaks into it"))))
+
+(deftest an-output-with-a-scale-draws-at-its-own-scale
+  (with-outputs (compositor)
+    (let ((second (second-output compositor :scale 2)))
+      (rect-node compositor 34 4 4 4 :colour #xFF405060)
+      (cf:render-frame compositor)
+      (ok (= 40 (render:target-width (cf:output-target second)))
+          "a scale-2 20x10 output has a 40x20 target")
+      ;; Layout (34, 4) - origin (32, 0) is (2, 4); twice that is (4, 8).
+      (ok (= #xFF405060 (target-pixel second 5 9))
+          "the item is drawn twice as large, from the output's own origin")
+      (ok (= #xFF000000 (target-pixel second 0 0))
+          "and not at the output's top-left corner"))))
+
+(deftest a-frame-on-one-output-is-that-output-s-damage
+  (with-outputs (compositor)
+    (let ((second (second-output compositor)))
+      (rect-node compositor 4 4 4 4 :colour #xFF102030)
+      (let ((moving (rect-node compositor 34 4 4 4 :colour #xFF405060)))
+        (cf:render-frame compositor)
+        (let ((primary-before (cf:frame-octets compositor))
+              (second-before (render:target-octets-copy (cf:output-target second))))
+          ;; Move the item on the second output; nothing on the first output changed.
+          (scene:set-node-position moving 36 4)
+          (cf:render-frame compositor)
+          (ok (equalp primary-before (cf:frame-octets compositor))
+              "the first output repainted nothing")
+          (ok (not (equalp second-before
+                           (render:target-octets-copy (cf:output-target second))))
+              "the second output repainted what moved"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Outputs and what belongs to one
+;;; ---------------------------------------------------------------------------
+
+(deftest a-surface-reaches-the-output-its-pixels-are-on
+  (with-outputs (compositor)
+    (let* ((second (second-output compositor))
+           (surface (fake-surface compositor))
+           (node (add-node compositor surface 34 2)))
+      (ok (cf:surface-reaches-output-p surface second))
+      (ok (not (cf:surface-reaches-output-p surface
+                                            (cf:compositor-primary-output compositor))))
+      (scene:set-node-position node 4 2)
+      (ok (not (cf:surface-reaches-output-p surface second))
+          "a surface that moved off the output no longer reaches it")
+      (ok (cf:surface-reaches-output-p surface
+                                       (cf:compositor-primary-output compositor))))))
+
+(deftest a-surface-is-told-which-outputs-it-is-on
+  (with-outputs (compositor)
+    (let* ((second (second-output compositor))
+           (surface (fake-surface compositor))
+           (node (add-node compositor surface 34 2)))
+      (ok (equal (list second) (cf:surface-outputs compositor surface))
+          "the enter would name the output the pixels are on")
+      (ok (equal (list (cf:compositor-primary-output compositor))
+                 (progn
+                   (scene:set-node-position node 4 2)
+                   (cf:surface-outputs compositor surface)))
+          "a surface that moved is on the other output now")
+      ;; A client that bound no wl_output hears nothing, and nothing is recorded.
+      (cf:enter-surface compositor surface)
+      (ok (null (cf:surface-entered-outputs surface))
+          "with no resource to name, no enter is recorded"))))
+
+(deftest an-exclusive-zone-is-one-output-s
+  (with-outputs (compositor)
+    (let ((second (second-output compositor)))
+      (fake-layer-surface compositor :layer :top :anchor 13
+                          :width 0 :height 4 :zone 4)
+      (multiple-value-bind (x y width height)
+          (cf:layer-usable-area compositor
+                                :output (cf:compositor-primary-output compositor))
+        (ok (= 0 x))
+        (ok (= 4 y) "the bar reserves its height on the output it is on")
+        (ok (= 32 width))
+        (ok (= 12 height)))
+      (multiple-value-bind (x y width height)
+          (cf:layer-usable-area compositor :output second)
+        (ok (= 32 x) "the second output's area starts at its own origin")
+        (ok (= 0 y) "and its top is untouched by a bar on the first output")
+        (ok (= 20 width))
+        (ok (= 10 height))))))
+
+(deftest fullscreen-fills-the-output-it-names
+  (with-outputs (compositor)
+    (let* ((second (second-output compositor))
+           (client (fake-client compositor))
+           (surface (fake-surface compositor :client client
+                                          :interface (resolve-interface "wl_surface")))
+           (shell (make-instance 'srv:xdg-surface :client client :id (next-id)
+                                                   :interface (resolve-interface "xdg_surface")
+                                                   :version 1))
+           (toplevel (make-instance 'srv:xdg-toplevel :client client :id (next-id)
+                                                      :interface (resolve-interface "xdg_toplevel")
+                                                      :version 1))
+           (node (add-node compositor surface 34 2))
+           (resource (make-instance 'cf:cf-output :client client :id (next-id)
+                                                  :interface nil :version 4
+                                                  :state second)))
+      (setf (srv:xdg-surface-role shell) toplevel
+            (srv:xdg-surface-role-name shell) :toplevel
+            (srv:xdg-surface-surface shell) surface
+            (srv:xdg-toplevel-shell-surface toplevel) shell
+            (srv:surface-shell-surface surface) shell)
+      (ok (srv:toplevel-fullscreen-requested surface toplevel resource))
+      (multiple-value-bind (x y) (scene:node-position node)
+        (ok (= 32 x) "the fullscreen window sits at the named output's origin")
+        (ok (= 0 y)))
+      (ok (= 20 (srv:xdg-toplevel-configure-width toplevel))
+          "and is configured for that output's usable width")
+      (ok (= 10 (srv:xdg-toplevel-configure-height toplevel)))
+      (ok (srv:xdg-toplevel-fullscreen-p toplevel)))))
+
+(deftest a-window-maps-on-the-output-under-the-pointer
+  (with-outputs (compositor)
+    (second-output compositor)
+    (let ((surface (fake-surface compositor)))
+      (cf:inject-pointer-motion compositor 40 5)
+      (let ((node (cf:on-new-toplevel compositor surface)))
+        (ok (eq (cf:surface-output surface)
+                (second (cf:compositor-outputs compositor)))
+            "the window belongs to the output the pointer is on")
+        (ok (<= 32 (scene:node-x node) 51)
+            "and is placed inside that output")))))
+
+(deftest removing-an-output-moves-its-windows-to-the-primary
+  (with-outputs (compositor)
+    (let* ((second (second-output compositor))
+           (surface (fake-surface compositor)))
+      (add-node compositor surface 34 2)
+      (setf (cf:surface-output surface) second)
+      (cf:remove-output-global compositor (cf:output-global second))
+      (ok (= 1 (length (cf:compositor-outputs compositor)))
+          "the model keeps the primary output and drops the other")
+      (ok (eq (cf:surface-output surface)
+              (cf:compositor-primary-output compositor))
+          "the window is on the output that is left"))))

@@ -1150,7 +1150,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | `wl_display_create` | `(cf:make-headless-compositor :compositor-class 'tinywl-compositor)` |
 | `wlr_backend_autocreate` | `tinywl:start` — `:headless` (memory, injected input) or `:nested` |
 | `wlr_renderer_init_wl_display`, `wlr_compositor_create` | *framework*: the globals `make-headless-compositor` creates |
-| `wlr_output_layout_create`, `server_new_output`, `output_frame` | *framework*: one output, one scene root, one frame clock |
+| `wlr_output_layout_create`, `server_new_output`, `output_frame` | *framework*: the outputs list; one scene in shared layout space, a target and frame accounting per output (D181) |
 | `render_surface` | *framework*: `cf.scene:scene-render` |
 | `server_new_xdg_surface`, `xdg_toplevel_map` | `(defmethod cf:on-new-toplevel ((tinywl tinywl-compositor) surface))` |
 | `focus_view`, `desktop_view_at` | `tinywl:focus-toplevel`, `tinywl:desktop-toplevel-at` |
