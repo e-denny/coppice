@@ -744,7 +744,7 @@ Session
 - [x] output power: a blank on the VT backend switches the connector's DPMS off after the
       black frame and on again before the waking frame; headless and nested keep the frame
       (D182, unit-tested against a recording card; not yet walked on a real monitor, which
-      takes the screen).  *Not yet:* a product lock screen with PAM.
+      takes the screen).
 - [x] lock screen flow; idle timeouts; logind sleep/lid; child process supervision.
       *Landed (D174):* the idle clock and its two delays, the blank (a frame with no
       items, the pointer hidden, buffers still released), the lock request hook and
@@ -761,9 +761,13 @@ Session
       `SCM_RIGHTS` in the D-Bus client, the descriptor taken when the monitor opens,
       released when the lock protocol reports the locked frame presented, taken again
       on wake, and given up after four seconds so a client that never paints cannot
-      hold the machine.  *Remaining:* a product lock client that authenticates (PAM);
-      the lid is not read directly, because logind reports it as a sleep or a lock
-      request; the hold has not been exercised against a real suspend
+      hold the machine.  *Landed (D184):* the lock client is an external program.  The
+      documented path is `("swaylock" "-c" "101010")` on a real VT: swaylock locked the
+      session, a wrong password was refused through PAM, the right one unlocked, and the
+      compositor logged the client's exit after unlocking; a daemonizing client (`-f`)
+      breaks that reading and is out of contract.  *Remaining:* the lid is not read
+      directly, because logind reports it as a sleep or a lock request; the hold has not
+      been exercised against a real suspend
 - [x] screenshot tool: `scripts/screenshot.lisp` on `wayland.client`, run by
       `scripts/screenshot.sh`, writing a PNG of the first output or a region, with
       `scripts/screenshot-gate.sh` driving it as a separate process and checking the pixels

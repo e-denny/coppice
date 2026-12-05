@@ -1007,7 +1007,10 @@ gone; the control surface is exported functions plus a small eval channel.
   subscription, and coppice's policy that locks on sleep and on a lock request and leaves
   the unlock to the lock client.  *Landed (D176):* the logind delay inhibitor -- descriptor
   passing on the D-Bus client, the hold taken at monitor open, released when the locked
-  frame is presented, re-taken on wake and bounded by a four-second grace.
+  frame is presented, re-taken on wake and bounded by a four-second grace.  *Landed
+  (D184):* the lock client is an external program -- `swaylock` on a real VT locked the
+  session, had a wrong password refused through PAM and unlocked on the right one, with
+  the compositor logging the exit after unlocking.
 - **Data device:** clipboard, primary selection, drag and drop with serial validation.
   *Landed early (D64):* `wl_data_device_manager` v3 -- the selection, offers and DnD -- because
   GDK refuses to bind a seat without it, which cost every GTK client its keyboard.

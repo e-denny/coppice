@@ -218,7 +218,11 @@ What exists:
   clicks, and unlocking returns the keyboard to the window that had it; a blank also
   switches a VT session's connector off through its DPMS property, and on again as the
   waking frame is drawn (D182);
-  `scripts/lock-demo.sh` is the demonstration client that drives it.  logind's sleep
+  `scripts/lock-demo.sh` drives it without a person; the lock tool is whatever the user's
+  `(idle :lock-command ...)` names, so `swaylock`, `hyprlock`, `gtklock` or another
+  `ext-session-lock-v1` client is a configuration line rather than a change here.  The
+  `swaylock` path was walked end to end on a real VT -- keyboard under the lock, a wrong
+  password rejected through PAM, the right one unlocking (D184).  logind's sleep
   and session lock signals arrive through a D-Bus client the tree speaks itself, so a
   suspend or a `loginctl lock-session` locks through the same path, and a session with
   no system bus simply has fewer signals (D175).  A sleep is also held by logind until

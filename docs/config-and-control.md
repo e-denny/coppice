@@ -226,7 +226,8 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (layout :default :master :master-count 1 :master-ratio 0.6 :gaps 8)
 (workspace-layout "3" :scrolling)
 
-(idle :timeout 300 :blank 600 :lock-command ("swaylock" "-f"))
+(idle :timeout 300 :blank 600 :lock-command ("swaylock" "-c" "101010"))
+                              ; any ext-session-lock client: your tool, your flags
 (bind "Super+l" (lock))
 
 (bind "Super+Return"  :spawn "kitty")
@@ -851,7 +852,7 @@ a tab out of a frame, and rich text in a title.
 ```lisp
 (idle :timeout 300            ; five minutes: ask for a lock
       :blank 600              ; ten minutes: screen black
-      :lock-command ("coppice-lock" "-f"))
+      :lock-command ("swaylock" "-c" "101010"))
 ```
 
 - **Both delays are absolute**, measured from the last input, so `:blank` smaller than
@@ -860,15 +861,22 @@ a tab out of a frame, and rich text in a title.
   The values are seconds, and a blank or lock timeout of zero is refused rather than read as
   "immediately".
 - **`:lock-command` is a program and its arguments**, one string per word, because the
-  compositor cannot lock itself: under `ext-session-lock` the lock is a client's.  In this
-  tree the runnable one is `scripts/lock-demo.sh` (see below); a real lock screen is a
-  separate product.  It is
+  compositor cannot lock itself: under `ext-session-lock` the lock is a client's.  Which
+  client is a line in your own configuration -- `swaylock`, `hyprlock`, `gtklock`, or a
+  lock screen you write -- and the compositor does not change when you replace it.  They
+  are interchangeable because they speak the same protocol; `swaylock`'s whole path was
+  walked on a real VT (D184): keyboard under the lock, a password through PAM, a wrong
+  password redrawing, the right one unlocking.  `scripts/lock-demo.sh` is the scripted
+  harness that drives the flow without a person.  The command is
   started through `env` with this session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` and the
   rest of the environment untouched, so a nested session's lock client locks the inner
   compositor.  The program is started once per idle period, its output goes where the
   compositor's does, and its exit is logged: after unlocking, at info; without locking, as a
   warning; while the session is still locked, as an error, because the session then stays
-  locked (D173).
+  locked (D173).  That reading needs a client that stays in the foreground: one that
+  daemonizes after locking -- swaylock's `-f` -- leaves the supervised child having
+  exited while the lock is held, which the compositor cannot tell from a lock screen that
+  died, so the examples have no `-f`.
 - **A blank** paints the screen the blank's own opaque colour (black), hides the pointer and
   gives every mapped client its buffer and frame callback back, so nothing stalls.  Input
   wakes it with one full frame.  A backend that can also stop driving the connector does so
@@ -897,8 +905,10 @@ a tab out of a frame, and rich text in a title.
 
 `scripts/lock-demo.sh` is a demonstration lock client that drives the whole flow end to end
 (`--unlock-after` for a session with no input, `--colour` for the fill).  It authenticates
-nobody and is not a product lock screen; a real one asks PAM for a password, which is a
-product decision of its own.
+nobody and is not a product lock screen.  The product path is whatever your configuration
+names in `:lock-command`: an external client such as `swaylock`, `hyprlock` or `gtklock`,
+which the compositor starts and supervises without knowing which one it is.  `swaylock`
+was walked through the wrong and the right password on a real VT (D184).
 
 ## 6. Testing
 
