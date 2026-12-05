@@ -246,18 +246,22 @@ only marked here, and FINISH-SHM-BUFFER completes it when the surface moves on."
                (plusp (shm-buffer-retained buffer)))
   (finish-shm-buffer buffer))
 
-(defmethod retain-buffer ((buffer shm-buffer))
+;; The three retention functions are plain functions here and methods in SURFACE.LISP,
+;; beside the other buffer methods: this file loads first, so specialising the
+;; generics before they exist would make every start redefine them.
+
+(defun retain-shm-buffer (buffer)
   "A surface is showing BUFFER: keep its pixels mapped; returns BUFFER."
   (incf (shm-buffer-retained buffer))
   buffer)
 
-(defmethod unretain-buffer ((buffer shm-buffer))
+(defun unretain-shm-buffer (buffer)
   "A surface stopped showing BUFFER: finish it if its id is already gone."
   (when (plusp (shm-buffer-retained buffer))
     (decf (shm-buffer-retained buffer)))
   (finish-shm-buffer buffer))
 
-(defmethod buffer-usable-p ((buffer shm-buffer))
+(defun shm-buffer-usable-p (buffer)
   "A destroyed buffer is still readable while a surface retains it."
   (not (shm-buffer-finished-p buffer)))
 

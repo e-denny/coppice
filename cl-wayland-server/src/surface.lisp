@@ -303,6 +303,19 @@ resource: usable until it is destroyed.  Returns a boolean.")
 (defmethod release-buffer ((buffer shm-buffer))
   (release-shm-buffer buffer))
 
+;; These three specialise the generics defined above, so they live here rather than in
+;; SHM.LISP, which loads first: a method that arrives before its generic makes the
+;; generic a redefinition when this file is loaded.
+
+(defmethod retain-buffer ((buffer shm-buffer))
+  (retain-shm-buffer buffer))
+
+(defmethod unretain-buffer ((buffer shm-buffer))
+  (unretain-shm-buffer buffer))
+
+(defmethod buffer-usable-p ((buffer shm-buffer))
+  (shm-buffer-usable-p buffer))
+
 (defun release-surface-buffer (surface)
   "Release SURFACE's current buffer, so the client may reuse its pixels.
 
