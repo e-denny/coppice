@@ -992,7 +992,8 @@ gone; the control surface is exported functions plus a small eval channel.
   *Landed (D172):* `xdg-activation` v1 and `wlr-foreign-toplevel-management` v3 -- a
   display-wide, single-use, expiring token, the taskbar's manager and handles with title,
   app-id, output, state and parent events, and activate / close / fullscreen requests
-  (maximize and minimize are hooks with no layout behind them); `scripts/toplevels.sh`
+  (maximize and minimize are hooks a compositor's layout answers, and coppice does: D186);
+  `scripts/toplevels.sh`
   is the consumer, and a click now focuses and raises.
   *Landed (D173):* `ext-session-lock` v1 -- the manager, the lock answered with exactly one
   of `locked` or `finished`, and one lock surface per output with the exact configure size,

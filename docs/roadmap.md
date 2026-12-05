@@ -659,7 +659,12 @@ Window management
       a click (D172).  A raise stops at the top and overlay layers, so a click cannot put
       a window over a panel (D179).  Follow-mouse, click-to-focus as a *choice* and urgent
       hints remain
-- [ ] fullscreen/maximize, close, kill, scratchpad (cheap; add if time allows)
+- [x] maximize and minimize (D186): a maximized frame fills the group's area with its
+      neighbours hidden behind it, every tab of the frame is maximized together, and the
+      xdg state and a bar's state follow; a minimized window leaves the arrangement (its
+      space goes back to the others, as a close does), keeps running, and comes back
+      through a binding, a bar's activate or an activation token.  Fullscreen is D181's
+      per-output usable area.  *Not yet:* close/kill bindings and a scratchpad
 
 Protocols (PLAN §6 "phase 6" rows)
 - [x] `wl_data_device_manager` v3 in `cl-wayland-server` (D64): the selection, offers, `accept`/`receive`
@@ -705,8 +710,8 @@ Protocols (PLAN §6 "phase 6" rows)
       display-wide, single-use, expiring token redeemed for a surface's activation; the
       manager and handles a taskbar binds, with title, application id, outputs, state and
       parent events and activate / close / fullscreen / maximize / minimize requests.
-      Activate and close are real; the maximize and minimize hooks are no-ops because no
-      layout stands behind them, and `set_rectangle` is stored and unused.
+      Activate and close are real, and maximize and minimize reach the same layout hooks a
+      client's own request does (D186); `set_rectangle` is stored and unused.
       `scripts/toplevels.sh` is the list/activate/close consumer
 - [x] `ext-session-lock` (D173): the manager, the lock and the lock surface state
       machines; one lock at a time; the configure/ack handshake with the exact output

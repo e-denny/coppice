@@ -618,13 +618,14 @@ or one not yet given a region) has only its nodes to change.  Returns WORKSPACE.
   (let ((region (workspace-region workspace)))
     (if region
         (region-show region workspace visible)
-        (dolist (frame (container-frames (workspace-frames workspace)))
-          (let ((shown (frame-shown-client frame)))
+        (let ((clients (and visible (workspace-visible-clients workspace))))
+          (dolist (frame (append (container-frames (workspace-frames workspace))
+                                 (workspace-floating-frames workspace)))
             (dolist (client (frame-stack frame))
               (let ((node (cf:surface-scene-node client)))
                 (when node
                   (setf (scene:node-visible-p node)
-                        (and visible (eq client shown))))))))))
+                        (and clients (member client clients :test #'eq) t)))))))))
   workspace)
 
 (defun scene-node (window)
@@ -925,21 +926,26 @@ COMPOSITOR defaults to *COMPOSITOR*.  Returns COMPOSITOR."
           (let ((selection (region-selection region)))
             (dolist (group (coerce (region-groups region) 'list))
               (if (eq group selection)
-                  (dolist (rect (workspace-frame-rects group
-                                                       (region-x region)
-                                                       (region-y region)
-                                                       (region-width region)
-                                                       (region-height region)))
-                    (destructuring-bind (frame x y width height) rect
-                      (let* ((client (frame-shown-client frame))
-                             (decoration (if client
-                                             (decoration-for-window client compositor)
-                                             base)))
-                        (setf (frame-decoration frame) decoration)
-                        (sync-frame-decoration scene frame x y width height
-                                               :decoration (frame-drawing-decoration frame)
-                                               :active (and client (eq client focused))
-                                               :visible t))))
+                  (let ((maximized (find-if #'frame-maximized-p
+                                            (append (container-frames
+                                                     (workspace-frames group))
+                                                    (workspace-floating-frames group)))))
+                    (dolist (rect (workspace-frame-rects group
+                                                         (region-x region)
+                                                         (region-y region)
+                                                         (region-width region)
+                                                         (region-height region)))
+                      (destructuring-bind (frame x y width height) rect
+                        (let* ((client (frame-shown-client frame))
+                               (decoration (if client
+                                               (decoration-for-window client compositor)
+                                               base)))
+                          (setf (frame-decoration frame) decoration)
+                          (sync-frame-decoration scene frame x y width height
+                                                 :decoration (frame-drawing-decoration frame)
+                                                 :active (and client (eq client focused))
+                                                 :visible (or (null maximized)
+                                                              (eq frame maximized)))))))
                   (dolist (frame (append (container-frames (workspace-frames group))
                                          (workspace-floating-frames group)))
                     (hide-frame-decoration frame)))))))
@@ -1266,6 +1272,21 @@ guess."
                      (lambda () (focus-window :direction :previous :compositor compositor))
                      :modifiers input:+modifier-mod1+
                      :description "focus previous window")
+  ;; Maximize is a frame's state and minimize takes a window out of the arrangement;
+  ;; both need a default way in and out, because a key that hides a window with no key
+  ;; to bring it back is worse than no key at all.
+  (cf:add-keybinding compositor "m"
+                     (lambda () (toggle-maximized-window compositor))
+                     :modifiers input:+modifier-mod4+
+                     :description "maximize or restore the frame")
+  (cf:add-keybinding compositor "n"
+                     (lambda () (minimize-focused-window compositor))
+                     :modifiers input:+modifier-mod4+
+                     :description "minimize the focused window")
+  (cf:add-keybinding compositor "n"
+                     (lambda () (unminimize-window :compositor compositor))
+                     :modifiers (logior input:+modifier-mod4+ input:+modifier-shift+)
+                     :description "bring back the last minimized window")
   (loop for index below (length (region-groups (current-region compositor)))
         for key = (format nil "~D" (1+ index))
         do (let ((index index))
@@ -1296,7 +1317,12 @@ removed."
           (dolist (window (copy-list (workspace-windows workspace)))
             (unless (live-window-p window)
               (workspace-remove-window workspace window)
-              (setf removed t))))
+              (setf removed t)))
+          (dolist (window (copy-list (workspace-minimized workspace)))
+            (unless (live-window-p window)
+              (setf (workspace-minimized workspace)
+                    (remove window (workspace-minimized workspace) :test #'eq)
+                    removed t))))
         (when (plusp (region-prune-groups region))
           (setf removed t))))
     removed))

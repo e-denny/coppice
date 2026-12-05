@@ -691,20 +691,25 @@ answers the identity scale so a client is never told zero."
   (let ((shell (srv:xdg-toplevel-shell-surface toplevel)))
     (and shell (srv:xdg-surface-surface shell))))
 
-(defun show-and-focus-surface (compositor surface)
-  "Raise SURFACE's window, give it the keyboard, and draw the frame; returns true.
+(defgeneric show-and-focus-surface (compositor surface)
+  (:documentation
+   "Raise SURFACE's window, give it the keyboard, and draw the frame; returns true.
 
-NIL for a compositor that is not this framework's or a surface that is gone: there
-is nothing to show, and pretending otherwise would send focus events about a
-surface nobody can see."
-  (when (and compositor surface (srv:surface-mapped-p surface))
-    (let ((node (surface-scene-node surface)))
-      (when node
-        (setf (scene:node-visible-p node) t)
-        (raise-window-with-popups compositor node)))
-    (focus-surface compositor surface)
-    (request-frame compositor)
-    t))
+NIL for a compositor that is not this framework's or a surface that is gone: there is
+nothing to show, and pretending otherwise would send focus events about a surface
+nobody can see.  A compositor whose model can hide a window -- an iconified or
+minimized one -- specialises this so an activation brings it back into the layout
+rather than merely making a hidden node visible; the default below is the scene's
+half, which is all a compositor without a window model needs.")
+  (:method ((compositor headless-compositor) surface)
+    (when (and compositor surface (srv:surface-mapped-p surface))
+      (let ((node (surface-scene-node surface)))
+        (when node
+          (setf (scene:node-visible-p node) t)
+          (raise-window-with-popups compositor node)))
+      (focus-surface compositor surface)
+      (request-frame compositor)
+      t)))
 
 (defmethod srv:activation-requested ((activation srv:xdg-activation-v1)
                                      (surface cf-surface))

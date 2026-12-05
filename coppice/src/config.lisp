@@ -377,7 +377,11 @@ does not matter; the last name in a key specification is the key itself.")
      :arguments (move-direction)
      :keys ((:step . pixels) (:snap . boolean)))
     ("OVERVIEW-TOGGLE" :function coppice:overview-toggle :arguments () :keys ())
-    ("LOCK" :function coppice:lock-now :arguments () :keys ()))
+    ("LOCK" :function coppice:lock-now :arguments () :keys ())
+    ("TOGGLE-MAXIMIZED" :function coppice:toggle-maximized-window
+     :arguments () :keys ())
+    ("MINIMIZE" :function coppice:minimize-focused-window :arguments () :keys ())
+    ("UNMINIMIZE" :function coppice:unminimize-window :arguments () :keys ()))
   "The commands a binding action may call.
 
 An action is `(COMMAND ARGUMENT... :KEY VALUE ...)`: the positional arguments are what

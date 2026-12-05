@@ -178,6 +178,16 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:overview-previous-tile
    #:overview-choose
    #:compositor-overview
+   ;; maximize and minimize: a frame that takes the group's area, a window that leaves
+   ;; the arrangement and comes back
+   #:maximize-window
+   #:unmaximize-window
+   #:toggle-maximized-window
+   #:minimize-window
+   #:minimize-focused-window
+   #:unminimize-window
+   #:window-context
+   #:workspace-holding
    ;; the lock client: the program that holds the session, and starting it
    #:lock-now
    #:supervise-lock-client
@@ -216,6 +226,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:workspace-frames
    #:workspace-target-frame
    #:workspace-region
+   #:workspace-minimized
    #:workspace-frame-of
    #:workspace-effective-layout
    #:workspace-insert-frame
@@ -319,11 +330,13 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:frame-rect
    #:frame-decoration
    #:frame-decoration-nodes
+   #:frame-maximized-p
    #:frame-empty-p
    #:frame-client-count
    #:frame-shown-client
    #:frame-add-client
    #:frame-remove-client
+   #:sync-frame-maximized-state
    #:frame-show-client
    #:frame-rotate
    #:container-frames

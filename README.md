@@ -246,7 +246,10 @@ What exists:
   unless a `(rule ...)` sends it elsewhere -- a rule matches the client's application id or
   title and names a region, a group, a layout or a floating frame, and the first match wins
   (D157) -- Alt+j and Alt+k walk the windows, Alt along with 1-9 switches group, a closed
-  window's frame is given back, and the current group per output is written to
+  window's frame is given back, Super+m fills the focused frame's group area with its
+  window and hides the neighbours behind it, Super+n takes the focused window out of the
+  arrangement without closing it and Super+Shift+n brings the newest one back (D186), and
+  the current group per output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
   configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`) is *evaluated* Lisp, the way
   `init.el` is (D141, D183): the sections are macros that record their form, so a file may

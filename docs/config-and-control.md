@@ -663,10 +663,15 @@ clamped to the range the layout accepts, and `(move-floating :left :step 24)` or
 `(resize-floating :right :snap nil)` nudge a floating window (D160).  The commands a binding may call are `quit`,
 `switch-workspace`, `focus-next-window`, `focus-previous-window`, `focus-window`,
 `rotate-frame`, `split-region`, `resize-column`, `adjust-master-ratio`, `consume-frame`,
-`expel-frame`, `end-grab`, `move-floating`, `resize-floating` and `overview-toggle`; each
+`expel-frame`, `end-grab`, `move-floating`, `resize-floating`, `overview-toggle`,
+`toggle-maximized`, `minimize` and `unminimize`; each
 declares the arguments
 and the keys it takes, and a
-region name is checked against the regions the file declares.  Everything else in the image is still reachable from the
+region name is checked against the regions the file declares.  `(toggle-maximized)` fills
+the focused frame's group area with the window and hides the rest, `(minimize)` takes the
+focused window out of the arrangement without closing it, and `(unminimize)` puts the most
+recently minimized window of the group back -- a bar's activate does the same for the
+window it names.  Everything else in the image is still reachable from the
 REPL, which is the same call without the binding in front of it.  No floating-window key and no
 overview key is
 bound by default: the built-in set stays small, and these are for a file to pick, such as

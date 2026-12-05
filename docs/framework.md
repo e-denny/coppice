@@ -745,9 +745,13 @@ subclass that specialises the same hooks. What is implemented:
   with surfaces alive, `already_constructed` for a second role, `role` for a second
   `xdg_surface` on one `wl_surface`.
 - `set_activated`, `set_maximized`, `set_fullscreen`, `set_tiled`, `set_suspended` are driven
-  by compositor policy, not by the client's request alone — and today the policy is "record the
-  request, send nothing": there is no seat and no layout. `close-toplevel` and
-  `set-toplevel-activated` are the hooks a window manager will call.
+  by compositor policy, not by the client's request alone.  Fullscreen, maximize and minimize
+  each ask a compositor hook (`toplevel-fullscreen-requested`, `toplevel-maximize-requested`,
+  `toplevel-minimize-requested`) and the protocol layer sends the configure those hooks name
+  with `set-toplevel-fullscreen`, `set-toplevel-maximized` or, for minimize, records the state
+  that a taskbar reads.  A compositor with no layout answers the default, which logs and does
+  nothing.  `close-toplevel` and `set-toplevel-activated` are the remaining hooks a window
+  manager calls.
 - Titles, app ids, parents and min/max size hints are stored and validated (`invalid_size`,
   `invalid_parent`, `invalid_resize_edge`), so a rule engine or taskbar has something true to
   read.
@@ -886,12 +890,13 @@ taskbar's manager and handles are the protocol layer's
 (`cl-wayland-server/src/foreign-toplevel.lisp`); which windows exist is this framework's,
 announced on the first mapped commit and withdrawn on unmap, and the state array is
 recomputed from the toplevel's slots.  `activate` reaches a compositor hook, `close`
-sends `xdg_toplevel.close`, and `set_fullscreen` goes through the same machinery a
-client's own request uses; maximize and minimize are hooks with no layout behind them,
-so they log and do nothing.  The framework's answers are in `headless.lisp`
-(`activation-requested`, `foreign-toplevel-activate-requested`,
+sends `xdg_toplevel.close`, and `set_fullscreen`, `set_maximized` and `set_minimized`
+go through the same hooks a client's own request uses, so a bar cannot get a different
+answer from the layout than the client does.  The framework's answers are in
+`headless.lisp` (`activation-requested`, `foreign-toplevel-activate-requested`,
 `foreign-toplevel-outputs`): show the window, raise it with its popups, give it the
-keyboard.  The same policy is what a click now does: `on-pointer-button` raises the
+keyboard -- and, through `show-and-focus-surface`, let a compositor with a window model
+put a minimized window back into its group rather than showing an unmanaged node.  The same policy is what a click now does: `on-pointer-button` raises the
 window it focuses, so click-to-focus and a bar's activate agree about what "bring
 forward" means.
 

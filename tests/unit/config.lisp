@@ -533,6 +533,18 @@ When HINT is given, the condition's hint must contain it."
   (ok (parse-text "(bind \"Super+Escape\" (end-grab))")
       "end-grab is a command a configuration may bind"))
 
+(deftest a-binding-may-maximize-and-minimize
+  (ok (parse-text "(bind \"Super+m\" (toggle-maximized))")
+      "maximize is a command with no argument and no option")
+  (ok (parse-text "(bind \"Super+n\" (minimize))"))
+  (ok (parse-text "(bind \"Super+Shift+n\" (unminimize))"))
+  (let ((condition (check-fails "(bind \"Super+m\" (toggle-maximized :window))")))
+    (ok (or (search "TOGGLE-MAXIMIZED"
+                    (or (coppice:config-error-detail condition) "") :test #'char-equal)
+            (search "TOGGLE-MAXIMIZED"
+                    (or (coppice:config-error-hint condition) "") :test #'char-equal))
+        "the refusal names the command whose option was wrong")))
+
 (deftest a-binding-may-show-the-overview
   (ok (parse-text "(bind \"Super+o\" (overview-toggle))")
       "the overview is a command with no argument and no option")

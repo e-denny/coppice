@@ -892,13 +892,19 @@ when a configure was queued, NIL when the shell is gone."
 ;; which is where the window goes.
 
 (defmethod xdg-toplevel.set-maximized ((toplevel xdg-toplevel))
-  (log-message :debug "toplevel ~D: set_maximized ignored: no layout yet"
-               (resource-id toplevel))
+  (let ((surface (toplevel-surface toplevel)))
+    (if surface
+        (toplevel-maximize-requested surface toplevel)
+        (log-message :debug "toplevel ~D: set_maximized ignored: its surface is gone"
+                     (resource-id toplevel))))
   nil)
 
 (defmethod xdg-toplevel.unset-maximized ((toplevel xdg-toplevel))
-  (log-message :debug "toplevel ~D: unset_maximized ignored: no layout yet"
-               (resource-id toplevel))
+  (let ((surface (toplevel-surface toplevel)))
+    (if surface
+        (toplevel-maximize-ended surface toplevel)
+        (log-message :debug "toplevel ~D: unset_maximized ignored: its surface is gone"
+                     (resource-id toplevel))))
   nil)
 
 ;;; ---------------------------------------------------------------------------
@@ -938,15 +944,56 @@ putting a cascaded window back where it was.  The default does nothing.")
     (declare (ignore surface toplevel))
     nil))
 
+(defgeneric toplevel-maximize-requested (surface toplevel)
+  (:documentation
+   "TOPLEVEL, drawn through SURFACE, asked to be maximized.
+
+A compositor with a layout honors this by filling the window's slot on its output and
+calling SET-TOPLEVEL-MAXIMIZED with the area the client should occupy.  The default
+does nothing and logs it: a transport-only server has no layout to fill, and a client
+told it is maximized on a screen nobody sized draws a wrong frame.")
+  (:method (surface toplevel)
+    (declare (ignore surface))
+    (log-message :debug
+                 "toplevel ~D: maximize asked, but this compositor has no layout: ignored"
+                 (resource-id toplevel))
+    nil))
+
+(defgeneric toplevel-maximize-ended (surface toplevel)
+  (:documentation
+   "TOPLEVEL, drawn through SURFACE, left maximized.
+
+The restored slot is the compositor's to arrange and configure; this hook is for that
+placement.  The default does nothing.")
+  (:method (surface toplevel)
+    (declare (ignore surface toplevel))
+    nil))
+
+(defgeneric toplevel-minimize-requested (surface toplevel)
+  (:documentation
+   "TOPLEVEL, drawn through SURFACE, asked to be minimized.
+
+A configure cannot carry a minimized state, so a compositor that honors this hides
+the window and records it with SET-TOPLEVEL-MINIMIZED.  The default does nothing and
+logs it: a server with no window model has nothing to hide.")
+  (:method (surface toplevel)
+    (declare (ignore surface))
+    (log-message :debug
+                 "toplevel ~D: minimize asked, but this compositor has no window model: ignored"
+                 (resource-id toplevel))
+    nil))
+
 (defun toplevel-state-array (toplevel)
   "The complete xdg_toplevel.state array for TOPLEVEL, as this compositor sees it.
 
 The list is recomputed on every configure and never patched (docs/framework.md §6):
-fullscreen while the window is fullscreen, activated while it has the keyboard.  A
+fullscreen, maximized and activated as the compositor has configured them.  A
 configure that dropped one of them would tell a focused fullscreen client it is
 neither.  Returns the list of state values, possibly empty."
   (append (when (xdg-toplevel-fullscreen-p toplevel)
             (list +xdg-toplevel-state-fullscreen+))
+          (when (xdg-toplevel-maximized-p toplevel)
+            (list +xdg-toplevel-state-maximized+))
           (when (xdg-toplevel-activated-p toplevel)
             (list +xdg-toplevel-state-activated+))))
 
@@ -987,6 +1034,56 @@ a configure would resize a window nobody asked to resize."
                         :height (or (second restore) 0)
                         :states (toplevel-state-array toplevel))))))
 
+(defun set-toplevel-maximized (toplevel width height)
+  "Configure TOPLEVEL maximized at WIDTH x HEIGHT and remember the state.
+
+The size is the area the compositor's layout gave the window, not a screen: maximize
+is a layout question, which is why the compositor supplies it.  The state array is
+recomputed, so a maximized window that also has the keyboard says both.  Returns the
+serial of the configure, or NIL when the shell is gone."
+  (let ((shell (xdg-toplevel-shell-surface toplevel)))
+    (when (and shell (shell-alive-p shell))
+      (setf (xdg-toplevel-maximized-p toplevel) t)
+      (send-configure shell
+                      :width (max 0 width)
+                      :height (max 0 height)
+                      :states (toplevel-state-array toplevel)))))
+
+(defun unset-toplevel-maximized (toplevel width height)
+  "Take TOPLEVEL out of maximized, configuring it back to WIDTH x HEIGHT.
+
+WIDTH and HEIGHT are the slot the layout restored, supplied by the compositor for the
+same reason SET-TOPLEVEL-MAXIMIZED takes them.  Returns the serial of the configure,
+or NIL when the toplevel was not maximized: a window that never maximized is not
+having a state change."
+  (let ((shell (xdg-toplevel-shell-surface toplevel)))
+    (when (and shell (shell-alive-p shell)
+               (xdg-toplevel-maximized-p toplevel))
+      (setf (xdg-toplevel-maximized-p toplevel) nil)
+      (send-configure shell
+                      :width (max 0 width)
+                      :height (max 0 height)
+                      :states (toplevel-state-array toplevel)))))
+
+(defun set-toplevel-minimized (toplevel)
+  "Record TOPLEVEL as minimized and tell every taskbar; returns true when it changed.
+
+There is no minimized state in an xdg_toplevel configure, so nothing is sent to the
+client: the compositor hides the window.  The taskbar protocol has the state, so the
+handles are told.  Hiding and showing are the compositor's decision, which is why this
+only records what happened."
+  (unless (xdg-toplevel-minimized-p toplevel)
+    (setf (xdg-toplevel-minimized-p toplevel) t)
+    (notify-foreign-toplevel-state toplevel)
+    t))
+
+(defun clear-toplevel-minimized (toplevel)
+  "Record TOPLEVEL as no longer minimized and tell every taskbar; returns true if it changed."
+  (when (xdg-toplevel-minimized-p toplevel)
+    (setf (xdg-toplevel-minimized-p toplevel) nil)
+    (notify-foreign-toplevel-state toplevel)
+    t))
+
 (defmethod xdg-toplevel.set-fullscreen ((toplevel xdg-toplevel) output)
   (let ((surface (toplevel-surface toplevel)))
     (if surface
@@ -1002,8 +1099,11 @@ a configure would resize a window nobody asked to resize."
   nil)
 
 (defmethod xdg-toplevel.set-minimized ((toplevel xdg-toplevel))
-  (log-message :debug "toplevel ~D: set_minimized ignored: no activation policy"
-               (resource-id toplevel))
+  (let ((surface (toplevel-surface toplevel)))
+    (if surface
+        (toplevel-minimize-requested surface toplevel)
+        (log-message :debug "toplevel ~D: set_minimized ignored: its surface is gone"
+                     (resource-id toplevel))))
   nil)
 
 ;;; ---------------------------------------------------------------------------

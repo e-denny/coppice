@@ -36,7 +36,8 @@ order and never needs to know the shape of the tree above them."))
    (shown :initarg :shown :initform 0 :accessor frame-shown)
    (rect :initarg :rect :initform nil :accessor frame-rect)
    (decoration :initarg :decoration :initform nil :accessor frame-decoration)
-   (decoration-nodes :initform nil :accessor frame-decoration-nodes))
+   (decoration-nodes :initform nil :accessor frame-decoration-nodes)
+   (maximized-p :initform nil :accessor frame-maximized-p))
   (:documentation
    "One container of a group: a stack of clients with one of them shown.
 
@@ -50,7 +51,10 @@ floating frame keeps because no layout divides the space for it.
 DECORATION is the DECORATION the frame draws with, resolved from the configuration
 when a client joins it; DECORATION-NODES are the scene nodes that draw it, created on
 first use.  Both live with the frame, so hiding a group hides its chrome with its
-clients and a frame that is thrown away takes its nodes with it."))
+clients and a frame that is thrown away takes its nodes with it.  MAXIMIZED-P is the
+frame's own: a maximized frame is given the group's whole area and the other frames are
+hidden behind it, so every tab of the frame is maximized together and a layout pass
+restores the arrangement by recomputing it rather than by remembering it."))
 
 (defclass frame-split (container)
   ((direction :initarg :direction :initform :row :accessor split-direction)

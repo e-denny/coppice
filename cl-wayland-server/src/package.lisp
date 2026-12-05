@@ -1146,6 +1146,13 @@ transitions and error replies the protocol requires.")
    #:toplevel-fullscreen-ended
    #:set-toplevel-fullscreen
    #:unset-toplevel-fullscreen
+   #:toplevel-maximize-requested
+   #:toplevel-maximize-ended
+   #:set-toplevel-maximized
+   #:unset-toplevel-maximized
+   #:toplevel-minimize-requested
+   #:set-toplevel-minimized
+   #:clear-toplevel-minimized
    #:toplevel-state-array
    #:toplevel-move-requested
    #:toplevel-resize-requested

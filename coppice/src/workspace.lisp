@@ -27,7 +27,11 @@
    (focused :initform nil :accessor workspace-focused)
    (target-frame :initform nil :accessor workspace-target-frame)
    (layout-state :initform nil :accessor workspace-layout-state)
-   (region :initform nil :accessor workspace-region))
+   (region :initform nil :accessor workspace-region)
+   ;; Clients that were minimized out of the arrangement: still mapped, hidden, and
+   ;; remembered so they can be put back.  They are not in any frame while here, which
+   ;; is what makes them leave the layout rather than occupy a slot.
+   (minimized :initform nil :accessor workspace-minimized))
   (:documentation
    "One named set of clients arranged together in one region.
 
@@ -353,6 +357,8 @@ the group's only frame, so closing a window gives its space back but a group alw
 a frame to put the next one in; a floating frame left empty is removed altogether,
 because it was made for that client and has no slot to keep.  This is the answer to the
 keyboard question a closing window raises, made where the layout order is known."
+  (setf (workspace-minimized workspace)
+        (remove window (workspace-minimized workspace) :test #'eq))
   (let* ((frame (workspace-frame-of workspace window)))
     (when frame
       (let ((before (workspace-windows workspace))
@@ -482,20 +488,26 @@ the clients, and may return duplicates only if a client is in two frames of one 
 which the model does not allow."
   (let* ((layout (workspace-effective-layout workspace))
          (frames (container-frames (workspace-frames workspace)))
-         (tiled (case (layout-display layout)
-                  (:stack (container-clients (workspace-frames workspace)))
-                  (:single
-                   (let* ((focus (workspace-focused workspace))
-                          (frame (or (and focus
-                                          (find (workspace-frame-of workspace focus)
-                                                frames))
-                                     (find (workspace-target-frame workspace) frames)
-                                     (container-first-frame (workspace-frames workspace)))))
-                     (remove nil (list (and frame (frame-shown-client frame))))))
-                  (t (remove nil (mapcar #'frame-shown-client
-                                         (container-frames
-                                          (workspace-frames workspace))))))))
-    (remove nil (append tiled (workspace-floating-shown workspace)))))
+         (maximized (find-if #'frame-maximized-p
+                             (append frames (workspace-floating-frames workspace))))
+         (tiled (if maximized
+                    (remove nil (list (frame-shown-client maximized)))
+                    (case (layout-display layout)
+                      (:stack (container-clients (workspace-frames workspace)))
+                      (:single
+                       (let* ((focus (workspace-focused workspace))
+                              (frame (or (and focus
+                                              (find (workspace-frame-of workspace focus)
+                                                    frames))
+                                         (find (workspace-target-frame workspace) frames)
+                                         (container-first-frame (workspace-frames workspace)))))
+                         (remove nil (list (and frame (frame-shown-client frame))))))
+                      (t (remove nil (mapcar #'frame-shown-client
+                                             (container-frames
+                                              (workspace-frames workspace)))))))))
+    (if maximized
+        tiled
+        (remove nil (append tiled (workspace-floating-shown workspace))))))
 
 (defun workspace-frame-rects (workspace x y width height)
   "The rectangle every frame of WORKSPACE gets inside X, Y, WIDTH, HEIGHT.
@@ -516,7 +528,40 @@ on screen."
                                                               x y width height)
                                             (cascade-rect index x y width height
                                                           :offset +floating-cascade-offset+))))))
-    (append rects floating)))
+    ;; A maximized frame is the group's area; the others keep the rectangles the
+    ;; layout gave them, because restoring maximized must be a recomputation and not a
+    ;; remembered geometry.  They are hidden until it is.
+    (loop for rect in (append rects floating)
+          collect (if (frame-maximized-p (first rect))
+                      (list (first rect) x y width height)
+                      rect))))
+
+(defun window-toplevel (window)
+  "WINDOW's xdg_toplevel role, or NIL for a surface that has none."
+  (let* ((shell (and (typep window 'srv:surface)
+                     (srv:surface-shell-surface window)))
+         (toplevel (and shell (srv:xdg-surface-role shell))))
+    (and (typep toplevel 'srv:xdg-toplevel) toplevel)))
+
+(defun sync-frame-maximized-state (frame width height)
+  "Make each client's xdg maximized flag agree with FRAME's, configuring a change.
+
+The frame is the layout's unit, so its tabs are maximized together: a client that joins
+a maximized frame is told so, and every client of a restored frame is told that the
+state has gone.  WIDTH and HEIGHT are the content rectangle the layout just gave the
+frame, so the state change and the size the client must occupy arrive together.  A
+client whose flag already agrees is left alone, which keeps a layout pass that changed
+nothing from sending a configure per window.  Returns FRAME."
+  (let ((maximized (frame-maximized-p frame)))
+    (dolist (client (frame-stack frame))
+      (let ((toplevel (window-toplevel client)))
+        (when toplevel
+          (cond
+            ((and maximized (not (srv:xdg-toplevel-maximized-p toplevel)))
+             (srv:set-toplevel-maximized toplevel width height))
+            ((and (not maximized) (srv:xdg-toplevel-maximized-p toplevel))
+             (srv:unset-toplevel-maximized toplevel width height)))))))
+  frame)
 
 (defun apply-workspace-layout (workspace x y width height)
   "Place WORKSPACE's frames in X, Y, WIDTH, HEIGHT and return the rectangles.
@@ -535,7 +580,17 @@ rectangle the frame was given."
         (multiple-value-bind (content-x content-y content-width content-height)
             (frame-content-rect (frame-drawing-decoration frame)
                                 frame-x frame-y frame-width frame-height)
+          (sync-frame-maximized-state frame content-width content-height)
           (dolist (client (frame-stack frame))
-            (place-window client content-x content-y content-width content-height
-                          :visible (and (member client visible :test #'eq) t))))))
+            ;; Every client of the frame keeps its slot's geometry, so a tab that is
+            ;; shown later is already right; what the layout decides is which of them
+            ;; is on screen, and that is a hide as well as a show -- a maximized frame
+            ;; has to make its neighbours invisible, not merely leave them alone.
+            (if (member client visible :test #'eq)
+                (place-window client content-x content-y content-width content-height
+                              :visible t)
+                (progn
+                  (place-window client content-x content-y content-width content-height)
+                  (let ((node (cf:surface-scene-node client)))
+                    (when node (setf (scene:node-visible-p node) nil)))))))))
     rects))

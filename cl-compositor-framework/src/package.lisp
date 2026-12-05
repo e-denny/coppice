@@ -1613,6 +1613,7 @@ the INJECT-* calls stand in for an input device.")
    #:stop-compositor
    #:cycle-views
    #:focus-surface
+   #:show-and-focus-surface
    #:focus-stack-cycle
    #:focus-stack-window
    #:inject-key
@@ -2028,6 +2029,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:stop-compositor
                 #:cycle-views
                 #:focus-surface
+                #:show-and-focus-surface
                 #:focus-stack-cycle
                 #:focus-stack-window
                 #:inject-key
@@ -2289,6 +2291,7 @@ defines it.")
    #:stop-compositor
    #:cycle-views
    #:focus-surface
+   #:show-and-focus-surface
    #:focus-stack-cycle
    #:focus-stack-window
    #:inject-key
