@@ -157,6 +157,29 @@ positive zone or -1 places it against the output's own edges."
 ;;; Stacking
 ;;; ---------------------------------------------------------------------------
 
+(defgeneric effective-layer (compositor layer-surface)
+  (:documentation
+   "The layer LAYER-SURFACE is drawn in on COMPOSITOR, one of the protocol's keywords.
+
+The default is the layer the client asked for.  A compositor that configures layers by
+namespace -- a rule that puts the bar in the top layer whatever it asked for -- answers
+with its rule's layer here, and stacking, the usable area and keyboard interactivity all
+follow the answer.")
+  (:method ((compositor headless-compositor) (layer-surface srv:zwlr-layer-surface-v1))
+    (declare (ignore compositor))
+    (srv:layer-surface-layer layer-surface)))
+
+(defgeneric usable-area-changed (compositor x y width height)
+  (:documentation
+   "The area the exclusive zones leave has changed, now X, Y, WIDTH and HEIGHT.
+
+Called when an arrangement finds it different from the last one, which is how a window
+policy learns that a bar appeared, grew, shrank or went away: the zones are layer-shell
+state, and nothing else in the tree changes when one does.  The default does nothing.")
+  (:method ((compositor headless-compositor) x y width height)
+    (declare (ignore compositor x y width height))
+    nil))
+
 (defun layer-rank (layer)
   "The draw-order rank of a layer: background, bottom, windows, top, overlay.
 
@@ -169,13 +192,13 @@ the protocol's own description of the layers says."
     (:overlay 4)
     (t 2)))
 
-(defun layer-node-rank (node)
-  "The rank of NODE in the root's draw order: its surface's layer, or a window's 2."
+(defun layer-node-rank (compositor node)
+  "The rank of NODE in COMPOSITOR's draw order: its effective layer, or a window's 2."
   (let* ((surface (and (typep node 'scene:buffer-node)
                        (scene:buffer-node-surface node)))
          (shell (and surface (srv:surface-shell-surface surface))))
     (if (typep shell 'srv:zwlr-layer-surface-v1)
-        (layer-rank (srv:layer-surface-layer shell))
+        (layer-rank (effective-layer compositor shell))
         2)))
 
 (defun stack-layer-surface (compositor node layer)
@@ -190,7 +213,7 @@ which the protocol leaves undefined, and the function never moves a non-layer no
          (children (scene:node-children root))
          (higher (find-if (lambda (sibling)
                             (and (not (eq sibling node))
-                                 (> (layer-node-rank sibling) rank)))
+                                 (> (layer-node-rank compositor sibling) rank)))
                           children))
          (x (scene:node-x node))
          (y (scene:node-y node)))
@@ -231,8 +254,14 @@ buffer costs no protocol traffic.  Returns true when any node moved."
                   (scene:set-node-position node x y)
                   (setf moved t))
                 (stack-layer-surface compositor node
-                                     (srv:layer-surface-layer layer-surface))))
+                                     (effective-layer compositor layer-surface))))
             (srv:configure-layer-surface layer-surface width height)))))
+    ;; The zones are layer-shell state, so an arrangement is the only place that can
+    ;; notice the area a window policy is allowed to use changing.
+    (multiple-value-bind (x y width height) (layer-usable-area compositor)
+      (unless (equal (list x y width height) (compositor-usable-area compositor))
+        (setf (compositor-usable-area compositor) (list x y width height))
+        (usable-area-changed compositor x y width height)))
     moved))
 
 ;;; ---------------------------------------------------------------------------
@@ -295,7 +324,7 @@ it is hidden, and the lock client owns the session."
   (if (compositor-locked-p compositor)
       nil
       (case (srv:layer-surface-keyboard-interactivity shell)
-        (:exclusive (and (member (srv:layer-surface-layer shell) '(:top :overlay)) t))
+        (:exclusive (and (member (effective-layer compositor shell) '(:top :overlay)) t))
         (:on-demand t)
         (t nil))))
 

@@ -758,6 +758,55 @@ When HINT is given, the condition's hint must contain it."
             "and a nil configuration removes them")))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Layer rules
+;;; ---------------------------------------------------------------------------
+;;
+;; A layer rule is the same idea as a window rule, for the surfaces that are not
+;; windows: a namespace matches, and the layer it is drawn in follows.  The rule is
+;; data; the stacking and the usable area are EFFECTIVE-LAYER's readers.
+
+(deftest a-layer-rule-names-a-namespace-and-a-layer
+  (let ((config (parse-text "(layer-rule :namespace \"waybar\" :layer :top)
+(layer-rule :namespace \"swaybg\" :layer :background)")))
+    (ok (= 2 (length (coppice:config-layer-rules config)))
+        "both rules are remembered in file order")
+    (let ((rule (first (coppice:config-layer-rules config))))
+      (ok (equal "waybar" (getf rule :namespace)))
+      (ok (eq :top (getf rule :layer))))
+    (ok (eq :background (getf (second (coppice:config-layer-rules config)) :layer)))))
+
+(deftest a-layer-rule-needs-both-a-namespace-and-a-layer
+  (ok (search ":layer" (coppice:config-error-hint
+                        (check-fails "(layer-rule :namespace \"waybar\")")))
+      "the hint names the missing half")
+  (check-fails "(layer-rule :layer :top)"))
+
+(deftest a-layer-rule-names-a-real-layer
+  (let ((condition (check-fails "(layer-rule :namespace \"x\" :layer :middle)")))
+    (ok (search ":OVERLAY" (coppice:config-error-expected condition))
+        "the error lists the four layers")))
+
+(deftest the-same-layer-namespace-appears-once
+  (check-fails "(layer-rule :namespace \"x\" :layer :top)
+(layer-rule :namespace \"x\" :layer :bottom)"
+               :hint "the first rule wins"))
+
+(deftest applying-a-configuration-remembers-its-layer-rules
+  (with-compositor (compositor)
+    (with-directory (directory)
+      (let* ((path (write-config directory
+                                 "(layer-rule :namespace \"waybar\" :layer :bottom)"))
+             (config (coppice:parse-config path)))
+        (coppice:apply-config compositor config)
+        (ok (eq :bottom (coppice:layer-rule-layer compositor "waybar"))
+            "the rule is stored where the layer policy reads it")
+        (ok (null (coppice:layer-rule-layer compositor "swaybg"))
+            "a namespace no rule names keeps the client's layer")
+        (coppice:apply-config compositor nil)
+        (ok (null (coppice:compositor-layer-rules compositor))
+            "and a nil configuration removes the rules")))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Per-output region trees (D162)
 ;;;
 ;;; An (output ...) block is the one section whose body is more sections, so it is checked

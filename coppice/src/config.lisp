@@ -307,6 +307,10 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:layout . layout-form)
             ,@*layout-keys*
             ,@*decoration-keys*))
+    (:layer-rule
+     :positional ()
+     :keys ((:namespace . namespace)
+            (:layer . layer-name)))
     (:bind
      :positional ((:key . key-spec) (:action . command-form))
      :keys ()))
@@ -562,6 +566,23 @@ was found, and FILE and LINE locate it for the report."
        (unless (and (stringp value) (plusp (length value)))
          (wrong "an application id such as \"firefox\""))
        value)
+      (namespace
+       (let ((name (name-string value)))
+         (unless (and name (plusp (length name)))
+           (wrong "a namespace such as \"waybar\""))
+         name))
+      (layer-name
+       (let ((keyword (and (name-string value)
+                           (intern (string-upcase (name-string value)) :keyword))))
+         (unless (member keyword '(:background :bottom :top :overlay))
+           (config-fail (format nil "~A ~A must be a layer, not ~S" key section value)
+                        :file file :line line
+                        :expected "one of :BACKGROUND, :BOTTOM, :TOP, :OVERLAY"
+                        :got value
+                        :hint (enumeration-hint value
+                                                '(":BACKGROUND" ":BOTTOM"
+                                                  ":TOP" ":OVERLAY"))))
+         keyword))
       (title-string
        (unless (and (stringp value) (plusp (length value)))
          (wrong "a title such as \"Picture-in-Picture\""))
@@ -1064,6 +1085,17 @@ for anything the schema does not allow."
                    :decoration (decoration-options options)
                    :spec (merged-layout-spec (getf options :layout) options
                                              section-name file line))))
+          (:layer-rule
+           (let ((namespace (getf options :namespace))
+                 (layer (getf options :layer)))
+             (unless (and namespace layer)
+               (config-fail "a layer rule needs :namespace and :layer"
+                            :file file :line line :form form
+                            :expected "both :namespace and :layer"
+                            :got (list :namespace namespace :layer layer)
+                            :hint ":namespace is the name the client asked for and :layer is where it goes"))
+             (list :kind :layer-rule :line line
+                   :namespace namespace :layer layer)))
           (:bind
            (multiple-value-bind (modifiers key-name)
                (check-key-spec (first argument-values) file line)
@@ -1248,6 +1280,7 @@ named a layout."
    (outputs :initarg :outputs :initform nil :reader config-outputs)
    (group-layouts :initarg :group-layouts :initform nil :reader config-group-layouts)
    (rules :initarg :rules :initform nil :reader config-rules)
+   (layer-rules :initarg :layer-rules :initform nil :reader config-layer-rules)
    (decoration :initarg :decoration :initform nil :reader config-decoration)
    (idle :initarg :idle :initform nil :reader config-idle)
    (bindings :initarg :bindings :initform nil :reader config-bindings)
@@ -1267,7 +1300,9 @@ output with its own, never both.  RULES is the list of
 window rules in file order, each a plist of :APP-ID, :TITLE, :REGION, :WORKSPACE,
 :FLOAT, :DECORATION and :SPEC, where :APP-ID and :TITLE are what the rule matches,
 :SPEC is the layout it gives the destination group and :DECORATION is the chrome it
-overrides.  DECORATION is the (decoration ...) section's checked plist, or NIL for the
+overrides.  LAYER-RULES is the list of layer rules in file order, each a plist of
+:NAMESPACE and :LAYER: a layer surface whose namespace matches is drawn in that layer.
+DECORATION is the (decoration ...) section's checked plist, or NIL for the
 built-in plain default.  BINDINGS is a list of checked binding objects, in file
 order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
 
@@ -1373,6 +1408,7 @@ exactly once."
            (splits '())
            (group-sections '())
            (rules '())
+           (layer-rules '())
            (decoration nil)
            (decoration-seen nil)
            (idle nil)
@@ -1420,6 +1456,17 @@ exactly once."
                                    :file file :line line :form form))
                     (setf idle-seen t
                           idle (getf section :idle)))
+                   (:layer-rule
+                    (when (find-if (lambda (rule)
+                                     (equal (getf section :namespace)
+                                            (getf rule :namespace)))
+                                   layer-rules)
+                      (config-fail
+                       (format nil "a layer rule for namespace ~S appears twice"
+                               (getf section :namespace))
+                       :file file :line line :form form
+                       :hint "the first rule wins, so the second one would never apply"))
+                    (setf layer-rules (append layer-rules (list section))))
                    (:rule
                     (when (getf section :region)
                       (push (cons (getf section :region) line) region-references))
@@ -1510,6 +1557,7 @@ exactly once."
                            :outputs output-descriptions
                            :group-layouts group-layouts
                            :rules rules
+                           :layer-rules layer-rules
                            :decoration decoration
                            :idle idle
                            :bindings (nreverse bindings)
@@ -1782,6 +1830,7 @@ them."
             (compositor-config-bindings compositor))))
   (setf (compositor-config compositor) config
         (compositor-rules compositor) (and config (config-rules config))
+        (compositor-layer-rules compositor) (and config (config-layer-rules config))
         (compositor-decoration compositor)
         (make-decoration-from-config (and config (config-decoration config))))
   ;; The idle policy is the one section whose effect is a timer rather than a value:
@@ -1792,6 +1841,11 @@ them."
                         :timeout (getf idle :timeout)
                         :blank (getf idle :blank))
     (setf (compositor-lock-command compositor) (getf idle :lock-command)))
+  ;; A layer rule can move an existing surface between layers, which changes both the
+  ;; stacking and the area the exclusive zones reserve, so the layers are arranged
+  ;; again before the layout reads the area.
+  (cf:arrange-layer-surfaces compositor)
+  (sync-usable-area compositor)
   (apply-layout compositor)
   compositor)
 

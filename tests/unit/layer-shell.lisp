@@ -20,7 +20,8 @@
                     (#:scene #:cf.scene)
                     (#:ffi #:wayland.ffi)
                     (#:wire #:wayland.wire)
-                    (#:wlr #:wlr-layer-shell-unstable-v1))
+                    (#:wlr #:wlr-layer-shell-unstable-v1)
+                    (#:xdg #:xdg-shell))
   (:import-from #:wayland.test.server
                 #:with-display
                 #:with-seat-display
@@ -506,7 +507,8 @@ shell (4)."
     (ffi:chmod-path (string-right-trim "/" path) #o700)
     path))
 
-(defmacro with-layer-compositor ((compositor &key (width 1000) (height 600))
+(defmacro with-layer-compositor ((compositor &key (width 1000) (height 600)
+                                            class)
                                  &body body)
   "A headless compositor on a private socket, and a quiet server."
   (let ((directory (gensym "DIRECTORY")))
@@ -516,7 +518,8 @@ shell (4)."
             (let ((,compositor (cf:make-headless-compositor
                                 :width ,width :height ,height
                                 :display-name "layer-test-0"
-                                :runtime-dir ,directory)))
+                                :runtime-dir ,directory
+                                :compositor-class ,(or class ''cf:headless-compositor))))
               (unwind-protect (locally ,@body)
                 (srv:close-display (cf:compositor-display ,compositor))))
          (ignore-errors (uiop:delete-directory-tree (pathname ,directory)
@@ -746,6 +749,86 @@ before the compositor has arranged it."
       (cf:raise-window-with-popups compositor window)
       (ok (> (node-index compositor window) (node-index compositor background-node))
           "with nothing above the windows, a raise is a raise"))))
+
+(defclass area-recording-compositor (cf:headless-compositor)
+  ((areas :initform nil :accessor recording-areas))
+  (:documentation "A compositor that remembers each usable area it was told about."))
+
+(defmethod cf:usable-area-changed ((compositor area-recording-compositor)
+                                   x y width height)
+  (push (list x y width height) (recording-areas compositor)))
+
+(deftest the-usable-area-is-announced-when-it-changes
+  (with-layer-compositor (compositor :class 'area-recording-compositor)
+    (cf:arrange-layer-surfaces compositor)
+    (ok (equal '((0 0 1000 600)) (recording-areas compositor))
+        "the first arrangement announces the whole output")
+    (cf:arrange-layer-surfaces compositor)
+    (ok (equal '((0 0 1000 600)) (recording-areas compositor))
+        "an unchanged area is not announced again")
+    (fake-layer-surface compositor :layer :top :anchor 13
+                        :width 0 :height 30 :zone 30)
+    (cf:arrange-layer-surfaces compositor)
+    (ok (equal '((0 30 1000 570) (0 0 1000 600)) (recording-areas compositor))
+        "a bar's zone shrinks the area and says so once")))
+
+(deftest a-cascade-starts-inside-the-usable-area
+  (with-layer-compositor (compositor :width 1000 :height 600)
+    (fake-layer-surface compositor :layer :top :anchor 13
+                        :width 0 :height 30 :zone 30)
+    (cf:arrange-layer-surfaces compositor)
+    (let* ((client (make-instance 'srv:client
+                                  :id 97 :display (cf:compositor-display compositor)
+                                  :fd -1))
+           (surface (make-instance 'cf:cf-surface :client client
+                                   :id (incf *fake-id*) :interface nil :version 1))
+           (node (cf:on-new-toplevel compositor surface)))
+      (ok (= 0 (scene:node-x node)))
+      (ok (= 30 (scene:node-y node))
+          "the first cascade position is the usable area's origin"))))
+
+(defclass recording-xdg-surface (srv:xdg-surface)
+  ((serial :initform nil :accessor recording-configure-serial)))
+
+(defmethod xdg:xdg-surface.configure ((shell recording-xdg-surface) serial)
+  (setf (recording-configure-serial shell) serial))
+
+(defclass recording-toplevel (srv:xdg-toplevel)
+  ((shape :initform nil :accessor recording-toplevel-shape)))
+
+(defmethod xdg:xdg-toplevel.configure ((toplevel recording-toplevel)
+                                       width height states)
+  (declare (ignore states))
+  (setf (recording-toplevel-shape toplevel) (list width height)))
+
+(deftest fullscreen-fills-the-area-the-bar-leaves
+  (with-layer-compositor (compositor :width 1000 :height 600)
+    (fake-layer-surface compositor :layer :top :anchor 13
+                        :width 0 :height 30 :zone 30)
+    (cf:arrange-layer-surfaces compositor)
+    (let* ((display (cf:compositor-display compositor))
+           (client (make-instance 'srv:client :id 96 :display display :fd -1))
+           (surface (make-instance 'cf:cf-surface :client client
+                                   :id (incf *fake-id*) :interface nil :version 1))
+           (shell (make-instance 'recording-xdg-surface
+                                 :client client :id (incf *fake-id*)
+                                 :interface nil :version 1))
+           (toplevel (make-instance 'recording-toplevel
+                                    :client client :id (incf *fake-id*)
+                                    :interface :toplevel :version 1)))
+      (setf (srv:xdg-surface-role shell) toplevel
+            (srv:xdg-toplevel-shell-surface toplevel) shell
+            (srv:xdg-surface-surface shell) surface
+            (srv:surface-shell-surface surface) shell)
+      (add-test-node compositor surface)
+      (ok (srv:toplevel-fullscreen-requested surface toplevel nil)
+          "the request is accepted")
+      (ok (equal '(1000 570) (recording-toplevel-shape toplevel))
+          "the configure asks for the area, not the whole output")
+      (ok (equal '(0 30)
+                 (multiple-value-list
+                  (scene:node-position (cf:surface-scene-node surface))))
+          "and the window's node sits at the area's origin"))))
 
 (deftest keyboard-interactivity-decides-who-may-take-the-keyboard
   (with-layer-compositor (compositor)

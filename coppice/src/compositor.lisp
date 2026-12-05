@@ -34,7 +34,11 @@ that is running rather than naming it on every call.")
   ((name :initarg :name :initform "output-1" :reader output-name)
    (width :initarg :width :initform 1280 :accessor output-width)
    (height :initarg :height :initform 800 :accessor output-height)
-   (regions :initarg :regions :initform nil :accessor output-regions))
+   (regions :initarg :regions :initform nil :accessor output-regions)
+   ;; The rectangle the layer shells' exclusive zones last left, as (X Y WIDTH HEIGHT),
+   ;; or NIL before the first sync.  The region tree's root is this rectangle, so a
+   ;; bar's zone reaches the layout rather than drawing over it.
+   (usable-area :initform nil :accessor output-usable-area))
   (:documentation
    "One output of the compositor and the regions it shows.
 
@@ -85,6 +89,11 @@ follows the clients.  WORKSPACE-COUNT must be positive.  Returns the output."
    ;; they live here rather than being reached through CONFIG so that placement never
    ;; depends on which configuration object is current.
    (rules :initform nil :accessor compositor-rules)
+   ;; The layer rules the applied configuration declares, in file order: a namespace
+   ;; matched against the layer a layer surface is drawn in.  EFFECTIVE-LAYER reads
+   ;; them, so the stacking and the usable area follow the rule as well as the client's
+   ;; own request.
+   (layer-rules :initform nil :accessor compositor-layer-rules)
    ;; The decoration every frame starts from, resolved from the configuration's
    ;; (decoration ...) section or the built-in plain default.  A frame's own
    ;; DECORATION is this value, or this value with a window rule's overrides applied.
@@ -852,10 +861,64 @@ when it changed, so the caller can lay the output out again."
                      (= height (output-height output)))
           (setf (output-width output) width
                 (output-height output) height)
-          (dolist (region (output-regions output))
-            (region-resize region 0 0 width height))
+          ;; The usable area is computed from the output's size, so growing the output
+          ;; changes it and the region tree follows here.
+          (sync-usable-area compositor)
           (apply-layout compositor)
           t)))))
+
+(defun sync-usable-area (&optional (compositor *compositor*))
+  "Fit every output's region tree to the area the layer shells' exclusive zones leave.
+
+The tree's root is the usable rectangle, so a bar's zone shrinks the layout instead of
+drawing over it, and every placement inside the tree -- tiling, floating, fullscreen --
+inherits the answer.  Returns true when an output's area changed, which is when the
+caller has to lay out again; an unchanged area costs one comparison."
+  (let ((changed nil))
+    (dolist (output (compositor-outputs compositor))
+      (multiple-value-bind (x y width height) (cf:layer-usable-area compositor)
+        (let ((area (list x y width height)))
+          (unless (equal area (output-usable-area output))
+            (setf (output-usable-area output) area)
+            (dolist (region (output-regions output))
+              (region-resize region x y width height))
+            (setf changed t)))))
+    changed))
+
+(defun layer-rule-layer (compositor namespace)
+  "The layer a layer rule gives NAMESPACE, or NIL when no rule names it.
+
+NAMESPACE is the string the client asked the layer shell for, and the comparison is
+case-sensitive because namespaces are the client's own protocol identifiers.  The
+first matching rule wins, as window rules do."
+  (and namespace
+       (let ((rule (find namespace (compositor-layer-rules compositor)
+                         :key (lambda (rule) (getf rule :namespace))
+                         :test #'string=)))
+         (and rule (getf rule :layer)))))
+
+(defmethod cf:effective-layer ((compositor coppice-compositor)
+                               (layer-surface srv:zwlr-layer-surface-v1))
+  "The layer a configured rule puts this surface's namespace in, else the client's.
+
+A bar written for one arrangement can then be put where this session wants it -- a
+wallpaper forced to the background, a panel to the top -- without patching the client,
+and stacking, the usable area and keyboard interactivity all follow the answer."
+  (or (layer-rule-layer compositor
+                        (srv:zwlr-layer-surface-v1-namespace layer-surface))
+      (call-next-method)))
+
+(defmethod cf:usable-area-changed ((compositor coppice-compositor)
+                                   x y width height)
+  "A bar appeared, grew, shrank or went away: lay the windows out in what is left.
+
+The framework calls this from an arrangement, which is the only moment a layer surface's
+exclusive zone can change.  X, Y, WIDTH and HEIGHT are the new area; SYNCHRONISE-AREA
+reads the same answer and moves the region tree to it.  Returns true when a layout ran."
+  (declare (ignore x y width height))
+  (when (sync-usable-area compositor)
+    (apply-layout compositor)
+    t))
 
 (defun switch-group-by (region step)
   "The group STEP groups after REGION's selection, creating one at the end if needed.

@@ -237,6 +237,9 @@ rather than showing the first output's contents."))
    ;; Where the next toplevel goes: a cascade, so two windows are two windows.
    (placement-x :initform 0 :accessor compositor-placement-x)
    (placement-y :initform 0 :accessor compositor-placement-y)
+   ;; The area the layer shells' exclusive zones last left, as (X Y WIDTH HEIGHT), and
+   ;; when it changed.  NIL before the first arrangement, so the first one announces it.
+   (usable-area :initform nil :accessor compositor-usable-area)
    ;; The interaction that owns the pointer, if any.  One at a time: a second grab
    ;; supersedes the first, which is how a move that starts during a move ends the old
    ;; one exactly once.
@@ -711,13 +714,19 @@ placement policy belongs to a compositor's ON-NEW-TOPLEVEL, not to the framework
 default.")
 
 (defun advance-placement (compositor)
-  "Move the cascade one step down and right, wrapping so windows stay mostly on screen."
-  (let ((limit-x (max 1 (- (compositor-width compositor) 64)))
-        (limit-y (max 1 (- (compositor-height compositor) 64))))
-    (setf (compositor-placement-x compositor)
-          (mod (+ (compositor-placement-x compositor) +placement-step+) limit-x)
-          (compositor-placement-y compositor)
-          (mod (+ (compositor-placement-y compositor) +placement-step+) limit-y))))
+  "Move the cascade one step down and right, within the area the layers leave.
+
+The area is the one exclusive zones leave rather than the output: a cascade that walks
+under a bar puts the next window where nobody can see it."
+  (multiple-value-bind (x y width height)
+      (layer-usable-area compositor)
+    (declare (ignore x y))
+    (let ((limit-x (max 1 (- width 64)))
+          (limit-y (max 1 (- height 64))))
+      (setf (compositor-placement-x compositor)
+            (mod (+ (compositor-placement-x compositor) +placement-step+) limit-x)
+            (compositor-placement-y compositor)
+            (mod (+ (compositor-placement-y compositor) +placement-step+) limit-y)))))
 
 (defgeneric on-new-toplevel (compositor surface)
   (:documentation
@@ -730,37 +739,40 @@ job, so a compositor specialises this to choose *where* a window belongs -- a
 workspace, a layout or a rule (docs/framework.md §9) -- and CALL-NEXT-METHOD still
 places a window that needs no special treatment.")
   (:method ((compositor headless-compositor) surface)
-    (let ((x (compositor-placement-x compositor))
-          (y (compositor-placement-y compositor)))
-      (advance-placement compositor)
-      (let ((node (scene:scene-add-node (compositor-scene compositor)
-                                        (scene:make-buffer-node surface)
-                                        :x x :y y)))
-        (setf (surface-scene-node surface) node)
-        ;; A window that asked to be fullscreen before its first commit has already
-        ;; been configured at the output's size, so the cascade must not undo that:
-        ;; the node goes to the origin.  Nothing is remembered as a place to return
-        ;; to, because the window has never been anywhere else (a request after the
-        ;; first commit does record one, in the hook below).
-        (let* ((shell (srv:surface-shell-surface surface))
-               (role (and shell (srv:xdg-surface-role shell))))
-          (when (and (typep role 'srv:xdg-toplevel)
-                     (srv:xdg-toplevel-fullscreen-p role))
-            (scene:set-node-position node 0 0)))
-        ;; A window maps after the panels that were already there, so the top of the
-        ;; stack would put it over them.  It joins the windows' band instead.
-        (raise-window-with-popups compositor node)
-        (srv:log-message :debug "client ~D: surface ~D placed at (~D, ~D)"
-                         (srv:client-id (srv:resource-client surface))
-                         (srv:resource-id surface) x y)
-        ;; A window that is now on screen is a toplevel a taskbar should know about.
-        ;; The announcement is idempotent, so a compositor that overrides this and
-        ;; calls CALL-NEXT-METHOD gets exactly one.
-        (let* ((shell (srv:surface-shell-surface surface))
-               (role (and shell (srv:xdg-surface-role shell))))
-          (when (typep role 'srv:xdg-toplevel)
-            (srv:announce-foreign-toplevel (compositor-display compositor) role)))
-        node))))
+    (multiple-value-bind (usable-x usable-y usable-width usable-height)
+        (layer-usable-area compositor)
+      (declare (ignore usable-width usable-height))
+      (let ((x (+ usable-x (compositor-placement-x compositor)))
+            (y (+ usable-y (compositor-placement-y compositor))))
+        (advance-placement compositor)
+        (let ((node (scene:scene-add-node (compositor-scene compositor)
+                                            (scene:make-buffer-node surface)
+                                            :x x :y y)))
+          (setf (surface-scene-node surface) node)
+          ;; A window that asked to be fullscreen before its first commit has already
+          ;; been configured at the output's size, so the cascade must not undo that:
+          ;; the node goes to the origin.  Nothing is remembered as a place to return
+          ;; to, because the window has never been anywhere else (a request after the
+          ;; first commit does record one, in the hook below).
+          (let* ((shell (srv:surface-shell-surface surface))
+                 (role (and shell (srv:xdg-surface-role shell))))
+            (when (and (typep role 'srv:xdg-toplevel)
+                       (srv:xdg-toplevel-fullscreen-p role))
+              (scene:set-node-position node 0 0)))
+          ;; A window maps after the panels that were already there, so the top of the
+          ;; stack would put it over them.  It joins the windows' band instead.
+          (raise-window-with-popups compositor node)
+          (srv:log-message :debug "client ~D: surface ~D placed at (~D, ~D)"
+                           (srv:client-id (srv:resource-client surface))
+                           (srv:resource-id surface) x y)
+          ;; A window that is now on screen is a toplevel a taskbar should know about.
+          ;; The announcement is idempotent, so a compositor that overrides this and
+          ;; calls CALL-NEXT-METHOD gets exactly one.
+          (let* ((shell (srv:surface-shell-surface surface))
+                 (role (and shell (srv:xdg-surface-role shell))))
+            (when (typep role 'srv:xdg-toplevel)
+              (srv:announce-foreign-toplevel (compositor-display compositor) role)))
+          node)))))
 
 (defgeneric on-new-layer-surface (compositor surface layer-surface)
   (:documentation
@@ -849,22 +861,29 @@ on the surface, and the pruning when the surface goes away.")
   (let ((compositor (fullscreen-compositor-of surface)))
     (if (null compositor)
         (call-next-method)
-        (let ((node (surface-scene-node surface)))
-          (when (and node (null (surface-fullscreen-origin surface)))
-            (setf (surface-fullscreen-origin surface)
-                  (multiple-value-list (scene:node-position node)))
-            (scene:set-node-position node 0 0))
-          (srv:set-toplevel-fullscreen toplevel
-                                       (compositor-width compositor)
-                                       (compositor-height compositor))
-          (srv:log-message :info "client ~D: surface ~D fullscreen at ~Dx~D"
-                           (srv:client-id (srv:resource-client surface))
-                           (srv:resource-id surface)
-                           (compositor-width compositor)
-                           (compositor-height compositor))
-          (srv:notify-foreign-toplevel-state toplevel)
-          (request-frame compositor)
-          t))))
+        ;; A fullscreen window fills the area the layer shells leave rather than the
+        ;; whole output, so a bar stays visible and the window's top row is not under
+        ;; it.  A compositor that would rather give the screen to the client
+        ;; specialises this and asks for the output's size instead.
+        (multiple-value-bind (usable-x usable-y usable-width usable-height)
+            (layer-usable-area compositor)
+          (let ((node (surface-scene-node surface)))
+            (when (and node (null (surface-fullscreen-origin surface)))
+              (setf (surface-fullscreen-origin surface)
+                    (multiple-value-list (scene:node-position node)))
+              (scene:set-node-position node usable-x usable-y))
+            (srv:set-toplevel-fullscreen toplevel usable-width usable-height)
+            (srv:log-message :info "client ~D: surface ~D fullscreen at ~Dx~D~@[ (~D, ~D)~]"
+                             (srv:client-id (srv:resource-client surface))
+                             (srv:resource-id surface)
+                             usable-width usable-height
+                             (unless (and (zerop usable-x) (zerop usable-y))
+                               usable-x)
+                             (unless (and (zerop usable-x) (zerop usable-y))
+                               usable-y))
+            (srv:notify-foreign-toplevel-state toplevel)
+            (request-frame compositor)
+            t)))))
 
 (defmethod srv:toplevel-fullscreen-ended ((surface cf-surface) toplevel)
   (let ((compositor (fullscreen-compositor-of surface))
@@ -1020,7 +1039,7 @@ is the association that decided where they were drawn.  Returns NIL."
 The top and overlay layers are drawn above windows by the protocol, so a window and its
 popups belong directly below the first such node.  NIL means there is no layer surface
 above the windows, so the top of the stack is the windows' own."
-  (find-if (lambda (node) (>= (layer-node-rank node) 3))
+  (find-if (lambda (node) (>= (layer-node-rank compositor node) 3))
            (scene:node-children (scene:scene-root (compositor-scene compositor)))))
 
 (defun raise-window-with-popups (compositor node)

@@ -553,6 +553,30 @@ refusing the launch, so a rule that outlives a configuration change still places
 rule is about a **new** window: applying a configuration does not move what is already on
 screen, and `:reapply` does not exist yet (D157).
 
+**A layer rule names a layer surface and the layer it is drawn in.**  Layers are not
+windows and do not map, so their placement has its own section: a `(layer-rule ...)`
+matches the namespace a client asked the layer shell for and puts it in one of the four
+layers the protocol defines:
+
+```lisp
+(layer-rule :namespace "waybar" :layer :top)
+(layer-rule :namespace "swaybg" :layer :background)
+```
+
+The namespace is the client's own string, compared exactly and case-sensitively, and the
+first matching rule wins.  A surface no rule names keeps the layer it asked for.  The layer
+is read at the moment of stacking and of the usable-area arithmetic, so a rule also decides
+which side of an ordinary window the surface is on and whether its `exclusive` zone counts
+(D180).
+
+**A bar's exclusive zone shrinks the layout.**  An `exclusive` layer surface anchored to an
+edge reserves that edge, and this compositor's region tree is rebuilt around the area that
+is left: tiling, the floating cascade and a fullscreen window all stop at the bar instead of
+going under it.  A window that is fullscreen therefore fills the usable area -- the bar stays
+visible -- which is a policy choice and not the protocol's (D180).  The zone is the
+protocol's number plus its margin, and a corner-anchored surface reserves nothing, as the
+spec says.
+
 **A floating frame is outside the tiled tree.**  A group's frames are the tree a layout
 divides plus any floating frames, which the layout never sees: a floating frame keeps its own
 rectangle and sits over the tiles.  A floating window starts at the size its client asked for

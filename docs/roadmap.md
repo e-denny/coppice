@@ -643,10 +643,11 @@ Window management
       suggestions, applied when a window maps, first match wins, and a rule's layout goes to
       the destination group (D157)
 - [ ] window rules that name an output or a size, and `:reapply` for windows already on screen
-- [ ] layer rules (a namespace's layer, bar/notification placement): the protocol and a
-      basic policy have landed (D166), and a window can no longer be raised over a top or
-      overlay layer (D179); a rule that reads a namespace needs a config consumer, and
-      windows are not yet pushed out of an exclusive zone
+- [x] layer rules and exclusive zones (D180): a `(layer-rule :namespace ... :layer ...)`
+      section overrides the layer a layer surface asked for, and the region tree is rebuilt
+      around the area the exclusive zones leave, so tiling, the cascade and fullscreen stop
+      at a bar.  A layer surface's own popup can still be reordered by a later arrangement,
+      and smart-hide bars are not implemented
 - [x] focus policy, the click half: a press focuses the window under the pointer and
       raises it with its popups, and only for windows -- a layer surface is not lifted by
       a click (D172).  A raise stops at the top and overlay layers, so a click cannot put

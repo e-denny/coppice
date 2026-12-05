@@ -2794,3 +2794,83 @@ in the process table."))
         "a cycle with no monitor is a cycle with nothing to read")
     (ok (eq compositor (coppice:stop-logind-monitor compositor))
         "and stopping a monitor that was never opened is harmless")))
+
+;;; ---------------------------------------------------------------------------
+;;; Layer rules and the usable area
+;;;
+;;; A layer surface's exclusive zone is what a bar reserves, and the region tree's root
+;;; is what the layout knows about it: this is the join between the two.  A fake layer
+;;; surface is enough, because the zone is protocol state and nothing here configures a
+;;; client.
+
+(defvar *fake-layer-id* 9000)
+
+(defun add-fake-layer-surface (compositor &key (namespace "waybar") (layer :top)
+                                             (zone 30) (anchor 13)
+                                             (width 0) (height 30))
+  "A mapped layer surface on COMPOSITOR, with a committed T-state; returns it."
+  (let* ((display (cf:compositor-display compositor))
+         (client (make-instance 'srv:client :id 90 :display display :fd -1))
+         (surface (make-instance 'cf:cf-surface
+                                 :client client :id (incf *fake-layer-id*)
+                                 :interface nil :version 1))
+         (layer-surface (make-instance 'srv:zwlr-layer-surface-v1
+                                       :client client :id (incf *fake-layer-id*)
+                                       :interface nil :version 4))
+         (state (srv:make-layer-surface-state)))
+    (setf (srv:layer-surface-state-layer state) layer
+          (srv:layer-surface-state-width state) width
+          (srv:layer-surface-state-height state) height
+          (srv:layer-surface-state-anchor state) anchor
+          (srv:layer-surface-state-exclusive-zone state) zone
+          (srv:layer-surface-state-margin-top state) 0
+          (srv:layer-surface-state-margin-right state) 0
+          (srv:layer-surface-state-margin-bottom state) 0
+          (srv:layer-surface-state-margin-left state) 0)
+    (setf (srv:zwlr-layer-surface-v1-state layer-surface) state
+          (srv:zwlr-layer-surface-v1-pending layer-surface) state
+          (srv:zwlr-layer-surface-v1-namespace layer-surface) namespace
+          (srv:zwlr-layer-surface-v1-surface layer-surface) surface
+          (srv:surface-shell-surface surface) layer-surface
+          (srv:surface-owner surface)
+          (make-instance 'cf:cf-compositor
+                         :client client :id (incf *fake-layer-id*)
+                         :interface nil :version 1 :headless compositor)
+          (srv:surface-committed-p surface) t
+          (srv:surface-mapped-p surface) t
+          (srv:zwlr-layer-surface-v1-mapped-p layer-surface) t)
+    (setf (cf:compositor-surfaces compositor)
+          (append (cf:compositor-surfaces compositor) (list surface)))
+    (setf (cf:surface-scene-node surface)
+          (scene:scene-add-node (cf:compositor-scene compositor)
+                                (scene:make-buffer-node surface)))
+    layer-surface))
+
+(deftest a-layer-rule-decides-the-layer-a-surface-is-drawn-in
+  (with-coppice (compositor)
+    (let ((layer-surface (add-fake-layer-surface compositor :namespace "waybar"
+                                                           :layer :bottom)))
+      (ok (eq :bottom (cf:effective-layer compositor layer-surface))
+          "with no rule the client's own layer is used")
+      (setf (coppice:compositor-layer-rules compositor)
+            '((:namespace "waybar" :layer :top)))
+      (ok (eq :top (cf:effective-layer compositor layer-surface))
+          "a rule puts the bar in the top layer")
+      (ok (eq :background (cf:effective-layer compositor
+                                               (add-fake-layer-surface
+                                                compositor :namespace "swaybg"
+                                                           :layer :background)))
+          "and a namespace the rule does not name keeps its own"))))
+
+(deftest a-bar-reserves-space-from-the-layout
+  (with-coppice (compositor :width 800 :height 600)
+    (add-fake-layer-surface compositor :zone 30)
+    (ok (coppice:sync-usable-area compositor) "the area changed")
+    (let* ((output (coppice:focused-output compositor))
+           (region (first (coppice:output-regions output))))
+      (ok (equal '(0 30 800 570)
+                 (list (coppice:region-x region) (coppice:region-y region)
+                       (coppice:region-width region) (coppice:region-height region)))
+          "the region tree's root is the area the bar leaves")
+      (ok (not (coppice:sync-usable-area compositor))
+          "and an unchanged area costs no second layout"))))

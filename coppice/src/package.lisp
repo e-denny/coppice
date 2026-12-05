@@ -85,6 +85,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-output-region
    #:config-group-layouts
    #:config-rules
+   #:config-layer-rules
    #:config-decoration
    #:config-idle
    #:make-decoration-from-config
@@ -106,6 +107,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-config
    #:compositor-config-bindings
    #:compositor-rules
+   #:compositor-layer-rules
+   #:layer-rule-layer
+   #:sync-usable-area
+   #:output-usable-area
    #:compositor-decoration
    #:sync-decorations
    #:window-frame

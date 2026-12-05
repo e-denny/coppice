@@ -1169,7 +1169,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | scrolling / dwindle / master layouts | master + scrolling | 6 | dwindle and stacking in 7 |
 | tab groups, scratchpads | tab groups | 6 | frames hold stacks of clients (D144); scratchpads in 7 |
 | per-output workspaces, hotplug restore | yes | 6 | |
-| window rules, layer rules | yes | 6 | |
+| window rules, layer rules | yes | 6 | layer rules and exclusive zones landed (D180) |
 | title bars and tab strips, drop zones, overview | title bars, overview | 6 | overview landed (D161); configurable bars and borders D163; drop zones 7 |
 | blur, shadows, rounded corners, animations | frame radius | 6 / 7 | rounded frame corners D163; blur, shadows and animations in 7 |
 | GLSL effect presets | no | 7 | requires GL renderer + shader loading |

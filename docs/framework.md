@@ -471,6 +471,12 @@ node has a position in its parent's space, a visibility flag and a parent.
   compositor put it.  The protocol's commit rule is the server's: a synchronized
   sub-surface's own commit only caches state, and the parent's commit is what reaches
   `cf:on-surface-commit`, so damage and frame callbacks stay honest (D177).
+- **Layers and the usable area**: a layer surface's exclusive zone reserves an edge, and
+  `layer-usable-area` is what the rest of the policy reads -- the cascade starts inside it
+  and a fullscreen window fills it (D180).  `effective-layer` lets a compositor override the
+  layer a surface asked for (a rule by namespace), and stacking, the usable area and keyboard
+  interactivity all read the answer; `usable-area-changed` is announced when an arrangement
+  finds the area different, which is coppice's cue to rebuild its region tree.
 - **Placement** is a policy hook, not a framework rule:
   `(defmethod cf:on-new-toplevel ((c my-compositor) surface) ...)`. The default is a cascade
   at 32-pixel steps from the origin, which is enough to make two windows two windows.

@@ -223,6 +223,9 @@ What exists:
   `swaylock` runs as a third-party lock client: `wl_subcompositor` gives it the indicator
   surface, `wl_compositor` v4 the buffer damage it asks for, and a buffer's pixels now
   outlive the client's `wl_buffer` while they are on screen (D177, D178).
+  A `(layer-rule :namespace ... :layer ...)` section puts a bar or a wallpaper in the
+  layer the session wants, and a bar's exclusive zone shrinks the layout, so windows and
+  fullscreen stop at it rather than going under it (D180).
   A session is
   headless, nested inside another compositor,
   or on a VT:
