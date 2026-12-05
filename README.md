@@ -216,8 +216,8 @@ What exists:
   that program with this session's socket, blanking paints the screen black and gives
   every client its buffer back, while locked only the lock client hears keys and
   clicks, and unlocking returns the keyboard to the window that had it; a blank also
-  switches a VT session's connector off through its DPMS property, and on again as the
-  waking frame is drawn (D182);
+  switches a VT session's screen off through its CRTC's ACTIVE property -- DPMS in atomic
+  form (D182, D185) -- and on again as the waking frame is drawn;
   `scripts/lock-demo.sh` drives it without a person; the lock tool is whatever the user's
   `(idle :lock-command ...)` names, so `swaylock`, `hyprlock`, `gtklock` or another
   `ext-session-lock-v1` client is a configuration line rather than a change here.  The

@@ -741,10 +741,14 @@ Decorations and text
       bitmap as the no-Pango fallback (D164)
 
 Session
-- [x] output power: a blank on the VT backend switches the connector's DPMS off after the
-      black frame and on again before the waking frame; headless and nested keep the frame
-      (D182, unit-tested against a recording card; not yet walked on a real monitor, which
-      takes the screen).
+- [x] output power: a blank on the VT backend switches the screen off after the black
+      frame and on again before the waking frame, by setting the CRTC's ACTIVE property --
+      DPMS in atomic form -- while the mode, framebuffer and plane stay programmed;
+      headless and nested keep the frame (D182, corrected by D185).  The first walk on a
+      real monitor refused D182's legacy connector DPMS property with EINVAL, which is
+      what the kernel answers to an atomic write of that property; the corrected commit
+      then switched card1's HDMI-A-1 off and on for real -- the monitor powered down at the
+      blank and came back as the lock started (`CRTC 108 ACTIVE 0/1`).
 - [x] lock screen flow; idle timeouts; logind sleep/lid; child process supervision.
       *Landed (D174):* the idle clock and its two delays, the blank (a frame with no
       items, the pointer hidden, buffers still released), the lock request hook and

@@ -880,9 +880,10 @@ a tab out of a frame, and rich text in a title.
 - **A blank** paints the screen the blank's own opaque colour (black), hides the pointer and
   gives every mapped client its buffer and frame callback back, so nothing stalls.  Input
   wakes it with one full frame.  A backend that can also stop driving the connector does so
-  -- the VT backend switches the connector's DPMS property off after the black frame is on
-  the screen and on again before the waking frame (D182); headless and nested sessions keep
-  the black frame, which is the whole blank there.
+  -- the VT backend sets the CRTC's ACTIVE property to 0 after the black frame is on the
+  screen and to 1 before the waking frame, which is DPMS in atomic form: the mode, the
+  framebuffer and the plane stay programmed (D182, corrected by D185); headless and nested
+  sessions keep the black frame, which is the whole blank there.
 - **An idle inhibitor** — a client such as a video player that asked the output not to blank
   or lock — keeps the session awake and wakes a blanked screen; the countdown restarts from
   the moment the last inhibitor went away.

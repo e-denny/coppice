@@ -1064,9 +1064,7 @@ card would have been given.")
    #:+drm-mode-object-connector+
    #:+drm-mode-object-plane+
    #:drm-scanout-atomic-p
-   #:drm-connector-dpms
-   #:dpms-enum-value
-   #:drm-set-connector-dpms
+   #:drm-set-crtc-active
    #:drm-scanout-atomic-note
    #:drm-scanout-plane
    #:drm-scanout-cursor-plane
