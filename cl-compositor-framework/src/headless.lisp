@@ -313,11 +313,6 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; Alt+Esc, Alt+F1 and Alt+Tab by default: the smallest table that exercises the
    ;; path, which a compositor adds to with CF:ADD-KEYBINDING.
    (keybindings :initform nil :accessor compositor-keybindings)
-   ;; client -> the wl_output resource that client bound, for the primary output.
-   ;; Every output has the same table on its HEADLESS-OUTPUT; this one is the
-   ;; primary's, kept here because most callers ask about the output a client bound
-   ;; without knowing which output that is.
-   (outputs :initform (make-hash-table) :reader compositor-outputs)
    (dirty-p :initform t :accessor compositor-dirty-p)
    ;; Whether a frame has been asked for and the idle that draws it is still queued.
    ;; A pointer motion asks for a frame, and a 1000 Hz mouse would otherwise push a
@@ -1176,7 +1171,7 @@ on the surface, and the pruning when the surface goes away.")
 (defmethod srv:toplevel-fullscreen-requested ((surface cf-surface) toplevel output)
   "A client asked for the screen: put its window in the usable area of its output.
 
-OUTPUT is the wl_output the client named, or NIL for "the one it is on".  A fullscreen
+OUTPUT is the wl_output the client named, or NIL for 'the one it is on'.  A fullscreen
 window fills the area the layer shells leave on that output, so a bar stays visible and
 the window's top row is not under it.  A compositor that would rather give the whole
 output to the client specialises this and asks for the output's size instead."

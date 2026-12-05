@@ -1417,6 +1417,7 @@ uses are implemented; anything else raises DBUS-ERROR naming it.")
                     (#:reactor #:wayland.reactor))
   (:import-from #:wayland
                 #:wl-surface.enter
+                #:wl-surface.leave
                 #:wl-output.geometry
                 #:wl-output.mode
                 #:wl-output.scale

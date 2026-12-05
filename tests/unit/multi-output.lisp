@@ -244,6 +244,64 @@ The output it is on is the one the surface record says, so a zone lands on one o
       (ok (null (cf:surface-entered-outputs surface))
           "with no resource to name, no enter is recorded"))))
 
+;;; ---------------------------------------------------------------------------
+;;; wl_surface.enter and leave
+;;;
+;;; A client learns that its pixels moved between outputs from these two events, so
+;;; they need a resource to name.  The test records what a fake output resource would
+;;; have received rather than writing to a socket; the event is still the protocol's
+;;; generic function, which is what catches a package that forgot to import it.
+;;; ---------------------------------------------------------------------------
+
+(defvar *output-events* nil)
+
+(defclass recorded-output-resource (srv:resource) ())
+
+(defmethod wayland:wl-surface.enter ((surface cf:cf-surface)
+                                     (resource recorded-output-resource))
+  (declare (ignore resource))
+  (push :enter *output-events*)
+  surface)
+
+(defmethod wayland:wl-surface.leave ((surface cf:cf-surface)
+                                     (resource recorded-output-resource))
+  (declare (ignore resource))
+  (push :leave *output-events*)
+  surface)
+
+(deftest a-surface-that-moves-to-another-output-hears-enter-and-leave
+  (with-outputs (compositor)
+    (let* ((primary (cf:compositor-primary-output compositor))
+           (second (second-output compositor))
+           (client (fake-client compositor))
+           (surface (fake-surface compositor :client client))
+           (node (add-node compositor surface 34 1))
+           (*output-events* nil))
+      (flet ((bind (output)
+               (setf (gethash client (cf:output-resources output))
+                     (make-instance 'recorded-output-resource
+                                    :client client :id (next-id)
+                                    :interface nil :version 1))))
+        (bind primary)
+        (bind second))
+      (setf (cf:surface-output surface) second)
+      (cf:enter-surface compositor surface)
+      (ok (equal '(:enter) *output-events*)
+          "a surface on the second output is told it entered it")
+      (cf:enter-surface compositor surface)
+      (ok (equal '(:enter) *output-events*)
+          "and is not told again while it stays")
+      (setf *output-events* nil
+            (cf:surface-output surface) primary)
+      (scene:set-node-position node 4 1)
+      (cf:enter-surface compositor surface)
+      (ok (member :enter *output-events*)
+          "moving to the primary output enters it")
+      (ok (member :leave *output-events*)
+          "and leaves the second, so the client knows the pixels moved")
+      (ok (equal (list primary) (cf:surface-entered-outputs surface))
+          "with the primary the only output it is recorded on"))))
+
 (deftest an-exclusive-zone-is-one-output-s
   (with-outputs (compositor)
     (let ((second (second-output compositor)))
