@@ -398,6 +398,102 @@ same types a section's values are.  A command form is data until APPLY-CONFIG tu
 into a closure, which is what keeps a config file from being code; an argument that
 names a group is checked against the group names the session and the file declare.")
 
+(defparameter *user-commands* '()
+  "Commands a configuration defined, as entries shaped like *COMMAND-SCHEMA*'s.
+
+A user command is an ordinary function plus a registry entry, because only names the
+image did not have at build time need a registry: the built-ins are functions the schema
+happens to know.  Entries carry :OPTIONAL (positional arguments that may be left out),
+:REST (a command that takes any number of arguments) and :DOC; a user argument's type is
+ANY, because the function's own code is the only thing that knows what it wants.")
+
+(defun command-entry (name)
+  "The command entry called NAME, built-in or defined by a configuration, or NIL."
+  (or (assoc name *command-schema* :test #'string=)
+      (assoc name *user-commands* :test #'string=)))
+
+(defun parse-command-lambda-list (lambda-list)
+  "LAMBDA-LIST as four values: required count, optional count, keys and rest-p.
+
+Only what the checker needs is read: a required positional argument is a symbol, an
+optional one is a symbol or (symbol default), a keyword argument is a symbol or
+(symbol default) and becomes a :KEYWORD option.  Signals an error for a lambda-list
+keyword a command cannot use, because a binding's check must not silently ignore it."
+  (let ((required 0) (optional 0) (keys '()) (rest-p nil) (mode :required))
+    (dolist (item lambda-list)
+      (cond
+        ((eq item '&optional) (setf mode :optional))
+        ((eq item '&key) (setf mode :key))
+        ((eq item '&rest) (setf mode :rest))
+        ((eq item '&allow-other-keys) nil)
+        ((member item '(&aux &body &whole &environment))
+         (error "DEFINE-COMMAND: ~S is not supported in a command's lambda list" item))
+        (t
+         (ecase mode
+           (:required
+            (unless (symbolp item)
+              (error "DEFINE-COMMAND: ~S is not a position argument" item))
+            (incf required))
+           (:optional
+            (incf optional))
+           (:key
+            (let ((key (if (consp item) (first item) item)))
+              (unless (symbolp key)
+                (error "DEFINE-COMMAND: ~S is not a keyword argument" item))
+              (push (cons (intern (symbol-name key) :keyword) 'any) keys)))
+           (:rest (setf rest-p t))))))
+    (values required optional (nreverse keys) rest-p)))
+
+(defun register-command (name lambda-list doc)
+  "Register NAME, a function defined by DEFINE-COMMAND, as a binding's command.
+
+LAMBDA-LIST is read for the arity the checker must enforce: a binding may pass the
+required arguments and any of the optional ones, and a &REST command any number.  A
+definition with the same name replaces the previous one, which is what a reload means."
+  (multiple-value-bind (required optional keys rest-p)
+      (parse-command-lambda-list lambda-list)
+    (let ((entry (list (string-upcase (symbol-name name))
+                       :function name
+                       :arguments (make-list required :initial-element 'any)
+                       :optional (make-list optional :initial-element 'any)
+                       :keys keys
+                       :rest rest-p
+                       :doc (or doc "")
+                       :user t)))
+      (setf *user-commands*
+            (cons entry (remove (string-upcase (symbol-name name)) *user-commands*
+                                :key #'first :test #'string=)))
+      name)))
+
+(defmacro define-command (name lambda-list &body body)
+  "Define NAME as an ordinary function and register it as a command a binding may call.
+
+NAME is a symbol, LAMBDA-LIST an ordinary lambda list (required, optional, keyword and
+rest arguments, as the documentation shows) and BODY the function's body, optionally
+starting with a docstring.  The function is defined where the form is written -- in a
+configuration that is COPPICE-USER -- so a binding, the eval channel, a REPL and another
+command call the same function.  The registry entry is what lets BIND check the name and
+the argument count before anything runs, and what (COMMANDS) lists."
+  (let ((doc (and body (stringp (first body)) (first body))))
+    `(progn
+       (defun ,name ,lambda-list ,@body)
+       (register-command ',name ',lambda-list ,doc)
+       ',name)))
+
+(defun commands ()
+  "Every command a binding may name, built-in and defined by a configuration.
+
+Each answer is a plist of :NAME, :FUNCTION, :DOC, :ARGUMENTS (the required positional
+type names), :KEYS (the option keys) and :USER (true for a configuration's own).  This
+is the list a person reads to find out what (bind ...) accepts."
+  (loop for entry in (append *command-schema* *user-commands*)
+        collect (list :name (first entry)
+                      :function (getf (rest entry) :function)
+                      :doc (or (getf (rest entry) :doc) "")
+                      :arguments (getf (rest entry) :arguments)
+                      :keys (mapcar #'car (getf (rest entry) :keys))
+                      :user (and (getf (rest entry) :user) t))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Suggestions and small checks
 ;;; ---------------------------------------------------------------------------
@@ -650,6 +746,7 @@ was found, and FILE and LINE locate it for the report."
                     (not (find #\Newline value)))
          (wrong "a font description such as \"Inter 10\""))
        value)
+      (any value)
       (boolean
        (unless (or (eq value t) (null value))
          (wrong "t or nil"))
@@ -803,29 +900,54 @@ designator, the positional argument list and the checked keyword plist."
     (config-fail "a binding action must be a command form such as (quit)"
                  :file file :line line :expected "a command form" :got form))
   (let* ((name (symbol-name (first form)))
-         (entry (assoc name *command-schema* :test #'string=)))
+         (entry (command-entry name)))
     (unless entry
       (config-fail (format nil "unknown command ~S" (first form))
                    :file file :line line
                    :expected "a command from the configuration dialect"
                    :got (first form)
-                   :hint (let ((close (closest-name name (mapcar #'first *command-schema*))))
+                   :hint (let ((close (closest-name name (mapcar #'first (append
+                                                                          *command-schema*
+                                                                          *user-commands*)))))
                            (and close (format nil "did you mean ~A?" close)))))
     (let* ((given (rest form))
-           (validators (getf (rest entry) :arguments))
-           (arguments (subseq given 0 (min (length given) (length validators))))
-           (options (nthcdr (length validators) given)))
-      (unless (>= (length given) (length validators))
+           (required (getf (rest entry) :arguments))
+           (optional (getf (rest entry) :optional))
+           (declared (getf (rest entry) :keys))
+           (minimum (length required))
+           (maximum (and (not (getf (rest entry) :rest))
+                         (+ minimum (length optional))))
+           ;; Position arguments may themselves be keywords -- (move-floating :left)
+           ;; is a direction -- so where the options begin is decided rather than
+           ;; guessed: after the required arguments, a keyword starts the options when
+           ;; no optional position is left to fill, or when it is a declared option.
+           (split
+             (loop for index from minimum below (length given)
+                   for item = (nth index given)
+                   when (and (keywordp item)
+                             (or (>= (- index minimum) (length optional))
+                                 (assoc item declared)))
+                     return index))
+           (positionals (subseq given 0 (or split (length given))))
+           (options (if split (subseq given split) '())))
+      (when (< (length positionals) minimum)
         (config-fail (format nil "~A takes ~D argument~:P, not ~D"
-                             name (length validators) (length given))
-                     :file file :line line :expected validators :got given))
-      (loop for argument in arguments
-            for validator in validators
+                             name minimum (length positionals))
+                     :file file :line line :expected required :got given))
+      (when (and maximum (> (length positionals) maximum))
+        (config-fail (if (= minimum maximum)
+                         (format nil "~A takes ~D argument~:P, not ~D"
+                                 name minimum (length positionals))
+                         (format nil "~A takes between ~D and ~D arguments, not ~D"
+                                 name minimum maximum (length positionals)))
+                     :file file :line line :expected required :got given))
+      (loop for argument in positionals
+            for validator in (append required optional)
             do (if (eq validator 'workspace)
                    (check-workspace-argument argument known-workspaces name file line)
                    (check-value validator argument name validator file line)))
       (values (getf (rest entry) :function)
-              arguments
+              positionals
               (check-command-options options (getf (rest entry) :keys)
                                      name file line)))))
 

@@ -178,6 +178,9 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:overview-previous-tile
    #:overview-choose
    #:compositor-overview
+   ;; commands a configuration may define, and the list of every command
+   #:define-command
+   #:commands
    ;; maximize and minimize: a frame that takes the group's area, a window that leaves
    ;; the arrangement and comes back
    #:maximize-window
@@ -501,6 +504,8 @@ forms it recorded.  Everything else here is what a configuration file may call."
 
 (defpackage #:coppice-user
   (:use #:cl #:coppice.config)
+  (:import-from #:coppice
+                #:define-command #:commands)
   (:import-from #:coppice.init
                 #:record-section
                 #:add-hook #:remove-hook #:run-hooks

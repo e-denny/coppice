@@ -411,3 +411,70 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
                         "and the session keeps the configuration it had"))
                (coppice:stop session))))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Commands a configuration defines
+;;;
+;;; A command is an ordinary function plus a registry entry, so a binding may name it,
+;;; (commands) lists it, and the REPL calls the same function.  The checker must know the
+;;; arity and the options before anything runs, which is why the entry is made when the
+;;; definition is evaluated rather than when the binding is.
+
+(deftest a-config-may-define-a-command-a-binding-calls
+  (with-test-directory (directory)
+    (let* ((path (write-file
+                  (merge-pathnames "init.lisp" directory)
+                  "(defvar *volume-step* nil)
+(define-command volume-up (&optional (step 5))
+  \"Raise the volume by STEP.\"
+  (setf *volume-step* step))
+(bind \"XF86AudioRaiseVolume\" (volume-up))
+(bind \"XF86AudioLowerVolume\" (volume-up 3))"))
+           (config (coppice.init:load-config path))
+           (raise (find "XF86AudioRaiseVolume" (coppice:config-bindings config)
+                        :key #'coppice:config-binding-key :test #'string=))
+           (lower (find "XF86AudioLowerVolume" (coppice:config-bindings config)
+                        :key #'coppice:config-binding-key :test #'string=)))
+      (let ((entry (find "VOLUME-UP" (coppice:commands)
+                         :key (lambda (command) (getf command :name))
+                         :test #'string=)))
+        (ok entry "(commands) lists the command the file defined")
+        (ok (getf entry :user) "and marks it as a configuration's own"))
+      (ok (functionp (coppice:config-binding-function raise))
+          "a binding holds a closure that calls the function the file defined")
+      (ok (null (symbol-value (find-symbol "*VOLUME-STEP*" :coppice-user))))
+      (funcall (coppice:config-binding-function raise))
+      (ok (= 5 (symbol-value (find-symbol "*VOLUME-STEP*" :coppice-user)))
+          "calling it without the optional argument uses its default")
+      (funcall (coppice:config-binding-function lower))
+      (ok (= 3 (symbol-value (find-symbol "*VOLUME-STEP*" :coppice-user)))
+          "and with it, the argument the binding wrote"))))
+
+(deftest a-user-command-s-arity-and-options-are-checked
+  (with-test-directory (directory)
+    (coppice.init:load-config
+     (write-file (merge-pathnames "commands.lisp" directory)
+                 "(define-command set-volume (level &key sink)
+  (list level sink))"))
+    (flet ((check (text)
+             (coppice:parse-config (write-file (merge-pathnames "check.lisp" directory)
+                                               text))))
+      (ok (check "(bind \"Super+v\" (set-volume 50 :sink \"music\"))")
+          "the required argument and a declared option are accepted")
+      (ok (check "(bind \"Super+v\" (set-volume 50))")
+          "and an option may be left out")
+      (let ((condition (handler-case (progn (check "(bind \"Super+v\" (set-volume))") nil)
+                         (coppice:config-error (condition) condition))))
+        (ok (search "SET-VOLUME" (or (coppice:config-error-detail condition) "")
+                    :test #'char-equal)
+            "a missing required argument is refused, naming the command"))
+      (let ((condition (handler-case (progn (check "(bind \"Super+v\" (set-volume 1 2))") nil)
+                         (coppice:config-error (condition) condition))))
+        (ok (search "SET-VOLUME" (or (coppice:config-error-detail condition) "")
+                    :test #'char-equal)
+            "too many position arguments are refused too"))
+      (let ((condition (handler-case (progn (check "(bind \"Super+v\" (set-volume 1 :speed 2))") nil)
+                         (coppice:config-error (condition) condition))))
+        (ok (search "SET-VOLUME" (or (coppice:config-error-detail condition) "")
+                    :test #'char-equal)
+            "an option the command did not declare is refused")))))
