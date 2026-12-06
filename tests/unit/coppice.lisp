@@ -14,6 +14,7 @@
 
 (defpackage #:wayland.test.coppice
   (:use #:cl #:rove)
+  (:import-from #:wayland.protocol #:resolve-interface)
   (:local-nicknames (#:srv #:wayland.server)
                     (#:cf #:cf)
                     (#:scene #:cf.scene)
@@ -2843,7 +2844,9 @@ in the process table."))
                                  :interface nil :version 1))
          (layer-surface (make-instance 'srv:zwlr-layer-surface-v1
                                        :client client :id (incf *fake-layer-id*)
-                                       :interface nil :version 4))
+                                       :interface (resolve-interface
+                                                   "zwlr_layer_surface_v1")
+                                       :version 4))
          (state (srv:make-layer-surface-state)))
     (setf (srv:layer-surface-state-layer state) layer
           (srv:layer-surface-state-width state) width
@@ -3180,3 +3183,73 @@ tests below create."
       (ok (not (member surface (coppice:workspace-windows
                                 (coppice:workspace-named "2" compositor))))
           "because the rule is about the next window, not this one"))))
+
+;;; ---------------------------------------------------------------------------
+;;; Layer rules that name an output, refuse a zone, or hide the bar
+;;;
+;;; A rule is the compositor's answer about a namespace, and with D189's keys it can be
+;;; about one output, it can decide that the client's exclusive zone is not honoured, and
+;;; it can get the bar out of a fullscreen window's way.
+
+(deftest a-layer-rule-may-name-one-output
+  (with-coppice (compositor :width 800 :height 600)
+    (let* ((second (coppice:add-output :compositor compositor :name "SECOND-1"
+                                       :x 800 :y 0 :width 640 :height 480))
+           (second-state (coppice:output-headless second))
+           (bar (add-fake-layer-surface compositor :namespace "bar" :layer :top))
+           (surface (srv:zwlr-layer-surface-v1-surface bar)))
+      (setf (coppice:compositor-layer-rules compositor)
+            (list (list :namespace "bar" :layer :background :output "SECOND-1"
+                        :exclusive :client :hide nil)))
+      (setf (cf:surface-output surface) second-state)
+      (ok (eq :background (cf:effective-layer compositor bar))
+          "the rule applies on the output it names")
+      (setf (cf:surface-output surface) (cf:compositor-primary-output compositor))
+      (ok (eq :top (cf:effective-layer compositor bar))
+          "and the same bar keeps its own layer on another"))))
+
+(deftest a-layer-rule-can-refuse-an-exclusive-zone
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((bar (add-fake-layer-surface compositor :zone 30)))
+      (setf (coppice:compositor-layer-rules compositor)
+            (list (list :namespace "waybar" :layer :top :exclusive :ignore :hide nil)))
+      (multiple-value-bind (x y width height)
+          (cf:layer-usable-area compositor
+                                :output (cf:compositor-primary-output compositor))
+        (declare (ignore x y))
+        (ok (= 800 width) "an ignored zone reserves no width")
+        (ok (= 600 height) "and no height"))
+      (ok (= 30 (srv:layer-surface-exclusive-zone bar))
+          "although the client still asked for one"))))
+
+(deftest a-smart-hidden-bar-makes-room-for-a-fullscreen-window
+  (with-coppice (compositor :width 800 :height 600)
+    (let* ((bar (add-fake-layer-surface compositor :zone 30))
+           (bar-surface (srv:zwlr-layer-surface-v1-surface bar)))
+      (setf (coppice:compositor-layer-rules compositor)
+            (list (list :namespace "waybar" :layer :top :exclusive :client :hide t)))
+      (cf:arrange-layer-surfaces compositor)
+      (multiple-value-bind (x y width height)
+          (cf:layer-usable-area compositor
+                                :output (cf:compositor-primary-output compositor))
+        (declare (ignore x y width))
+        (ok (= 570 height)
+            "the bar reserves its zone while nothing is fullscreen"))
+      (ok (scene:node-visible-p (cf:surface-scene-node bar-surface))
+          "and it is drawn")
+      (multiple-value-bind (window node toplevel) (fake-window compositor)
+        (declare (ignore window node))
+        (srv:set-toplevel-fullscreen toplevel 800 600)
+        (cf:arrange-layer-surfaces compositor)
+        (ok (not (scene:node-visible-p (cf:surface-scene-node bar-surface)))
+            "a fullscreen window hides the smart-hide bar")
+        (multiple-value-bind (x y width height)
+            (cf:layer-usable-area compositor
+                                  :output (cf:compositor-primary-output compositor))
+          (declare (ignore x y width))
+          (ok (= 600 height)
+              "and its zone stops counting, so the window has the whole output"))
+        (srv:unset-toplevel-fullscreen toplevel)
+        (cf:arrange-layer-surfaces compositor)
+        (ok (scene:node-visible-p (cf:surface-scene-node bar-surface))
+            "the bar comes back when fullscreen ends")))))

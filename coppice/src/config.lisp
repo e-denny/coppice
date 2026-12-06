@@ -311,7 +311,10 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
     (:layer-rule
      :positional ()
      :keys ((:namespace . namespace)
-            (:layer . layer-name)))
+            (:layer . layer-name)
+            (:output . output-name)
+            (:exclusive . boolean)
+            (:hide . boolean)))
     (:bind
      :positional ((:key . key-spec) (:action . command-form))
      :keys ()))
@@ -1229,7 +1232,17 @@ for anything the schema does not allow."
                             :got (list :namespace namespace :layer layer)
                             :hint ":namespace is the name the client asked for and :layer is where it goes"))
              (list :kind :layer-rule :line line
-                   :namespace namespace :layer layer)))
+                   :namespace namespace :layer layer
+                   :output (getf options :output)
+                   ;; :CLIENT when the rule says nothing or says true; :IGNORE when it
+                   ;; says the zone does not count.  A key that is absent and one that
+                   ;; is NIL would otherwise read the same, and they do not mean the
+                   ;; same thing.
+                   :exclusive (if (and (member :exclusive options)
+                                       (not (getf options :exclusive)))
+                                  :ignore
+                                  :client)
+                   :hide (and (getf options :hide) t))))
           (:bind
            (multiple-value-bind (modifiers key-name)
                (check-key-spec (first argument-values) file line)
@@ -1436,7 +1449,10 @@ window rules in file order, each a plist of :APP-ID, :TITLE, :REGION, :WORKSPACE
 matches, :SPEC is the layout it gives the destination group, :DECORATION is the chrome
 it overrides and :REAPPLY says whether applying the file moves a window that already
 exists.  LAYER-RULES is the list of layer rules in file order, each a plist of
-:NAMESPACE and :LAYER: a layer surface whose namespace matches is drawn in that layer.
+:NAMESPACE, :LAYER, :OUTPUT, :EXCLUSIVE and :HIDE: a layer surface whose namespace (and
+output, when the rule names one) matches is drawn in that layer, its exclusive zone is
+honoured or ignored, and it is hidden while a fullscreen window is on its output when
+:HIDE says so.
 DECORATION is the (decoration ...) section's checked plist, or NIL for the
 built-in plain default.  BINDINGS is a list of checked binding objects, in file
 order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))

@@ -114,6 +114,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-config-bindings
    #:compositor-rules
    #:compositor-layer-rules
+   #:refresh-layer-layout
    #:layer-rule-layer
    #:sync-usable-area
    #:output-usable-area

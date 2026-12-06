@@ -1575,6 +1575,8 @@ the INJECT-* calls stand in for an input device.")
    #:*logind-connector*
    #:arrange-layer-surfaces
    #:effective-layer
+   #:effective-exclusive-zone
+   #:layer-surface-hidden-p
    #:usable-area-changed
    #:compositor-usable-area
    #:layer-surface-placement
@@ -1992,6 +1994,8 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
    #:*logind-connector*
                 #:arrange-layer-surfaces
                 #:effective-layer
+                #:effective-exclusive-zone
+                #:layer-surface-hidden-p
                 #:usable-area-changed
                 #:compositor-usable-area
                 #:layer-surface-placement
@@ -2256,6 +2260,8 @@ defines it.")
    #:*logind-connector*
    #:arrange-layer-surfaces
    #:effective-layer
+   #:effective-exclusive-zone
+   #:layer-surface-hidden-p
    #:usable-area-changed
    #:compositor-usable-area
    #:layer-surface-placement

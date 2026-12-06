@@ -1005,17 +1005,58 @@ caller has to lay out again; an unchanged area costs one comparison."
             (setf changed t)))))
     changed))
 
-(defun layer-rule-layer (compositor namespace)
-  "The layer a layer rule gives NAMESPACE, or NIL when no rule names it.
+(defun layer-rule-for (compositor namespace &optional output)
+  "The first layer rule of COMPOSITOR matching NAMESPACE on OUTPUT, or NIL.
 
-NAMESPACE is the string the client asked the layer shell for, and the comparison is
-case-sensitive because namespaces are the client's own protocol identifiers.  The
-first matching rule wins, as window rules do."
-  (and namespace
-       (let ((rule (find namespace (compositor-layer-rules compositor)
-                         :key (lambda (rule) (getf rule :namespace))
-                         :test #'string=)))
-         (and rule (getf rule :layer)))))
+NAMESPACE is the string the client asked the layer shell for, compared case-sensitively
+because namespaces are the client's own protocol identifiers.  A rule's :OUTPUT is a
+connector label, or NIL or \"*\" for every output; compare it to the output the surface
+is on, so two bars with one namespace can be configured differently.  The first matching
+rule wins, as window rules do."
+  (when namespace
+    (find-if (lambda (rule)
+               (and (string= namespace (getf rule :namespace))
+                    (let ((wanted (getf rule :output)))
+                      (or (null wanted)
+                          (string= wanted "*")
+                          (and output (string-equal wanted (cf:output-name output)))))))
+             (compositor-layer-rules compositor))))
+
+(defun layer-rule-layer (compositor namespace &optional output)
+  "The layer a layer rule gives NAMESPACE on OUTPUT, or NIL when no rule names it."
+  (let ((rule (layer-rule-for compositor namespace output)))
+    (and rule (getf rule :layer))))
+
+(defun layer-rule-output (compositor layer-surface)
+  "The output LAYER-SURFACE is on, or NIL when its surface is gone."
+  (let ((surface (srv:zwlr-layer-surface-v1-surface layer-surface)))
+    (and surface (cf:surface-output surface))))
+
+(defun model-output-for (compositor headless-output)
+  "COMPOSITOR's model output for the framework output HEADLESS-OUTPUT, or NIL."
+  (find headless-output (compositor-outputs compositor)
+        :key #'output-headless :test #'eq))
+
+(defun output-fullscreen-window-p (compositor output)
+  "Whether a visible window on OUTPUT is fullscreen.
+
+OUTPUT is a framework output.  Only the groups a region is showing are looked at: a
+fullscreen window in a group nobody can see is not what a bar should hide for.  A window
+with no output of its own is on the primary one, so it hides the primary output's
+smart-hide bar and no other."
+  (let ((model (model-output-for compositor output)))
+    (when model
+      (dolist (region (region-leaves (first (output-regions model))))
+        (let ((group (region-selection region)))
+          (when group
+            (dolist (window (workspace-windows group))
+              (let ((toplevel (window-toplevel window)))
+                (when (and toplevel
+                           (srv:xdg-toplevel-fullscreen-p toplevel)
+                           (srv:surface-mapped-p window)
+                           (eq (cf:surface-output window) output))
+                  (return-from output-fullscreen-window-p t)))))))))
+  nil)
 
 (defmethod cf:effective-layer ((compositor coppice-compositor)
                                (layer-surface srv:zwlr-layer-surface-v1))
@@ -1023,10 +1064,54 @@ first matching rule wins, as window rules do."
 
 A bar written for one arrangement can then be put where this session wants it -- a
 wallpaper forced to the background, a panel to the top -- without patching the client,
-and stacking, the usable area and keyboard interactivity all follow the answer."
+and stacking, the usable area and keyboard interactivity all follow the answer.  A rule
+that names an output applies only on that output."
   (or (layer-rule-layer compositor
-                        (srv:zwlr-layer-surface-v1-namespace layer-surface))
+                        (srv:zwlr-layer-surface-v1-namespace layer-surface)
+                        (layer-rule-output compositor layer-surface))
       (call-next-method)))
+
+(defmethod cf:effective-exclusive-zone ((compositor coppice-compositor)
+                                        (layer-surface srv:zwlr-layer-surface-v1))
+  "The zone this surface reserves, as its rule says and not while it is hidden.
+
+A rule with :EXCLUSIVE NIL draws the surface over the layout rather than beside it -- an
+auto-hiding panel's own choice of zone cannot be trusted to describe a session's policy --
+and a smart-hidden bar reserves nothing, because the space it would take is the space a
+fullscreen window is using."
+  (let* ((rule (layer-rule-for compositor
+                               (srv:zwlr-layer-surface-v1-namespace layer-surface)
+                               (layer-rule-output compositor layer-surface)))
+         (hidden (cf:layer-surface-hidden-p compositor layer-surface)))
+    (cond
+      (hidden 0)
+      ((and rule (eq (getf rule :exclusive) :ignore)) 0)
+      (t (call-next-method)))))
+
+(defmethod cf:layer-surface-hidden-p ((compositor coppice-compositor)
+                                      (layer-surface srv:zwlr-layer-surface-v1))
+  "Whether a smart-hide rule hides this surface: a fullscreen window is on its output.
+
+The rule that says :HIDE T is the compositor's decision, not the client's: the client is
+still configured and still owns its buffer, and the bar comes back when fullscreen ends."
+  (let* ((output (layer-rule-output compositor layer-surface))
+         (rule (layer-rule-for compositor
+                               (srv:zwlr-layer-surface-v1-namespace layer-surface)
+                               output)))
+    (and rule (getf rule :hide) output
+         (output-fullscreen-window-p compositor output))))
+
+(defun refresh-layer-layout (&optional (compositor *compositor*))
+  "Re-arrange the layers and the area after a policy change, and lay the windows out.
+
+A smart-hide bar appears or disappears with a fullscreen window, and both its pixels and
+the space it reserves change together; the layers are arranged, the usable area is
+recomputed and the windows are placed again.  Returns COMPOSITOR."
+  (when compositor
+    (cf:arrange-layer-surfaces compositor)
+    (sync-usable-area compositor)
+    (apply-layout compositor))
+  compositor)
 
 (defmethod cf:usable-area-changed ((compositor coppice-compositor) output
                                    x y width height)

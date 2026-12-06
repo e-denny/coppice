@@ -98,7 +98,7 @@ stretch below the others.  A surface on another output reserves nothing from thi
                    (eq (surface-output surface) output))
           (let ((edge (layer-surface-exclusive-edge shell)))
             (when edge
-              (let ((zone (srv:layer-surface-exclusive-zone shell)))
+              (let ((zone (effective-exclusive-zone compositor shell)))
                 (multiple-value-bind (margin-top margin-right margin-bottom margin-left)
                     (srv:layer-surface-margins shell)
                   (ecase edge
@@ -130,7 +130,7 @@ own edges."
   (let ((output (or output (layer-surface-output-state compositor layer-surface))))
     (multiple-value-bind (usable-x usable-y usable-width usable-height)
         (layer-usable-area compositor :exclude layer-surface :output output)
-      (let* ((zone (srv:layer-surface-exclusive-zone layer-surface))
+      (let* ((zone (effective-exclusive-zone compositor layer-surface))
              (relative (zerop zone))
              (bounds-x (if relative usable-x (output-x output)))
              (bounds-y (if relative usable-y (output-y output)))
@@ -182,6 +182,34 @@ follow the answer.")
   (:method ((compositor headless-compositor) (layer-surface srv:zwlr-layer-surface-v1))
     (declare (ignore compositor))
     (srv:layer-surface-layer layer-surface)))
+
+(defgeneric effective-exclusive-zone (compositor layer-surface)
+  (:documentation
+   "The exclusive zone LAYER-SURFACE reserves on COMPOSITOR, as a number.
+
+The default is the protocol value the client set.  A compositor that configures a
+surface by namespace answers differently: a panel it draws over the layout rather than
+beside it reserves nothing, and a bar hidden for a fullscreen window must not reserve the
+space it is not using.  The usable area and the surface's own placement both read this,
+so one answer keeps them consistent.")
+  (:method ((compositor headless-compositor)
+            (layer-surface srv:zwlr-layer-surface-v1))
+    (declare (ignore compositor))
+    (srv:layer-surface-exclusive-zone layer-surface)))
+
+(defgeneric layer-surface-hidden-p (compositor layer-surface)
+  (:documentation
+   "Whether COMPOSITOR hides LAYER-SURFACE, whatever the client asked for.
+
+The default is NIL.  A compositor with a smart-hide policy answers true when the surface
+should not be drawn -- a bar that gets out of the way of a fullscreen window -- and the
+arrangement hides its node and asks EFFECTIVE-EXCLUSIVE-ZONE for the space it may use.
+The client is not told: the protocol has no hidden state, and its configure still owes
+it the size it would have.")
+  (:method ((compositor headless-compositor)
+            (layer-surface srv:zwlr-layer-surface-v1))
+    (declare (ignore compositor layer-surface))
+    nil))
 
 (defgeneric usable-area-changed (compositor output x y width height)
   (:documentation
@@ -262,14 +290,24 @@ changed only a buffer costs no protocol traffic.  Returns true when any node mov
             ;; A surface that has not mapped has no node yet; its configure is
             ;; still owed, because the size is what lets it attach a buffer.
             (let ((node (and (srv:surface-mapped-p surface)
-                             (surface-scene-node surface))))
+                             (surface-scene-node surface)))
+                  (hidden (layer-surface-hidden-p compositor layer-surface)))
               (when node
-                (unless (and (= x (scene:node-x node))
-                             (= y (scene:node-y node)))
-                  (scene:set-node-position node x y)
-                  (setf moved t))
-                (stack-layer-surface compositor node
-                                     (effective-layer compositor layer-surface))))
+                (cond
+                  (hidden
+                   (when (scene:node-visible-p node)
+                     (setf (scene:node-visible-p node) nil)
+                     (setf moved t)))
+                  (t
+                   (unless (scene:node-visible-p node)
+                     (setf (scene:node-visible-p node) t)
+                     (setf moved t))
+                   (unless (and (= x (scene:node-x node))
+                                (= y (scene:node-y node)))
+                     (scene:set-node-position node x y)
+                     (setf moved t))
+                   (stack-layer-surface compositor node
+                                        (effective-layer compositor layer-surface))))))
             (srv:configure-layer-surface layer-surface width height)))))
     ;; The zones are layer-shell state, so an arrangement is the only place that can
     ;; notice the area a window policy is allowed to use changing -- per output, because

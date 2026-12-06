@@ -1015,3 +1015,18 @@ When HINT is given, the condition's hint must contain it."
         (ok (null (cf:compositor-idle-timeout compositor))
             "applying no configuration turns the idle policy off")
         (ok (null (coppice:compositor-lock-command compositor)))))))
+
+(deftest a-layer-rule-may-name-an-output-and-decide-its-zone
+  (let* ((config (parse-text "(layer-rule :namespace \"waybar\" :layer :top
+                                          :output \"DP-1\" :exclusive nil :hide t)"))
+         (rule (first (coppice:config-layer-rules config))))
+    (ok (string= "DP-1" (getf rule :output)))
+    (ok (eq :ignore (getf rule :exclusive))
+        "an explicit NIL ignores the client's zone")
+    (ok (getf rule :hide) "and the bar hides for a fullscreen window"))
+  (let* ((config (parse-text "(layer-rule :namespace \"waybar\" :layer :top)"))
+         (rule (first (coppice:config-layer-rules config))))
+    (ok (null (getf rule :output)) "a rule with no output is for every output")
+    (ok (eq :client (getf rule :exclusive))
+        "and honours the zone the client asked for")
+    (ok (null (getf rule :hide)))))

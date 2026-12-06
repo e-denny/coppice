@@ -544,7 +544,18 @@ same position can be unloaded without leaving the event wiring unwrapped."
               (list 'coppice::workspace-remove-window :before
                     (lambda (workspace window)
                       (declare (ignore workspace))
-                      (run-hooks *window-closed-hook* window)))))
+                      (run-hooks *window-closed-hook* window)))
+              ;; A fullscreen window changes what a smart-hide bar should do and how
+              ;; much space it may reserve; one arrangement keeps the two answers
+              ;; together.
+              (list 'wayland.server:toplevel-fullscreen-requested :after
+                    (lambda (surface toplevel output)
+                      (declare (ignore surface toplevel output))
+                      (coppice:refresh-layer-layout)))
+              (list 'wayland.server:toplevel-fullscreen-ended :after
+                    (lambda (surface toplevel)
+                      (declare (ignore surface toplevel))
+                      (coppice:refresh-layer-layout)))))
   (reinstall-core-advice))
 
 (install-event-advice)
