@@ -257,9 +257,11 @@ What exists:
   `init.el` is (D141, D183): the sections are macros that record their form, so a file may
   also define functions, compute a section with `record-section`, add hooks
   (`*startup-hook*`, `*window-mapped-hook*`, `*focus-changed-hook*` and three more),
-  advise a command, or load a plugin; `(coppice:reload-config)` re-reads it, while
-  `--check-config` still reads the file as data with every `#` reader macro disabled and
-  checks it without evaluating anything.  `layout`,
+  advise a command, define a command with `(define-command ...)` that a binding may call,
+  or load a plugin and unload it again; `(coppice:reload-config)` re-reads it, SIGHUP
+  reloads it, and an edit on disk is noticed by a one-second poll -- a reload reapplies
+  only the sections that changed, while `--check-config` still reads the file as data with
+  every `#` reader macro disabled and checks it without evaluating anything.  `layout`,
   `workspace-layout`, `region`, `split`, `group`, `decoration`, `rule` and `bind`
   sections are supported
   today --

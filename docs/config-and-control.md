@@ -164,12 +164,12 @@ That is the trade: no schema, no sandbox, full power.
 
 ## 5. Configuration (D11, D141)
 
-**Status (D139, D141, D183).**  Implemented and tested: the evaluated Lisp config in
+**Status (D139, D141, D183, D188).**  Implemented and tested: the evaluated Lisp config in
 `COPPICE-USER`, the section macros, the safe reader's checker (`--check-config`), the
-schema and atomic application, hooks, advice, the plugin loader, `reload-config` and
-`--debug-config`.  Not built yet, and said so where it matters: `define-command` and
-`(commands)`, `plugin-unload`, SIGHUP and inotify reload triggers, section-by-section
-diffing on reload, and `(rule ... :reapply t)`.
+schema and atomic application, hooks, advice, the plugin loader and `plugin-unload`,
+`define-command` and `(commands)`, `reload-config` with SIGHUP and a file-watch trigger,
+section-by-section diffing on reload, `(rule ... :reapply t)` and `--debug-config`.  What
+is not done is listed in §5.5.
 
 ### 5.1 The file is Lisp, the way init.el is
 
@@ -294,10 +294,16 @@ read and evaluate → collect the sections it registered → validate → resolv
   (`framework.md` §3); failure restores the previous state. A bad reload cannot leave the
   session outputless.
 - **Diffed:** unchanged sections are not reapplied, so changing one binding does not
-  re-create outputs or re-flow windows.
-- **Rules apply to new windows** unless `(rule … :reapply t)` says otherwise.
-- **Triggers:** `SIGHUP`, `(coppice:reload-config)`, or an inotify fd in the reactor
-  (fallback: mtime poll).
+  re-create outputs, restart the idle clock or re-flow windows.  The comparison is by the
+  forms and values the file wrote: bindings by their key, modifiers and action form, the
+  region tree and layouts by their sections, the layer rules and the idle policy by value.
+- **Rules apply to new windows** unless `(rule … :reapply t)` says otherwise, in which
+  case applying the file moves the windows the rule names to where it says they belong.
+- **Triggers:** `SIGHUP` (reload), `(coppice:reload-config)`, and an edit on disk, which
+  a one-second poll of the file's write date notices.  The poll is a stat per second;
+  inotify is a descriptor, a watch set and an event queue for the same answer, so the
+  cheaper mechanism is the one that is used.  A file that fails to validate is reported
+  once (the date is recorded before the attempt) rather than every second.
 - **Failure:** the running state stays in force, errors are logged with file and line, and
   the same list is returned by the call.  At startup the session continues on the previous
   configuration (or the defaults) unless `--debug-config` asked for the debugger.
@@ -314,12 +320,13 @@ read and evaluate → collect the sections it registered → validate → resolv
 
 ### 5.5 Extending coppice: functions, redefinition, hooks and plugins
 
-**Status:** implemented (D141, D183; supersedes D140's opt-in default and D11's read-as-data
-default).  What exists: evaluation in `COPPICE-USER`, the six hooks with `add-hook`,
-`remove-hook` and `run-hooks`, advice with `advise`/`unadvise`, `load-plugin`, and
-`(coppice:reload-config)`.  What does not: `define-command`/`(commands)`, `plugin-unload`,
-SIGHUP and inotify reload triggers, and per-section diffing on reload -- a reload re-checks
-the whole file and applies it whole.
+**Status:** implemented (D141, D183, D188; supersedes D140's opt-in default and D11's
+read-as-data default).  What exists: evaluation in `COPPICE-USER`, the six hooks with
+`add-hook`, `remove-hook` and `run-hooks`, advice with `advise`/`unadvise`, `load-plugin`
+and `plugin-unload`, `define-command` and `(commands)`, and `(coppice:reload-config)` with
+SIGHUP, a file-watch trigger and section-by-section diffing.  What does not: an ASDF
+system offered from the plugin directory, a sandbox, an early-init file, a package manager
+and code rollback.
 
 **One language, a few conventions.**  The file is Lisp.  The section forms are functions and
 macros in `COPPICE.CONFIG`, and `COPPICE-USER` uses that package and `COPPICE`, so a file may
@@ -362,11 +369,13 @@ risk.
 
 **What an extension may do.**  The four named extension points from D140 remain:
 
-- **Define commands.**  `(coppice:define-command volume-up (&optional (step 5)) "Raise the
-  volume by STEP." ...)` defines an ordinary function and records its name, lambda list and
-  docstring, so `(coppice:commands)` lists it and `(bind "XF86AudioRaiseVolume" (volume-up))`
-  is checked before it runs.  A command is callable from a binding, the eval channel, a REPL
-  and another command: one path, no registry protocol (D14).
+- **Define commands.**  `(define-command volume-up (&optional (step 5)) "Raise the volume
+  by STEP." ...)` defines an ordinary function -- in `COPPICE-USER`, so a plugin defines it
+  in its own package -- and registers its name, arity, keyword options and docstring, so
+  `(commands)` lists it and `(bind "XF86AudioRaiseVolume" (volume-up 3))` is checked before
+  it runs.  A command is callable from a binding, the eval channel, a REPL and another
+  command: one path, no registry protocol (D14).  `(commands)` answers a list of plists
+  with `:name`, `:function`, `:doc`, `:arguments`, `:keys` and `:user`.
 - **Define a layout.**  Subclass `coppice:layout` and specialize `layout-rectangles`; name
   the class in the layout section.  The geometry is testable without a screen.
 - **React through hooks and advice** instead of patching a function that already has a name.
@@ -390,8 +399,12 @@ declarative state is diffed, applied and rolled back on failure, while definitio
 redefined and a definition the new file no longer contains stays in the image until restart.
 That asymmetry is deliberate (D140): loading code into a throwaway package and swapping it
 would break every closure and binding that captured the old one, so it would be a rollback
-that does not roll back.  A plugin may define `plugin-unload` to release resources; it runs
-before a reload re-evaluates the file.
+that does not roll back.  A reload evaluates under a fresh generation and removes the
+previous load's hooks and advice, so a file that repeats `(add-hook ...)` has one copy of
+it; a failed load removes the new generation's hooks, while the definitions and advice it
+made stay, because code applies as it is evaluated.  `(plugin-unload "name")` removes the
+hooks, advice and commands a plugin installed and deletes its package; definitions nobody
+registered stay, and a layout it registered stays in the registry, the same asymmetry.
 
 **Security.**  The config is trusted local code with the compositor's authority, the way
 `init.el` is.  The boundary is the file's ownership and the user's own home directory, not a

@@ -549,16 +549,20 @@ Core
 - [x] hooks and advice: `add-hook`/`remove-hook`/`run-hooks` with the six hooks (startup,
       reload, window map/close, group switch, focus), wired to their events with advice,
       and `advise`/`unadvise` (one piece per position)
-- [x] plugins: `(load-plugin ...)`, `*plugin-path*`, one package per plugin.  *Not yet:* an
-      ASDF system offered from the plugin directory and `plugin-unload`
-- [x] config reload: `(coppice:reload-config)`, re-evaluation of code and a checked,
-      atomic application of the sections, with a bad file leaving the running state in
-      force.  *Not yet:* an inotify watcher, SIGHUP, and per-section diffing
-- [x] config tooling: `(current-config)`, `(config-schema)` (D139)
+- [x] plugins: `(load-plugin ...)`, `*plugin-path*`, one package per plugin, and
+      `(plugin-unload "name")` -- hooks, advice and commands are recorded with the source
+      that installed them, so an unload removes exactly them and deletes the package
+      (D188).  *Not yet:* an ASDF system offered from the plugin directory
+- [x] config reload: `(coppice:reload-config)`, SIGHUP, a one-second write-date poll of the
+      file, re-evaluation of code and a checked, atomic application of the sections, with a
+      bad file leaving the running state in force; unchanged sections are not reapplied
+      (D188)
+- [x] config tooling: `(current-config)`, `(config-schema)`, `(commands)` (D139, D188)
+- [x] `define-command` and `(commands)`: a command is an ordinary function plus a registry
+      entry, so a binding, the eval channel and a REPL call the same one (D188)
 - [ ] migration table from Umbriel's TOML keys
-- [ ] `define-command` and `(commands)`, layout subclasses as the geometry extension point,
-      and an example plugin with the extension API reference in
-      `docs/config-and-control.md`
+- [ ] layout subclasses as the geometry extension point, and an example plugin with the
+      extension API reference in `docs/config-and-control.md`
 - [ ] package `coppice`: exported command/query functions with docstrings and lambda lists;
       one path shared by keybindings, scripts and the REPL (D14)
 - [ ] control channel: opt-in SLYNK server, 0600 eval socket with peer check, safe-point
