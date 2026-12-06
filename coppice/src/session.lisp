@@ -24,6 +24,13 @@
    (compositor :initarg :compositor :reader session-compositor)
    (nested :initarg :nested :initform nil :reader session-nested)
    (vt-output :initarg :vt-output :initform nil :reader session-vt-output)
+   ;; Every connector this session drives, the first one first.  A card may offer more
+   ;; than one, so a VT session owns screens rather than a screen; VT-OUTPUT is the
+   ;; first of them, kept because that is the one a single-screen session names.
+   (screens :initform nil :accessor session-screens)
+   ;; When the connector poll may next read the card, in monotonic seconds: a cable
+   ;; does not move often enough to be worth an inventory per cycle.
+   (connector-poll-at :initform nil :accessor session-connector-poll-at)
    (seat :initarg :seat :initform nil :reader session-seat)
    (input :initarg :input :initform nil :reader session-input))
   (:documentation
@@ -31,8 +38,9 @@
 
 MODE is :HEADLESS, :NESTED or :DRM.  COMPOSITOR is the policy object, and the rest are
 what that mode owns.  NESTED is the parent-side backend of a nested session, VT-OUTPUT
-is the screen a VT session programmed, SEAT is the seat it opened, and INPUT is the
-libinput driver reading the session's devices."))
+is the first screen a VT session programmed and SCREENS every screen it drives -- one per
+connected connector -- SEAT is the seat it opened, and INPUT is the libinput driver
+reading the session's devices."))
 
 (defmethod print-object ((session session) stream)
   (print-unreadable-object (session stream :type t)
@@ -188,6 +196,192 @@ says there is nothing to reload) and no timer."
       (setf (compositor-config-watch-timer compositor) nil)))
   session)
 
+;;; ---------------------------------------------------------------------------
+;;; The screens of a VT session
+;;; ---------------------------------------------------------------------------
+;;
+;; A card offers connectors, and a session drives every connected one: the first screen
+;; is the one the compositor was made with, and each further connector gets a framework
+;; output of its own with its own buffers, its own flip and its own model output.  One
+;; descriptor serves them all, because DRM master belongs to the descriptor rather than
+;; to the connector, which is why every screen after the first borrows the first one's
+;; card (docs/framework.md §2).
+
+(defparameter *connector-poll-interval* 1.0
+  "How often a VT session asks the card which connectors are connected, in seconds.
+
+A cable change is a person's action, so a second of latency is invisible, and an
+inventory is a handful of ioctls rather than a frame's work.")
+
+(defstruct (vt-screen (:constructor make-vt-screen (&key vt-output output)))
+  "One connector of a VT session: the backend's screen and the model's output."
+  (vt-output nil)
+  (output nil))
+
+(defun vt-connected-connectors (vt-output)
+  "The connector names VT-OUTPUT's card lists as connected, or NIL with no card.
+
+The answer is what the card says now, so a caller comparing it with the names its screens
+hold learns what was plugged in and what went away."
+  (let ((device (vt:vt-output-device vt-output)))
+    (and device
+         (ignore-errors
+           (mapcar (function drm:drm-connector-name)
+                   (drm:drm-inventory-connected-connectors
+                    (drm:drm-inventory device)))))))
+
+(defun sync-screen-cursor-plane (session)
+  "Give SESSION's compositor a cursor plane only while one screen can hold it; returns SESSION.
+
+A card's cursor plane belongs to one CRTC.  With two screens the pointer moves between
+two rectangles that one plane cannot address, so the plane is not used at all and the
+frame paints the pointer instead -- whichever screen it is over draws it, at the cost of
+a frame's latency on that screen and of a plane's absence from this one.  A session that
+goes back to a single screen asks the backend for the plane again."
+  (let* ((compositor (session-compositor session))
+         (screens (session-screens session))
+         (primary (first screens)))
+    (setf (cf.backend.headless:compositor-cursor-mover compositor)
+          (and primary
+               (= 1 (length screens))
+               (vt:vt-output-cursor-mover (vt-screen-vt-output primary) compositor)))
+    session))
+
+(defun add-vt-screen (session vt-output)
+  "Add VT-OUTPUT to SESSION -- a model output, a framework output, hooks -- and return the SCREEN.
+
+The new screen's groups start as the first screen's do: the same count, grouping model,
+lifecycle and minimum, read from the first screen's primary region, so a second monitor
+is a second area rather than a second policy.  The configuration's tree for that connector
+is installed if the file has one, and the output is placed beside the last one.  The
+backend's hooks are installed on this output alone, because each screen has its own
+scanout buffers and its own flip."
+  (let* ((compositor (session-compositor session))
+         (first-output (first (compositor-outputs compositor)))
+         (primary (output-primary-region first-output))
+         (scale (if (output-headless first-output)
+                    (cf:output-scale (output-headless first-output))
+                    1))
+         (name (or (vt:vt-output-connector-name vt-output) "output"))
+         (output (add-output
+                  :compositor compositor
+                  :name name
+                  :description (format nil "coppice output ~A" name)
+                  :target nil
+                  :width (max 1 (floor (vt:vt-output-width vt-output) scale))
+                  :height (max 1 (floor (vt:vt-output-height vt-output) scale))
+                  :scale scale
+                  :workspace-count (region-group-count primary)
+                  :grouping (region-grouping primary)
+                  :lifecycle (region-lifecycle primary)
+                  :minimum (region-minimum primary)))
+         (screen (make-vt-screen :vt-output vt-output :output output)))
+    (vt:install-vt-frame-hooks compositor vt-output
+                               :state (output-headless output))
+    (install-output-region-tree compositor (compositor-config compositor) output)
+    (setf (session-screens session)
+          (append (session-screens session) (list screen)))
+    (sync-screen-cursor-plane session)
+    (relayout-outputs compositor)
+    (srv:log-message :info "session: connector ~A is screen ~D of ~D"
+                     name
+                     (length (session-screens session))
+                     (length (session-screens session)))
+    screen))
+
+(defun remove-vt-screen (session screen)
+  "Take SCREEN off SESSION: its windows to the first screen, its output and card screen gone.
+
+Removing a screen is a cable going away, not the session ending, so the windows that were
+on it are filed into the first screen rather than closed, the connector's signal is given
+back, and the remaining screens take its place in the layout."
+  (let* ((compositor (session-compositor session))
+         (vt-output (vt-screen-vt-output screen))
+         (output (vt-screen-output screen)))
+    (setf (session-screens session) (remove screen (session-screens session)))
+    (when (> (length (compositor-outputs compositor)) 1)
+      (remove-output output compositor))
+    (ignore-errors (vt:close-vt-output vt-output))
+    (sync-screen-cursor-plane session)
+    (relayout-outputs compositor)))
+
+(defun poll-connectors (session)
+  "Notice cables arriving and leaving, and give the screens their new arrangement.
+
+Returns true when anything changed, which is when the caller has to lay out again.  Only a
+VT session has connectors, and only once a second: the poll costs an inventory per screen
+and a cable change can wait that long.  A screen that comes back gets its new mode, and
+the connector's name when the card moved an automatic screen to another socket; a screen
+that goes away is removed with its windows filed onto the first one; a connector no screen
+holds becomes a new screen.  The first screen is never removed -- a session keeps one to
+draw into -- and waits for its own socket instead of taking another screen's."
+  (let ((screens (session-screens session)))
+    (unless (and (eq (session-mode session) :drm) screens)
+      (return-from poll-connectors nil)))
+  (let ((now (ffi:monotonic-seconds)))
+    (when (< now (or (session-connector-poll-at session) 0))
+      (return-from poll-connectors nil))
+    (setf (session-connector-poll-at session) (+ now *connector-poll-interval*)))
+  (let ((compositor (session-compositor session))
+        (changed nil)
+        (gone '()))
+    (dolist (screen (session-screens session))
+      (let ((verdict (handler-case (vt:pump-vt-hotplug (vt-screen-vt-output screen))
+                       (error (condition)
+                         (srv:log-message
+                          :warn "session: the connector of ~A could not be read: ~A"
+                          (output-name (vt-screen-output screen)) condition)
+                         :failed))))
+        (case verdict
+          ((:replugged :reprogrammed)
+           (setf changed t)
+           (let* ((vt-output (vt-screen-vt-output screen))
+                  (output (vt-screen-output screen))
+                  (name (or (vt:vt-output-connector-name vt-output)
+                            (output-name output))))
+             (cf:resize-output (output-headless output)
+                               (vt:vt-output-width vt-output)
+                               (vt:vt-output-height vt-output))
+             (unless (string-equal name (output-name output))
+               ;; An automatic screen followed the card to another socket, so the name
+               ;; a configuration and a rule match has to follow it.
+               (setf (output-name output) name)
+               (install-output-region-tree compositor
+                                           (compositor-config compositor)
+                                           output))))
+          (:unplugged
+           (unless (eq screen (first (session-screens session)))
+             (setf changed t)
+             (push screen gone))))))
+    (dolist (screen gone)
+      (remove-vt-screen session screen))
+    ;; A connector nobody drives is a screen that was just plugged in.  The first screen's
+    ;; card is the one to ask: every screen of the session shares it.
+    (let* ((first-vt (vt-screen-vt-output (first (session-screens session))))
+           (held (loop for screen in (session-screens session)
+                       for name = (vt:vt-output-connector-name
+                                   (vt-screen-vt-output screen))
+                       when name collect name)))
+      (dolist (name (vt-connected-connectors first-vt))
+        (unless (member name held :test #'string-equal)
+          (handler-case
+              (let ((vt-output
+                      (vt:open-vt-output (session-seat session)
+                                         :path (vt:vt-output-path first-vt)
+                                         :connector name
+                                         :share first-vt
+                                         :renderer (vt:vt-output-renderer first-vt))))
+                (add-vt-screen session vt-output)
+                (setf changed t))
+            (error (condition)
+              (srv:log-message
+               :warn "session: connector ~A could not be programmed: ~A"
+               name condition))))))
+    (when changed
+      (sync-output-size compositor)
+      (relayout-outputs compositor))
+    changed))
+
 (defun start (&key (mode :headless)
                    width height (scale 1) (workspace-count 9)
                    (grouping :desktops) (lifecycle :fixed) (minimum 1)
@@ -223,8 +417,12 @@ needs a parent, taken from PARENT-PATH or WAYLAND_DISPLAY.  PUMP is the nested
 session's escape hatch when the parent runs in the same image.
 
 CARD, CONNECTOR, CRTC-ID and SEAT-NAME are the VT session's choices: the card to take
-from the seat, which connector to program (the first connected one by default), the
-CRTC to use, and the seat's name.  RENDERER is the renderer to draw with, and GL asks
+from the seat, the connector to program, the CRTC to use, and the seat's name.  CONNECTOR
+names the first screen; with no CONNECTOR every connected connector of the card becomes a
+screen of its own, the first connected one first, placed left to right in the compositor's
+layout space.  A connector plugged in or pulled out later is noticed within a second:
+the new screen appears, the vanished one is removed with its windows filed onto the first
+screen, and every screen keeps its own buffers, its own flip and its own region tree.  RENDERER is the renderer to draw with, and GL asks
 for the GPU renderer when there is one.
 
 STATE-FILE is where the current workspaces are remembered and defaults to
@@ -288,7 +486,8 @@ is missing, the seat is refused, or the screen cannot be programmed."
                (ignore-errors (nested:stop-nested backend)))
              (error condition)))))
       (:drm
-       (let ((seat nil) (output nil) (input nil) (compositor nil))
+       (let ((seat nil) (output nil) (input nil) (compositor nil) (session nil)
+             (extra-outputs '()))
          (handler-case
              (progn
                (setf seat (handler-case
@@ -301,6 +500,13 @@ is missing, the seat is refused, or the screen cannot be programmed."
                (unless (vt:vt-output-enabled-p output)
                  (error "the seat opened but is not enabled yet (state ~A): a VT session needs a seat that is usable now"
                         (seat:session-state-string seat)))
+               ;; A session that drives every connected connector pins the screen the
+               ;; card chose for it: without that a pulled cable would move the first
+               ;; screen to whatever socket is still plugged in, which is another
+               ;; screen's.
+               (when (and (null connector)
+                          (rest (vt-connected-connectors output)))
+                 (setf (vt:vt-output-connector-explicit-p output) t))
                (let* ((device-width (vt:vt-output-width output))
                       (device-height (vt:vt-output-height output))
                       (layout-width (or width (max 1 (floor device-width scale))))
@@ -327,11 +533,37 @@ is missing, the seat is refused, or the screen cannot be programmed."
                          (cf:request-frame compositor)))
                  (setf input (cf:start-input compositor :session seat))
                  (install-vt-bindings compositor seat)
-                 (make-instance 'session :mode :drm :compositor compositor
-                                        :vt-output output :seat seat :input input)))
+                 (setf session
+                       (make-instance 'session :mode :drm :compositor compositor
+                                              :vt-output output :seat seat
+                                              :input input))
+                 (setf (session-screens session)
+                       (list (make-vt-screen
+                              :vt-output output
+                              :output (first (compositor-outputs compositor)))))
+                 ;; Every other connected connector becomes a screen of its own.  A
+                 ;; connector that refuses is a monitior that stays dark, not a session
+                 ;; that refuses to start.
+                 (dolist (name (rest (vt-connected-connectors output)))
+                   (handler-case
+                       (let ((vt-output
+                               (vt:open-vt-output seat :path card
+                                                       :connector name
+                                                       :share output
+                                                       :renderer renderer)))
+                         (push vt-output extra-outputs)
+                         (add-vt-screen session vt-output))
+                     (error (condition)
+                       (srv:log-message
+                        :warn "session: connector ~A could not be programmed: ~A"
+                        name condition))))
+                 (sync-screen-cursor-plane session)
+                 session))
            (error (condition)
              (when input (ignore-errors (cf:stop-input input)))
              (when output (ignore-errors (vt:close-vt-output output)))
+             (dolist (extra extra-outputs)
+               (ignore-errors (vt:close-vt-output extra)))
              (when compositor
                (when (eq compositor *compositor*) (setf *compositor* nil))
                (ignore-errors (srv:close-display (cf:compositor-display compositor))))
@@ -364,7 +596,8 @@ its parent gets a new layout."
        (when seat
          (seat:dispatch-session seat :timeout 0))
        (srv:run-once (cf:compositor-display compositor) :timeout timeout)))
-    (let ((changed (or (sync-output-size compositor)
+    (let ((changed (or (poll-connectors session)
+                       (sync-output-size compositor)
                        (prune-workspaces compositor))))
       (when changed
         (apply-layout compositor)
@@ -407,6 +640,7 @@ twice finds the work already done."
     (let ((compositor (session-compositor session))
           (input (session-input session))
           (vt-output (session-vt-output session))
+          (screens (session-screens session))
           (seat (session-seat session))
           (nested (session-nested session)))
       (ignore-errors (save-state compositor))
@@ -414,7 +648,12 @@ twice finds the work already done."
       (stop-logind-monitor compositor)
       (when input
         (ignore-errors (cf:stop-input input)))
-      (when vt-output
+      ;; The connector screens go first and the first screen last: it is the one
+      ;; holding the descriptor every other screen borrows.
+      (when screens
+        (dolist (screen (reverse screens))
+          (ignore-errors (vt:close-vt-output (vt-screen-vt-output screen)))))
+      (when (and vt-output (null screens))
         (ignore-errors (vt:close-vt-output vt-output)))
       (when nested
         (ignore-errors (nested:stop-nested nested)))

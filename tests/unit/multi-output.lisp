@@ -375,3 +375,92 @@ The output it is on is the one the surface record says, so a zone lands on one o
       (ok (eq (cf:surface-output surface)
               (cf:compositor-primary-output compositor))
           "the window is on the output that is left"))))
+
+;;; ---------------------------------------------------------------------------
+;;; A backend's frame seam, per output
+;;;
+;;; A card with two connectors has two scanouts, two debts and two flips, so the seam
+;;; belongs to the output rather than to the compositor.  These tests are the framework
+;;; half of that: which seam a frame asks for, and the two hooks that are not about
+;;; pixels -- the signal switch a blank uses and a resize of one output at a time.
+
+(deftest a-second-output-can-prepare-and-present-its-own-frame
+  (with-outputs (compositor)
+    (let* ((second (second-output compositor))
+           (target (render:make-render-target (cf.backend.headless:compositor-renderer compositor)
+                                                     20 10))
+           (prepared 0)
+           (presented '()))
+      (rect-node compositor 34 4 4 4 :colour #xFF405060)
+      (setf (cf.backend.headless:output-frame-preparer second)
+            (lambda (compositor)
+              (declare (ignore compositor))
+              (incf prepared)
+              (values target :full nil))
+            (cf.backend.headless:output-frame-presenter second)
+            (lambda (compositor frame-target damage)
+              (declare (ignore compositor damage))
+              (push frame-target presented)))
+      (cf:render-frame compositor)
+      (ok (= 1 prepared) "the second output asked its own preparer")
+      (ok (eq target (cf:output-target second))
+          "and draws into the target the preparer answered")
+      (ok (= #xFF405060 (render:target-pixel target 3 5))
+          "the item on the second output is in that target")
+      (ok (equal (list target) presented)
+          "the presenter was told about that frame, once")
+      (ok (null (cf.backend.headless:compositor-frame-preparer compositor))
+          "the compositor's own seam was not borrowed for a second output")
+      (ok (= #xFF000000 (cf:frame-pixel compositor 5 5))
+          "and the first output still draws into its own target"))))
+
+(deftest a-blank-switches-every-output-s-signal
+  (with-outputs (compositor)
+    (let ((second (second-output compositor))
+          (calls '()))
+      (setf (cf.backend.headless:output-power-hook
+             (cf:compositor-primary-output compositor))
+            (lambda (compositor on-p)
+              (declare (ignore compositor))
+              (push (list :primary on-p) calls)
+              t)
+            (cf.backend.headless:output-power-hook second)
+            (lambda (compositor on-p)
+              (declare (ignore compositor))
+              (push (list :second on-p) calls)
+              t))
+      (ok (eq t (cf:call-output-power compositor nil)))
+      (ok (equal '((:second nil) (:primary nil)) calls)
+          "both signals were asked off, one per output")
+      (setf calls '())
+      (ok (eq t (cf:call-output-power compositor t)))
+      (ok (equal '((:second t) (:primary t)) calls)
+          "and both were asked back on"))))
+
+(deftest a-one-output-backend-s-power-hook-is-the-primary-s
+  (with-outputs (compositor)
+    (let ((calls '()))
+      (setf (cf:compositor-output-power compositor)
+            (lambda (compositor on-p)
+              (declare (ignore compositor))
+              (push on-p calls)
+              t))
+      (ok (cf:call-output-power compositor nil))
+      (ok (equal '(nil) calls)
+          "the compositor slot still serves the primary, as a VT session installs it"))))
+
+(deftest an-output-can-be-resized-on-its-own
+  (with-outputs (compositor)
+    (let ((second (second-output compositor))
+          (primary (cf:compositor-primary-output compositor)))
+      (rect-node compositor 34 4 4 4 :colour #xFF405060)
+      (cf:render-frame compositor)
+      (cf:resize-output second 40 20)
+      (ok (= 40 (cf:output-width second)))
+      (ok (= 20 (cf:output-height second)))
+      (ok (= 40 (render:target-width (cf:output-target second)))
+          "its target is rebuilt at the new size")
+      (ok (= 32 (render:target-width (cf:output-target primary)))
+          "and the other output's target is untouched")
+      (ok (null (cf:output-frame-history-p second))
+          "its next frame repaints from nothing, because the target holds nothing"))))

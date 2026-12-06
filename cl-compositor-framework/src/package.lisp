@@ -1472,6 +1472,7 @@ the INJECT-* calls stand in for an input device.")
    #:frame-pixel-device
    #:frame-octets
    #:resize-compositor
+   #:resize-output
    #:add-output-global
    #:remove-output-global
    #:make-headless-output
@@ -1491,6 +1492,11 @@ the INJECT-* calls stand in for an input device.")
    #:output-target
    #:output-last-items
    #:output-frame-history-p
+   #:output-frame-preparer
+   #:output-frame-presenter
+   #:output-frame-repairer
+   #:output-power-hook
+   #:output-prepared-p
    #:output-damage-region
    #:output-usable-area
    #:output-placement-x
@@ -1682,6 +1688,7 @@ the console.")
    #:vt-output-connector-name
    #:vt-output-connector-explicit-p
    #:vt-output-connector-key
+   #:vt-output-share-source
    #:vt-output-crtc-id
    #:vt-output-mode
    #:vt-output-width
@@ -1728,6 +1735,7 @@ the console.")
    #:vt-output-sleep-gap
    ;; Drawing, one frame at a time
    #:vt-output-frame-target
+   #:vt-output-cursor-mover
    #:make-vt-frame-hooks
    #:install-vt-frame-hooks
    #:vt-frame-repair-region
@@ -1893,6 +1901,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:frame-pixel-device
                 #:frame-octets
                 #:resize-compositor
+                #:resize-output
                 #:add-output-global
                 #:remove-output-global
                 #:make-headless-output
@@ -2160,6 +2169,7 @@ defines it.")
    #:frame-pixel-device
    #:frame-octets
    #:resize-compositor
+   #:resize-output
    #:add-output-global
    #:remove-output-global
    #:make-headless-output

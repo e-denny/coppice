@@ -1429,8 +1429,10 @@ change immediately, so nothing outlives the call."
   "Clear the content damage ITEMS carried, after a frame has painted it; returns
 NIL.
 
-Called once per drawn frame, not per built list: a frame that could not be drawn
-(no buffer from the parent yet) must keep its damage for the frame that can."
+Called once per drawn frame, after every output has drawn -- not per built list and not
+per output: a frame that could not be drawn (no buffer from the parent yet) must keep its
+damage for the frame that can, and a surface that spans two outputs is painted on both
+before its damage is paid."
   (dolist (item items)
     (let ((surface (draw-item-surface item)))
       (when surface

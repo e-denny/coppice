@@ -58,6 +58,16 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:session-compositor
    #:session-nested
    #:session-vt-output
+   #:session-screens
+   #:vt-screen
+   #:make-vt-screen
+   #:vt-screen-vt-output
+   #:vt-screen-output
+   #:add-vt-screen
+   #:remove-vt-screen
+   #:sync-screen-cursor-plane
+   #:vt-connected-connectors
+   #:poll-connectors
    #:session-seat
    #:session-input
    #:start
@@ -149,6 +159,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:focused-output
    #:add-output
    #:remove-output
+   #:relayout-outputs
    #:output-name
    #:output-named
    #:output-x
@@ -267,6 +278,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:apply-layout
    #:prune-workspaces
    #:sync-output-size
+   #:install-output-region-tree
    #:assign-client
    #:move-client
    #:detach-client

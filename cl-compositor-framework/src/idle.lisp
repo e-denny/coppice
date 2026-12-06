@@ -142,16 +142,23 @@ screen had been blank, NIL otherwise."
       nil))
 
 (defun call-output-power (compositor on-p)
-  "Ask the backend to switch the output's signal ON-P, or off; return true when it did.
+  "Ask the backend to switch each output's signal ON-P, or off; return true when any did.
 
 This is the one part of a blank a compositor cannot do with pixels: a card can stop
 driving a connector, and the monitor then says so instead of showing a black picture.
-The hook is the backend's because the card is; a compositor without one -- headless,
-nested -- answers NIL, and its blank remains the black frame it drew.  A backend that
-refuses or cannot (a legacy CRTC, a screen that is not ours) answers NIL for the same
-reason: the frame is still the blank."
-  (let ((hook (compositor-output-power compositor)))
-    (and hook (funcall hook compositor on-p) t)))
+The hook is the backend's because the card is, and it is per output because a card with
+two connectors switches two signals off.  A compositor without one -- headless, nested --
+answers NIL, and its blank remains the black frame it drew.  A backend that refuses or
+cannot (a legacy CRTC, a screen that is not ours) answers NIL for the same reason: the
+frame is still the blank."
+  (let ((called nil))
+    (dolist (output (compositor-outputs compositor))
+      (let ((hook (or (output-power-hook output)
+                      (and (eq output (compositor-primary-output compositor))
+                           (compositor-output-power compositor)))))
+        (when (and hook (funcall hook compositor on-p))
+          (setf called t))))
+    called))
 
 (defun blank-outputs (compositor)
   "Blank COMPOSITOR's screen until it is used again, and return COMPOSITOR.

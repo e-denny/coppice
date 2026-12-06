@@ -20,7 +20,7 @@ decomposition is the part worth copying.
 | `cf.backend.headless` | `wlr_backend_headless` | 2 | fake output(s), frame timer, deterministic pixels |
 | `cf.backend.nested` | `wlr_backend_wayland` | 3 | our compositor as a client of a parent compositor |
 | `cf.backend.drm` | `wlr_backend_drm` (dumb path) | 4 | the card, connectors, encoders, CRTCs, mode choice, dumb buffers (D54), and the screen: master, SETCRTC, page flips and restore (D55); the cursor is in the scanout (D58); adopting a descriptor somebody else opened is here too (D59) |
-| `cf.backend.vt` | `wlr_backend_session` + the DRM half of `BACKEND_DRM` | 4 | the card a seat hands out: a `vt-output` that enables itself from the seat's callbacks, programs the screen on every enable and gives it back on every disable, plus the two frame hooks a compositor renders through (D59) |
+| `cf.backend.vt` | `wlr_backend_session` + the DRM half of `BACKEND_DRM` | 4 | the card a seat hands out: a `vt-output` that enables itself from the seat's callbacks, programs the screen on every enable and gives it back on every disable, plus the two frame hooks a compositor renders through (D59); one card drives every connector, each screen with its own buffers, flip and signal switch (D192) |
 | `cf.backend.libinput` | `wlr_backend_libinput` | 4 | device enumeration and hotplug (udev), one flat event stream decoded into seat calls, pointer accumulation and clamping, key naming (D56) |
 | `cf.backend.multi` | `wlr_backend_multi` | 4 | several backends in one session (DRM + nested for debugging) |
 | `cf.session` | `wlr_session` (libseat) | 4 | seat availability, device open and close, acknowledging a disable, switching VT (D56), and a hook *list* so more than one module can want the same enable (D59) |
@@ -264,6 +264,16 @@ Four things are worth knowing about it.
   `close-session-device`, and the DRM device is told its number is gone rather than closing it a
   second time: after a disable the provider already closed it, and a second `close(2)` on a
   reused number would close somebody else's file.
+* **One card, several connectors.** A seat grants DRM master to one descriptor per activation,
+  so a session that drives more than one connector opens the card once and every further screen
+  borrows that descriptor (`open-vt-output :share`): a sharing screen never opens or closes the
+  card, and on a switch back it enables the screen it borrows from first. Each screen has its
+  own frame seam -- the hooks belong to the framework output (`install-vt-frame-hooks ... :state`),
+  not to the compositor -- so each connector has its own scanout buffers, its own debt, its own
+  flip and its own signal switch: a blank switches every connector off, not the first one. The
+  compositor's own slots stay the primary screen's seam, which is what a one-screen backend
+  installs. The pointer is an honest exception: the cursor plane hook is the compositor's, so a
+  second screen draws the pointer into its frames instead of moving a plane (D192).
 * **The frame hooks are the compositor seam, and each scanout buffer keeps its own damage.** The
   preparer answers a target over the buffer the next flip will show, at the driver's pitch (D58),
   and the least that buffer may still be trusted to keep: a buffer the card has never been given

@@ -31,7 +31,7 @@ The control functions default to it, so a REPL or a script asks about the sessio
 that is running rather than naming it on every call.")
 
 (defclass coppice-output ()
-  ((name :initarg :name :initform "output-1" :reader output-name)
+  ((name :initarg :name :initform "output-1" :accessor output-name)
    (x :initarg :x :initform 0 :accessor output-x)
    (y :initarg :y :initform 0 :accessor output-y)
    (width :initarg :width :initform 1280 :accessor output-width)
@@ -529,7 +529,8 @@ the WORKSPACE, or NIL when no group of that region has this name."
     (and region (region-group region name))))
 
 (defun add-output (&key (compositor *compositor*) (name nil) (x nil) (y nil)
-                        (width nil) (height nil) (scale 1)
+                        (width nil) (height nil) (scale 1) (description nil)
+                        (target t)
                         (workspace-count 9) (grouping :desktops)
                         (lifecycle :fixed) (minimum 1))
   "Give COMPOSITOR another output, with regions and groups of its own; return it.
@@ -538,8 +539,12 @@ The framework output is made first -- it is the thing with a target, a scale and
 wl_output global -- and the model's COPPICE-OUTPUT is built around it, positioned at the
 framework output's own place.  NAME defaults to the framework output's name, X to just
 right of the last output, and WIDTH, HEIGHT, WORKSPACE-COUNT, GROUPING, LIFECYCLE and
-MINIMUM mean what they mean in MAKE-COPPICE-OUTPUT.  The new output's usable area is
-announced like any other's, so a bar that maps on it shrinks its layout and no other.
+MINIMUM mean what they mean in MAKE-COPPICE-OUTPUT.  DESCRIPTION is what the framework
+says the output is, and TARGET is the symbol T for a target the framework makes, an
+existing target for a backend that owns one, or NIL for an output whose frames a
+backend prepares -- which is what a card driving several connectors needs.  The new
+output's usable area is announced like any other's, so a bar that maps on it shrinks
+its layout and no other.
 
 Returns the COPPICE-OUTPUT.  A session started with one output can add a second with a
 single call, which is what a hotplug announcement will do."
@@ -550,6 +555,8 @@ single call, which is what a hotplug announcement will do."
                  compositor
                  :name (or name (format nil "output-~D"
                                         (1+ (length (cf:compositor-outputs compositor)))))
+                 :description (or description "coppice output")
+                 :target target
                  :x x
                  :y (or y 0)
                  :width (or width (and last (output-width last)))
@@ -585,7 +592,22 @@ framework's own answer is the output that is left."
     (error "REMOVE-OUTPUT needs a running compositor"))
   (when (= 1 (length (compositor-outputs compositor)))
     (error "REMOVE-OUTPUT refused: a compositor keeps at least one output"))
-  (let ((headless (output-headless output)))
+  (let ((headless (output-headless output))
+        (primary (output-primary-region (first (compositor-outputs compositor)))))
+    ;; A window on a screen that is going away has to arrive somewhere: the primary
+    ;; region's group of the same name when there is one, and its selection otherwise.
+    ;; The frames' chrome goes with them: a group's decoration would otherwise outlive
+    ;; its region as an invisible node in the scene.
+    (dolist (leaf (region-leaves (first (output-regions output))))
+      (dolist (group (coerce (region-groups leaf) 'list))
+        (dolist (client (workspace-windows group))
+          (assign-client :client client :region primary
+                         :group (or (region-group primary (workspace-name group))
+                                    (region-selection primary))
+                         :focus nil :compositor compositor))
+        (dolist (frame (append (container-frames (workspace-frames group))
+                               (workspace-floating-frames group)))
+          (hide-frame-decoration frame))))
     (when headless
       (let ((global (cf:output-global headless)))
         (cf:remove-output-global compositor global)))
@@ -973,9 +995,13 @@ anything changed, so the caller can lay the outputs out again."
       (let ((headless (output-headless output)))
         (when headless
           (unless (and (= (cf:output-width headless) (output-width output))
-                       (= (cf:output-height headless) (output-height output)))
+                       (= (cf:output-height headless) (output-height output))
+                       (= (cf:output-x headless) (output-x output))
+                       (= (cf:output-y headless) (output-y output)))
             (setf (output-width output) (cf:output-width headless)
-                  (output-height output) (cf:output-height headless))
+                  (output-height output) (cf:output-height headless)
+                  (output-x output) (cf:output-x headless)
+                  (output-y output) (cf:output-y headless))
             (setf changed t)))))
     (when changed
       ;; The usable area is computed from the output's size, so growing an output
@@ -1004,6 +1030,28 @@ caller has to lay out again; an unchanged area costs one comparison."
               (region-resize region x y width height))
             (setf changed t)))))
     changed))
+
+(defun relayout-outputs (&optional (compositor *compositor*))
+  "Place COMPOSITOR's outputs left to right in draw order, and re-fit them; return it.
+
+The first output starts at the origin and each next one begins where the previous ends,
+which is where a screen plugged in beside another goes.  The model's position and the
+framework output's position are the same number, so a window placed on the second output
+is at its own coordinates instead of over the first.  The usable areas, the region trees
+and every layout follow from the new positions, and the wl_output and xdg-output events
+go out because a client's idea of where the output is has changed."
+  (let ((x 0))
+    (dolist (output (compositor-outputs compositor))
+      (let ((headless (output-headless output)))
+        (setf (output-x output) x)
+        (when headless
+          (setf (cf:output-x headless) x)))
+      (incf x (output-width output)))
+    (when (compositor-outputs compositor)
+      (cf:update-output-events compositor))
+    (sync-usable-area compositor)
+    (apply-layout compositor)
+    compositor))
 
 (defun layer-rule-for (compositor namespace &optional output)
   "The first layer rule of COMPOSITOR matching NAMESPACE on OUTPUT, or NIL.

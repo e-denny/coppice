@@ -241,7 +241,11 @@ What exists:
   headless, nested inside another compositor,
   or on a VT:
   `coppice:main` nests by default when WAYLAND_DISPLAY names a live compositor, and
-  `--headless`/`--nested`/`--drm` choose explicitly. A new window joins the focused
+  `--headless`/`--nested`/`--drm` choose explicitly. On a VT every connected connector
+  becomes a screen of its own, placed left to right with its own frame, regions and
+  `wl_output`, and a cable plugged in or pulled out is noticed within a second: the new
+  screen appears with the tree the configuration describes for it, and a vanished one
+  files its windows onto the first screen (D192). A new window joins the focused
   region's selected group and is tiled
   unless a `(rule ...)` sends it elsewhere -- a rule matches the client's application id or
   title and names a region, a group, a layout or a floating frame, and the first match wins

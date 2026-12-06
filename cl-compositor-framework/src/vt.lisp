@@ -37,10 +37,15 @@
    ;; different answers when a cable moves: a named connector is waited for, an
    ;; automatic one follows whatever is connected now.
    (connector-explicit-p :initarg :connector-explicit-p :initform nil
-                         :reader vt-output-connector-explicit-p)
+                         :accessor vt-output-connector-explicit-p)
    ;; What the card said about that connector when the screen was last programmed, so
    ;; a poll can tell whether the cable moved without keeping a whole inventory.
    (connector-key :initform nil :accessor vt-output-connector-key)
+   ;; The output whose descriptor this one borrows, when one card drives several
+   ;; connectors.  A seat grants DRM master to one descriptor per activation, so a
+   ;; second screen on the same card must use the first one's rather than open the card
+   ;; again -- and it must not close what it did not open.
+   (share-source :initarg :share :initform nil :accessor vt-output-share-source)
    (buffer-count :initarg :buffer-count :initform 2 :reader vt-output-buffer-count)
    ;; What is held while the seat is enabled.
    (device :initarg :device :initform nil :accessor vt-output-device)
@@ -261,17 +266,21 @@ The seat closes what the seat opened.  When the seat is already disabled it has
 closed the device itself -- a disable revokes every descriptor it handed out -- so
 this only drops the device's claim to the number: a second close(2) on a number the
 kernel has since reused would close somebody else's file.  That distinction is why
-the slot is cleared by hand rather than by CLOSE-DRM-DEVICE."
+the slot is cleared by hand rather than by CLOSE-DRM-DEVICE.  An output that borrows
+another's descriptor clears its own slots and touches nothing else: the output that
+opened the card is the one that gives it back."
   (let ((device (vt-output-device output))
         (id (vt-output-device-id output))
-        (session (vt-output-session output)))
+        (session (vt-output-session output))
+        (shared (vt-output-share-source output)))
     (setf (vt-output-device output) nil
           (vt-output-device-id output) nil)
-    (when (and id session (session:session-enabled-p session))
-      (ignore-errors (session:close-session-device session id)))
-    (when device
-      (setf (drm:drm-device-fd device) nil)
-      (drm:close-drm-device device))
+    (unless shared
+      (when (and id session (session:session-enabled-p session))
+        (ignore-errors (session:close-session-device session id)))
+      (when device
+        (setf (drm:drm-device-fd device) nil)
+        (drm:close-drm-device device)))
     (values)))
 
 ;;; ---------------------------------------------------------------------------
@@ -329,11 +338,24 @@ the compositor still holds."
     ;; convenience: on a VT the seat grants DRM master to one descriptor per
     ;; activation, so opening the card a second time to *check* it takes master away
     ;; from the descriptor that wants it (measured: a probe's descriptor was master
-    ;; and the output's was refused EACCES a moment later).
+    ;; and the output's was refused EACCES a moment later).  An output that borrows
+    ;; another's descriptor is the same rule with a second screen: the card is opened
+    ;; once per seat activation, not once per connector.
     (multiple-value-bind (device id)
-        (if (vt-output-device output)
-            (values (vt-output-device output) (vt-output-device-id output))
-            (open-vt-device output session (vt-output-path output)))
+        (cond
+          ((vt-output-device output)
+           (values (vt-output-device output) (vt-output-device-id output)))
+          ((vt-output-share-source output)
+           (let ((source (vt-output-share-source output)))
+             (unless (vt-output-device source)
+               (enable-vt-output source :quiet-p t))
+             (values (vt-output-device source) (vt-output-device-id source))))
+          (t
+           (open-vt-device output session (vt-output-path output))))
+      ;; A sharing output whose card is not open has nothing to program on, and holds
+      ;; no descriptor to keep: the next enable asks the source again.
+      (unless device
+        (return-from enable-vt-output output))
       (setf (vt-output-device output) device
             (vt-output-device-id output) id)
       ;; A poll that found no cable, or a seat enable after a switch during which the
@@ -634,7 +656,7 @@ one-second cadence."
 ;;; ---------------------------------------------------------------------------
 
 (defun open-vt-output (session &key (path "/dev/dri/card0") connector crtc-id mode
-                                      (buffer-count 2) device device-id renderer)
+                                      (buffer-count 2) device device-id share renderer)
   "Make the card on PATH this compositor's screen, opened through SESSION.
 
 Returns the new VT-OUTPUT.  The output registers both session hooks itself and enables
@@ -653,7 +675,10 @@ screen.
 DEVICE and DEVICE-ID are a card the caller already opened through SESSION, and are
 used instead of opening one.  A seat grants DRM master to a single descriptor per VT
 activation, so a caller that has already opened the card must hand the descriptor
-over rather than have a second one opened beside it.  Most compositors pass neither
+over rather than have a second one opened beside it.  SHARE names the VT output on this
+card whose descriptor this one should use; that is how one card drives several
+connectors.  A sharing output never opens or closes the card itself, and enabling it
+enables the output it borrows from first when that one has no screen.  Most compositors pass neither
 and let this function open the card.
 
 RENDERER is the renderer the frames are drawn with: NIL means the reference renderer,
@@ -665,6 +690,7 @@ error, after removing the hooks it added, when that first enable fails."
                                :buffer-count buffer-count
                                :connector-explicit-p (and connector t)
                                :device device :device-id device-id
+                               :share share
                                :renderer renderer)))
     (setf (vt-output-enable-hook output)
           ;; QUIET: a VT switch back into a session whose cable is out is a screen to
@@ -2172,29 +2198,42 @@ when the output's signal was changed."
                            (if on-p "on" "off") condition)
           nil)))))
 
-(defun install-vt-frame-hooks (compositor output &key frame-log)
+(defun install-vt-frame-hooks (compositor output &key frame-log state)
   "Wire COMPOSITOR's frames to OUTPUT: which buffer, what to repair, when to flip.
 
-FRAME-LOG, when given, is the stream the frame lines are written to.  One call rather
-than three SETFs, because the three hooks are one contract and only one of the omissions
-is visible: a compositor given a preparer and a presenter but no repairer still draws
-correct frames -- it paints the debt instead of copying it -- so it is slower by exactly
-the copy, and nothing on screen says so.  Returns COMPOSITOR."
+FRAME-LOG, when given, is the stream the frame lines are written to.  STATE, when given,
+is the framework output the hooks belong to, which is what a card driving several
+connectors needs: each screen has its own buffers, its own debt and its own flip, and a
+hook installed on the compositor would draw both screens out of one scanout.  Without
+STATE the hooks go on the compositor, where a backend with one screen installs them.
+
+One call rather than three SETFs, because the three hooks are one contract and only one
+of the omissions is visible: a compositor given a preparer and a presenter but no
+repairer still draws correct frames -- it paints the debt instead of copying it -- so it
+is slower by exactly the copy, and nothing on screen says so.  The power hook is
+installed beside them and per output for the same reason: a blank switches every
+connector's signal off, not the first one's.  Returns COMPOSITOR."
   (multiple-value-bind (preparer presenter repairer)
       (make-vt-frame-hooks output :frame-log frame-log)
-    (setf (headless:compositor-frame-preparer compositor) preparer
-          (headless:compositor-frame-presenter compositor) presenter
-          (headless:compositor-frame-repairer compositor) repairer
-          ;; An idle blank can switch the connector's signal off, which is what makes it
-          ;; a blank of the screen rather than a black picture of pixels.
-          (headless:compositor-output-power compositor)
-          (lambda (compositor on-p)
-            (declare (ignore compositor))
-            (vt-output-set-power output on-p)))
-    ;; The fourth hook, and the one a frame does not need: it decides whether the
-    ;; pointer is a plane's business at all.  Installed here rather than at enable so
-    ;; that a VT switch (which destroys the scanout and makes another) does not have
-    ;; to remember it, and answered per call rather than per session.
-    (setf (headless:compositor-cursor-mover compositor)
-          (vt-output-cursor-mover output compositor))
+    (let ((power (lambda (compositor on-p)
+                   (declare (ignore compositor))
+                   (vt-output-set-power output on-p))))
+      (if state
+          (setf (headless:output-frame-preparer state) preparer
+                (headless:output-frame-presenter state) presenter
+                (headless:output-frame-repairer state) repairer
+                (headless:output-power-hook state) power)
+          (setf (headless:compositor-frame-preparer compositor) preparer
+                (headless:compositor-frame-presenter compositor) presenter
+                (headless:compositor-frame-repairer compositor) repairer
+                ;; An idle blank can switch the connector's signal off, which is what
+                ;; makes it a blank of the screen rather than a black picture of pixels.
+                (headless:compositor-output-power compositor) power
+                ;; The fourth hook, and the one a frame does not need: it decides
+                ;; whether the pointer is a plane's business at all.  Installed here
+                ;; rather than at enable so that a VT switch (which destroys the
+                ;; scanout and makes another) does not have to remember it, and
+                ;; answered per call rather than per session.
+                (headless:compositor-cursor-mover compositor)
+                (vt-output-cursor-mover output compositor))))
     compositor))

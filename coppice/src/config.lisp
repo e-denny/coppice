@@ -1997,6 +1997,49 @@ one-region tree, for an output the file does not name."
        (values (config-region-tree config) (config-regions config)))
       (t (values nil nil)))))
 
+(defun install-output-region-tree (compositor config output)
+  "Give OUTPUT the tree CONFIG describes for it, and return the new tree.
+
+This is the per-output half of INSTALL-REGION-TREE, and it is also what a screen appears
+with when it is plugged in: an output the file names in an (output ...) block gets that
+block's tree, an output the same file describes with one top-level tree gets that tree,
+and an output the file says nothing about keeps a one-region screen with the groups it
+already had (DEFAULT-REGION-TREE).  A client that was in the old tree moves to the group
+of the same name in the region of the same name, or to the primary region's selected
+group when there is no such group; nothing is closed.  Returns the tree, which the
+caller may resize once the output's exclusive zones are known."
+  (let* ((old (first (output-regions output)))
+         (clients (and old (region-tree-clients old))))
+    ;; The old tree's frames are about to be dropped; their decoration nodes go with
+    ;; them rather than staying in the scene as invisible leftovers.
+    (when old
+      (dolist (leaf (region-leaves old))
+        (dolist (group (coerce (region-groups leaf) 'list))
+          (dolist (frame (append (container-frames (workspace-frames group))
+                                 (workspace-floating-frames group)))
+            (remove-frame-decoration frame)))))
+    (multiple-value-bind (description regions) (output-region-tree config output)
+      (let ((tree (if description
+                      (make-region-tree description regions
+                                        0 0 (output-width output)
+                                        (output-height output))
+                      (default-region-tree output))))
+        (setf (output-regions output) (list tree))
+        (dolist (leaf (region-leaves tree))
+          (setf (region-output leaf) output))
+        (dolist (move clients)
+          (destructuring-bind (client region-name group-name) move
+            (let* ((leaf (or (and region-name
+                                  (find region-name (region-leaves tree)
+                                        :key #'region-name :test #'string-equal))
+                             (output-primary-region output)))
+                   (group (or (and leaf (region-group leaf group-name))
+                              (and leaf (region-selection leaf)))))
+              (when group
+                (assign-client :client client :region leaf :group group
+                               :focus nil :compositor compositor)))))
+        tree))))
+
 (defun install-region-tree (compositor config)
   "Divide COMPOSITOR's outputs the way CONFIG describes, and return the new trees.
 
@@ -2007,43 +2050,12 @@ file with one tree gives it to every output; and an output the file does not nam
 one-region screen with the groups it has (DEFAULT-REGION-TREE), so a configuration written
 for a docked machine still starts on a laptop.
 
-A client that was in the old tree moves to the group of the same name in the region of the
-same name, or to the primary region's selected group when there is no such group; nothing
-is closed.  A configuration applied at startup meets an empty tree, so this is the reload
-case made safe rather than a step a launch depends on."
+A configuration applied at startup meets an empty tree, so this is the reload case made
+safe rather than a step a launch depends on; a screen plugged in later is one output's
+case of the same question, INSTALL-OUTPUT-REGION-TREE."
   (let ((trees '()))
     (dolist (output (compositor-outputs compositor))
-      (let* ((old (first (output-regions output)))
-             (clients (and old (region-tree-clients old))))
-        ;; The old tree's frames are about to be dropped; their decoration nodes go
-        ;; with them rather than staying in the scene as invisible leftovers.
-        (when old
-          (dolist (leaf (region-leaves old))
-            (dolist (group (coerce (region-groups leaf) 'list))
-              (dolist (frame (append (container-frames (workspace-frames group))
-                                     (workspace-floating-frames group)))
-                (remove-frame-decoration frame)))))
-        (multiple-value-bind (description regions) (output-region-tree config output)
-          (let ((tree (if description
-                          (make-region-tree description regions
-                                            0 0 (output-width output)
-                                            (output-height output))
-                          (default-region-tree output))))
-            (setf (output-regions output) (list tree))
-            (dolist (leaf (region-leaves tree))
-              (setf (region-output leaf) output))
-            (dolist (move clients)
-              (destructuring-bind (client region-name group-name) move
-                (let* ((leaf (or (and region-name
-                                      (find region-name (region-leaves tree)
-                                            :key #'region-name :test #'string-equal))
-                                 (output-primary-region output)))
-                       (group (or (and leaf (region-group leaf group-name))
-                                  (and leaf (region-selection leaf)))))
-                  (when group
-                    (assign-client :client client :region leaf :group group
-                                   :focus nil :compositor compositor)))))
-            (push tree trees)))))
+      (push (install-output-region-tree compositor config output) trees))
     (nreverse trees)))
 
 (defun make-decoration-from-config (plist)

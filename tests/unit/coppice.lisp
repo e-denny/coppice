@@ -2366,6 +2366,189 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
       (ok (equal '("left" "right") (region-leaf-names second))
           "and the second, as it always did"))))
 
+;;; ---------------------------------------------------------------------------
+;;; A second screen: where it goes, and what happens to its windows
+;;;
+;;; A card with two connectors gives the session two outputs, the second beside the
+;;; first in the shared layout space.  These tests are the model's half: the positions,
+;;; the windows a vanished screen leaves behind, and the tree a screen that appears
+;;; gets from the file.
+
+(deftest a-relayout-puts-the-outputs-side-by-side
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((first (first (coppice:compositor-outputs compositor)))
+          (second (coppice:add-output :compositor compositor :name "SECOND-1"
+                                      :x 0 :y 0 :width 320 :height 240
+                                      :workspace-count 2)))
+      (coppice:relayout-outputs compositor)
+      (ok (= 0 (coppice:output-x first)) "the first output is at the origin")
+      (ok (= 400 (coppice:output-x second))
+          "the second starts where the first one ends")
+      (ok (= 400 (cf:output-x (coppice:output-headless second)))
+          "and the framework draws it there, in the shared layout space")
+      (ok (equal (list 400 0 320 240)
+                 (multiple-value-list
+                  (cf:layer-usable-area compositor
+                                        :output (coppice:output-headless second))))
+          "its usable area moved with it")
+      (ok (= 400 (coppice:region-x (coppice:output-primary-region second)))
+          "and its region tree is where its pixels are"))))
+
+(deftest removing-an-output-files-its-windows-onto-the-first
+  (with-coppice (compositor :width 400 :height 300)
+    (let* ((second (coppice:add-output :compositor compositor :name "SECOND-1"
+                                       :width 320 :height 240 :workspace-count 3))
+           (region (coppice:output-primary-region second)))
+      (multiple-value-bind (surface node toplevel) (fake-window compositor)
+        (declare (ignore node toplevel))
+        (coppice:assign-client :client surface :region region
+                               :group (coppice:region-group region "2")
+                               :compositor compositor)
+        (ok (= 1 (length (coppice:workspace-windows
+                          (coppice:region-group region "2"))))
+            "the window is on the second screen's group 2")
+        (coppice:remove-output second compositor)
+        (let ((slots (coppice:client-slots surface compositor))
+              (primary (coppice:output-primary-region
+                        (first (coppice:compositor-outputs compositor)))))
+          (ok (= 1 (length slots))
+              "it has exactly one membership left")
+          (ok (eq primary (first (first slots)))
+              "and that membership is on the screen that is left")
+          (ok (string= "2" (coppice:workspace-name (second (first slots))))
+              "in the group of the same name"))))))
+
+(deftest a-connector-becomes-a-screen-of-its-own
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((vt-output (make-instance 'cf.backend.vt:vt-output :path "/dev/dri/card0")))
+      (setf (cf.backend.vt:vt-output-connector-name vt-output) "DP-1"
+            (cf.backend.vt:vt-output-width vt-output) 640
+            (cf.backend.vt:vt-output-height vt-output) 480)
+      ;; A VT session always has its first screen; a headless one has none, so the
+      ;; test gives the session the screen it would have had on a card.
+      (setf (coppice:session-screens coppice:*session*)
+            (list (coppice:make-vt-screen
+                   :output (first (coppice:compositor-outputs compositor)))))
+      (let* ((screen (coppice:add-vt-screen coppice:*session* vt-output))
+             (output (coppice:vt-screen-output screen))
+             (state (coppice:output-headless output)))
+        (ok (= 2 (length (coppice:compositor-outputs compositor)))
+            "the session has a second output")
+        (ok (= 2 (length (coppice:session-screens coppice:*session*)))
+            "and a second screen behind it")
+        (ok (string= "DP-1" (coppice:output-name output))
+            "named after its connector")
+        (ok (= 640 (coppice:output-width output)))
+        (ok (= 400 (coppice:output-x output))
+            "placed beside the first screen")
+        (ok (null (cf:output-target state))
+            "the framework makes no target: the card prepares every frame")
+        (ok (functionp (cf.backend.headless:output-frame-preparer state))
+            "the screen has its own frame seam")
+        (ok (functionp (cf.backend.headless:output-power-hook state))
+            "and its own signal switch")
+        (ok (null (cf.backend.headless:compositor-frame-preparer compositor))
+            "the compositor's seam was not overwritten by the second screen")
+        (multiple-value-bind (surface node toplevel) (fake-window compositor)
+          (declare (ignore node toplevel))
+          (let ((region (coppice:output-primary-region output)))
+            (coppice:assign-client :client surface :region region
+                                   :group (coppice:region-selection region)
+                                   :compositor compositor))
+          (coppice:remove-vt-screen coppice:*session* screen)
+          (ok (= 1 (length (coppice:compositor-outputs compositor)))
+              "the screen is gone from the model")
+          (ok (= 1 (length (coppice:session-screens coppice:*session*)))
+              "and from the session")
+          (ok (eq (coppice:output-primary-region
+                   (first (coppice:compositor-outputs compositor)))
+                  (first (first (coppice:client-slots surface compositor))))
+              "its window came with it, filed onto the first screen"))))))
+
+(defclass fake-card ()
+  ((connectors :initarg :connectors :initform nil :accessor fake-card-connectors))
+  (:documentation "A card whose connector list a test decides."))
+
+(defmethod cf.backend.drm:drm-inventory ((device fake-card) &key (probe t))
+  (declare (ignore probe))
+  (cf.backend.drm::%make-drm-inventory
+   :connectors (loop for name in (fake-card-connectors device)
+                     collect (cf.backend.drm::%make-drm-connector
+                              :name name :status :connected
+                              :encoder-id 5 :encoders '(5)))))
+
+(deftest a-plugged-in-connector-is-found-by-its-name
+  (let* ((vt-output (make-instance 'cf.backend.vt:vt-output :path "/dev/dri/card0"))
+         (card (make-instance 'fake-card :connectors '("HDMI-A-1" "DP-1"))))
+    (setf (cf.backend.vt:vt-output-device vt-output) card)
+    (ok (equal '("HDMI-A-1" "DP-1") (coppice:vt-connected-connectors vt-output))
+        "the card's connected connectors, in its own order")
+    (setf (fake-card-connectors card) '("HDMI-A-1"))
+    (ok (equal '("HDMI-A-1") (coppice:vt-connected-connectors vt-output))
+        "and a cable that went is no longer listed")))
+
+(deftest a-connector-poll-with-no-card-changes-nothing
+  (with-coppice (compositor :width 400 :height 300)
+    (setf (coppice:session-screens coppice:*session*)
+          (list (coppice:make-vt-screen
+                 :vt-output (make-instance 'cf.backend.vt:vt-output
+                                           :path "/dev/dri/card0"
+                                           :device (make-instance
+                                                    'fake-card :connectors '()))
+                 :output (first (coppice:compositor-outputs compositor)))))
+    (ok (null (coppice:poll-connectors coppice:*session*))
+        "a card with no connector answers no change")
+    (ok (null (coppice:poll-connectors coppice:*session*))
+        "and so does the next poll, however soon it comes")))
+
+(deftest two-screens-do-not-share-one-cursor-plane
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((session coppice:*session*)
+          (output (first (coppice:compositor-outputs compositor))))
+      (setf (coppice:session-screens session)
+            (list (coppice:make-vt-screen
+                   :vt-output (make-instance 'cf.backend.vt:vt-output :path "one")
+                   :output output)))
+      (coppice:sync-screen-cursor-plane session)
+      (ok (functionp (cf:compositor-cursor-mover compositor))
+          "one screen gets the card's cursor plane")
+      (setf (coppice:session-screens session)
+            (append (coppice:session-screens session)
+                    (list (coppice:make-vt-screen
+                           :vt-output (make-instance 'cf.backend.vt:vt-output :path "two")
+                           :output output))))
+      (coppice:sync-screen-cursor-plane session)
+      (ok (null (cf:compositor-cursor-mover compositor))
+          "two screens have no one plane to share, so the frames paint the pointer")
+      (setf (coppice:session-screens session)
+            (list (first (coppice:session-screens session))))
+      (coppice:sync-screen-cursor-plane session)
+      (ok (functionp (cf:compositor-cursor-mover compositor))
+          "and the plane comes back when one screen is left"))))
+
+(deftest a-plugged-in-output-gets-the-tree-the-file-describes-for-it
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((config (apply-rule-config
+                   compositor
+                   "(output \"output-1\" (region main :groups (\"1\" \"2\")))
+(output \"DP-1\" (region main :groups (\"a\" \"b\" \"c\") :layout :dwindle))")))
+      (let ((first (first (coppice:compositor-outputs compositor)))
+            (output (coppice:add-output :compositor compositor :name "DP-1"
+                                        :width 640 :height 480 :workspace-count 1)))
+        (coppice:install-output-region-tree compositor config output)
+        (ok (equal '("main") (region-leaf-names output))
+            "the new screen has the tree its block describes")
+        (ok (equal '("a" "b" "c")
+                   (map 'list #'coppice:workspace-name
+                        (coppice:region-groups
+                         (coppice:output-primary-region output))))
+            "with the groups it names")
+        (ok (equal '("1" "2")
+                   (map 'list #'coppice:workspace-name
+                        (coppice:region-groups
+                         (coppice:output-primary-region first))))
+            "and the first screen's tree is untouched")))))
+
 (deftest a-rule-sends-a-window-to-the-output-it-names
   (with-coppice (compositor :width 800 :height 600)
     (let ((second (add-second-output compositor)))

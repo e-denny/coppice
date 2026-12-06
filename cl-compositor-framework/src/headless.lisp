@@ -130,6 +130,15 @@ with."))
    (last-items :initform nil :accessor output-last-items)
    (frame-history-p :initform nil :accessor output-frame-history-p)
    (damage-region :initform nil :accessor output-damage-region)
+   ;; A backend with a screen of its own may give each output its own frame seam: one
+   ;; scanout buffer pair, one flip and one cursor plane per connector.  NIL is the
+   ;; framework's own answer -- the output draws into TARGET and nothing presents --
+   ;; and the primary output falls back to the compositor's slots, which is what a
+   ;; backend with one output installs.
+   (frame-preparer :initform nil :accessor output-frame-preparer)
+   (frame-presenter :initform nil :accessor output-frame-presenter)
+   (frame-repairer :initform nil :accessor output-frame-repairer)
+   (power-hook :initform nil :accessor output-power-hook)
    ;; The area this output's exclusive zones last left, as (X Y WIDTH HEIGHT) in the
    ;; compositor's layout space, announced once per change.
    (usable-area :initform nil :accessor output-usable-area)
@@ -622,14 +631,17 @@ rather than at announcement time, because an output can be resized in between."
 
 (defun add-output-global (compositor &key (name "HEADLESS-2")
                                           (description "cl-compositor-framework headless output")
-                                          (x nil) (y 0) width height (scale 1))
+                                          (x nil) (y 0) width height (scale 1) (target t))
   "Advertise and render an extra output on COMPOSITOR; return its wl_output GLOBAL.
 
 WIDTH, HEIGHT and SCALE default to the primary output's, and X defaults to the primary
 output's right-hand edge, so a plain ADD-OUTPUT-GLOBAL puts the new output beside the
 first one rather than on top of it.  The output is a full participant: it gets a target
 of its own, windows can be placed on it, its exclusive zones are its own and a screen
-capture of it returns its pixels.  Remove it with REMOVE-OUTPUT-GLOBAL.
+capture of it returns its pixels.  TARGET is T for a memory target the framework owns,
+an existing target for a backend that has one (the caller keeps presenting it), or NIL
+for an output whose frames a backend prepares each time.  Remove it with
+REMOVE-OUTPUT-GLOBAL.
 
 Returns the GLOBAL, which is what REMOVE-OUTPUT-GLOBAL takes; the output state itself
 is also on COMPOSITOR-OUTPUTS."
@@ -642,7 +654,8 @@ is also on COMPOSITOR-OUTPUTS."
                            :y y
                            :width (or width (output-width primary))
                            :height (or height (output-height primary))
-                           :scale scale))))
+                           :scale scale
+                           :target target))))
 
 (defun remove-output-global (compositor global)
   "Withdraw a wl_output GLOBAL from COMPOSITOR's display and stop drawing it.
@@ -2759,6 +2772,11 @@ both and gets one release and one frame callback, not two."
           (setf target frame-target))
         (dolist (surface drawn)
           (pushnew surface surfaces :test #'eq))))
+    ;; The clients' damage is consumed now that every output has drawn.  Doing it per
+    ;; output would clear a surface's damage after the first screen painted it, leaving
+    ;; the second screen's copy of a window that spans both stale (D192).
+    (dolist (output (compositor-outputs compositor))
+      (scene:scene-consume-damage (output-last-items output)))
     ;; The pixels are in the targets now, so the clients may have their buffers back --
     ;; before the frame callbacks, so a client that redraws on the callback already
     ;; knows which buffer is free.  A double-buffered client deadlocks without this.
@@ -2788,12 +2806,16 @@ negative coordinate.  The damage is this output's own: it is diffed against the 
 this output drew last, which is what keeps a frame on the second output from repainting
 the first one.
 
-The frame preparer, presenter and repairer are the *primary* output's.  They are the
-seam a backend with one physical output -- a nested parent buffer, a VT's pair of
-scanout buffers -- uses, and a second output on such a backend draws only what the
-framework owns."
+The frame preparer, presenter and repairer are the output's own when it has them, and
+otherwise the compositor's for the primary output.  That is the seam a backend with a
+screen -- a nested parent buffer, a VT's pair of scanout buffers -- uses: a backend
+with one output installs it on the compositor, and a backend driving several
+connectors installs it on each output, so every connector has its own buffers, its own
+repairer and its own flip.  An output with neither draws into its TARGET and presents
+nothing, which is what the framework itself owns."
   (let* ((primary-p (eq output (compositor-primary-output compositor)))
-         (preparer (and primary-p (compositor-frame-preparer compositor)))
+         (preparer (or (output-frame-preparer output)
+                       (and primary-p (compositor-frame-preparer compositor))))
          (scene (compositor-scene compositor))
          (target nil)
          (required nil)
@@ -2828,8 +2850,10 @@ framework owns."
            ;; the debt.  A backend without one gets its debt merged, as before.
            (damage (frame-damage compositor output items required
                                  :target target
-                                 :repairer (and primary-p
-                                                (compositor-frame-repairer compositor))))
+                                 :repairer (or (output-frame-repairer output)
+                                               (and primary-p
+                                                    (compositor-frame-repairer
+                                                     compositor)))))
            (full (eq damage :full))
            (empty (and (not full) (render:region-empty-p damage)))
            (drawn '()))
@@ -2875,13 +2899,13 @@ framework owns."
       ;; first cost.  An empty frame is still announced, and the backend decides whether
       ;; that means anything to present (a nested buffer that already holds these pixels
       ;; has nothing to send).
-      (let ((presenter (and primary-p (compositor-frame-presenter compositor))))
+      (let ((presenter (or (output-frame-presenter output)
+                           (and primary-p (compositor-frame-presenter compositor)))))
         (when presenter
           (funcall presenter compositor target (if full :full damage))))
       ;; The damage has been paid; the next frame on this output starts from this list.
       (setf (output-frame-history-p output) t
             (output-last-items output) items)
-      (scene:scene-consume-damage items)
       (unless full
         (incf (compositor-partial-frame-count compositor)))
       (setf (compositor-last-damage compositor)
@@ -2916,6 +2940,50 @@ its parent on the next frame, which is where their placement lives."
                     (srv:log-message :debug "window ~D re-clamped from (~D, ~D) to (~D, ~D)"
                                      (srv:resource-id surface) old-x old-y new-x new-y)))))))))
     moved))
+
+(defun output-prepared-p (output)
+  "Whether a backend supplies OUTPUT's frames -- the output's own preparer, or the
+compositor's for the primary output.
+
+That is the question RESIZE-OUTPUT asks before rebuilding a target: a backend's target
+belongs to the backend's buffers and a new one would be a target nobody presents."
+  (let ((compositor (output-compositor output)))
+    (or (output-frame-preparer output)
+        (and (eq output (compositor-primary-output compositor))
+             (compositor-frame-preparer compositor)))))
+
+(defun resize-output (output width height)
+  "Make OUTPUT WIDTH by HEIGHT layout coordinates, and announce it; return OUTPUT.
+
+A screen whose mode changed is the caller: the VT backend reprograms a connector after
+a cable change or a different monitor and knows the new size, and this makes the model
+agree.  The output's own target is rebuilt only when the framework owns it; an output a
+backend prepares gets the next frame's target from that backend's preparer, which is
+sized from the new scanout.  Windows on the output are brought back inside it, the
+wl_output and xdg-output events go out, and the next frame is a full repaint because
+the new target holds nothing that can be trusted."
+  (unless (and (= width (output-width output)) (= height (output-height output)))
+    (let ((compositor (output-compositor output)))
+      (setf (output-width output) width
+            (output-height output) height)
+      (unless (output-prepared-p output)
+        (let ((target (output-target output)))
+          (when target
+            (render:destroy-target target))
+          (setf (output-target output)
+                (render:make-render-target
+                 (or (compositor-renderer compositor) (render:reference-renderer))
+                 (* width (output-scale output))
+                 (* height (output-scale output))))
+          (render:fill-target (output-target output)
+                              (compositor-background compositor))))
+      (setf (output-frame-history-p output) nil
+            (output-last-items output) nil)
+      (reclamp-windows compositor)
+      (update-output-events compositor)
+      (setf (compositor-dirty-p compositor) t)
+      (request-frame compositor)))
+  output)
 
 (defun resize-compositor (compositor width height)
   "Make COMPOSITOR a WIDTH x HEIGHT output; returns it.

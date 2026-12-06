@@ -792,6 +792,11 @@ connector the session programmed, with an unnamed output left on a one-region sc
 output with a target and a `wl_output` global, and its own regions, groups, layout,
 exclusive zones and cascade -- and `(remove-output output)` takes it away again, moving its
 windows to the output that is left; a window maps on the output under the pointer (D181).
+A VT session drives every connected connector by itself: with no `--connector` each one
+becomes a screen of its own, named after the connector and placed side by side left to
+right, and a cable plugged in or pulled out is noticed within a second -- a new screen is
+added with the tree the file describes for it, a vanished one is removed with its windows
+filed onto the first screen, and the remaining screens are laid out again (D192).
 What does not: a themed cursor or `cursor-shape-v1`, so
 a client cannot ask for an arrow of its own, a way to name a client or an overview entry, so
 the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), snapping to another
@@ -801,10 +806,11 @@ tab strip in an overview tile (a stacked frame shows only its shown tab), a titl
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, `:reapply`,
 a rule that names a size or a layer surface, a region name that a binding can qualify by
-output, a state file that remembers a region
-tree -- structure belongs to the configuration, so a restart rebuilds it from the file -- and a
-session with two outputs whose second one is a real card's connector (the framework renders
-several outputs, D181; a backend still hands it one target).
+output, and a state file that remembers a region
+tree -- structure belongs to the configuration, so a restart rebuilds it from the file.
+A second screen on a card has its own target, its own frame and its own regions, but the
+pointer is drawn into its frames rather than moved by a cursor plane of its own, and its
+dmabuf formats are the first screen's.
 
 ### 5.7 Layouts: the six built in, and writing your own (D148)
 

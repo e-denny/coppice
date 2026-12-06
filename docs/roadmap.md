@@ -689,6 +689,16 @@ Window management
       in `coppice/config/init.lisp`, which is also what a session with no user file reads.
       Moving a window to another output, and a default key for nudging a floating window,
       are not in the map
+- [x] one card driving every connected connector (D192): with no `--connector` a VT
+      session programs each connected connector as a screen of its own, borrowing the one
+      descriptor DRM master belongs to; each screen has its own frame seam -- preparer,
+      presenter, repairer and signal switch -- on the framework output; the connector poll
+      runs once a second and re-lays the outputs out when a cable arrives or goes: a new
+      screen takes the tree the configuration describes for it, a vanished one files its
+      windows onto the first screen, and the rest are placed side by side again.  Still
+      not there: a shared vblank across screens (each flip is waited for in turn), a
+      hardware cursor plane on the second screen, a second physical monitor's live walk
+      (only HDMI-A-1 is connected here), and a key that moves a window to another output
 
 Protocols (PLAN §6 "phase 6" rows)
 - [x] `wl_data_device_manager` v3 in `cl-wayland-server` (D64): the selection, offers, `accept`/`receive`

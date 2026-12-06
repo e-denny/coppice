@@ -20,7 +20,8 @@
   --drm                 take a VT: a seat, the card it hands out, and that screen
   --gl                  draw with the GPU (EGL/GLES2) instead of pixman; needs --drm
   --card PATH           the card to take with --drm (default /dev/dri/card0)
-  --connector NAME      which output of it to program (default: the first connected)
+  --connector NAME      which output of it to program; with none, every connected
+                        connector becomes a screen, the first one first
   --parent PATH         the parent's socket (implies --nested)
   --size WxH            output size in layout pixels (default 1280x800)
   --scale N             device pixels per layout pixel (default 1)
@@ -43,6 +44,10 @@ the session as Alt+Escape does, and SIGHUP reloads the configuration; a running 
 also reloads when its configuration file changes on disk.  The running image is the
 control surface: attach a REPL and call (COPPICE:WORKSPACES),
 (COPPICE:SWITCH-WORKSPACE \"2\") and the rest.
+
+A VT session drives every connected connector: each becomes a screen beside the last
+one, and a cable plugged in or pulled out is noticed within a second, which adds or
+removes a screen and lays the rest out again.
 ")
 
 (defun parse-size (text)
