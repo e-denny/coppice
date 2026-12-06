@@ -22,9 +22,10 @@
 (defvar *spawner* nil
   "The call SPAWN uses to start a program, or NIL for UIOP:LAUNCH-PROGRAM.
 
-A function of a program and its arguments followed by UIOP's launch keywords, answering a
-process object.  A test replaces it to record what a configuration asked for without
-forking the test image.")
+A function of a command -- the list of words to run -- followed by UIOP's launch
+keywords, answering a process object; that is, exactly the arguments UIOP:LAUNCH-PROGRAM
+takes.  A test replaces it to record what a configuration asked for without forking the
+test image.")
 
 (defun program-found-p (program)
   "Whether PROGRAM names a file on PATH, or a path that exists.
@@ -55,9 +56,14 @@ program must not stop the rest of a startup hook."
   (handler-case
       (let ((launcher (or *spawner* #'uiop:launch-program))
             (environment (and *compositor* (lock-client-environment *compositor*))))
+        ;; The whole word list is one argument: UIOP's launcher takes its command first
+        ;; and its keywords after it, so a flattened list would read ENV's words as
+        ;; keywords and refuse the call.
         (apply launcher
-               (append (list "/usr/bin/env") environment (list program) arguments
-                       (list :wait nil :output :interactive :error-output :interactive))))
+               (append (list (append (list "/usr/bin/env") environment
+                                     (list program) arguments))
+                       (list :wait nil :output :interactive
+                             :error-output :interactive))))
     (error (condition)
       (srv:log-message :warn "spawn: ~A did not start: ~A" program condition)
       nil)))

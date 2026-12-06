@@ -695,11 +695,14 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
                               :fake-process)))
     (ok (eq :fake-process (coppice:spawn "kitty" "-e" "htop"))
         "spawn answers the launcher's process")
-    (ok (equal '("/usr/bin/env" "kitty" "-e" "htop")
-               (butlast recorded 6))
-        "and asks ENV for the program and its arguments")
+    ;; UIOP's launcher takes one command and then its keywords; a flattened word list
+    ;; reads ENV's words as keywords and the call is refused.
+    (ok (= 7 (length recorded))
+        "the launcher is called with a command and its keywords")
+    (ok (equal '("/usr/bin/env" "kitty" "-e" "htop") (first recorded))
+        "the command asks ENV for the program and its arguments")
     (ok (equal '(:wait nil :output :interactive :error-output :interactive)
-               (nthcdr (- (length recorded) 6) recorded))
+               (rest recorded))
         "with the detached, interactive settings")
     (ok (eq :fake-process (coppice:spawn-command '("kitty" "-e" "htop")))
         "the SPAWN command takes a list of words")))
