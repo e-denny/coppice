@@ -41,7 +41,7 @@ decomposition is the part worth copying.
 | `cf.types.seat`, `.cursor` | `wlr_seat`, `wlr_cursor` | 3 | focus, capabilities, pointer/keyboard/touch, cursor |
 | `cf.types.xdg-shell` | `wlr_xdg_shell` | 3 | policy over the v1 state machine in `cl-wayland-server`; popups and positioners in 3f (D44) |
 | `cf.types.subcompositor` | `wlr_subcompositor` | 3 | the state machine and commit rule are `cl-wayland-server/src/subcompositor.lisp` (D177); the scene gathers a surface's sub-surfaces around its node every frame, so a window's place stays the compositor's |
-| `cf.types.layer-shell` | `wlr_layer_shell_v1` | 6 | panels, notifications, exclusive zones; the state machine is `cl-wayland-server/src/layer-shell.lisp`, the placement policy `cf.backend.headless`'s `src/layer-shell.lisp` |
+| `cf.types.layer-shell` | `wlr_layer_shell_v1` | 6 | panels, notifications, exclusive zones; the state machine is `cl-wayland-server/src/layer-shell.lisp`, the placement policy `cf.backend.headless`'s `src/layer-shell.lisp`, with the two policy seams a compositor answers -- `effective-layer`, `effective-exclusive-zone` and `layer-surface-hidden-p` (D180, D189) |
 | `cf.types.data-device` | `wlr_data_device_manager` | 6 | the v3 protocol (selection + DnD) lives in `cl-wayland-server/src/data-device.lisp` and is published by the compositor (D64); primary selection and data-control are beside it in `primary-selection.lisp` and `data-control.lisp` (D165), sharing one source interface; a drawn drag icon is still phase 6 |
 | `cf.types.decoration` | `wlr_xdg_decoration` | 6 | server-side decoration negotiation |
 | `cf.types.screencopy` | `wlr_screencopy` | 6 | capture, portals |
@@ -482,7 +482,10 @@ node has a position in its parent's space, a visibility flag and a parent.
   compositor put it.  The protocol's commit rule is the server's: a synchronized
   sub-surface's own commit only caches state, and the parent's commit is what reaches
   `cf:on-surface-commit`, so damage and frame callbacks stay honest (D177).
-- **Layers and the usable area**: a layer surface's exclusive zone reserves an edge, and
+- **Layers and the usable area**: a layer surface's exclusive zone reserves an edge -- the
+  zone and whether the surface is drawn at all are policy seams
+  (`effective-exclusive-zone`, `layer-surface-hidden-p`), so a compositor can ignore a
+  zone or hide a bar for a fullscreen window (D189) -- and
   `layer-usable-area` is what the rest of the policy reads -- the cascade starts inside it
   and a fullscreen window fills it (D180).  `effective-layer` lets a compositor override the
   layer a surface asked for (a rule by namespace), and stacking, the usable area and keyboard

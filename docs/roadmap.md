@@ -656,8 +656,11 @@ Window management
 - [x] layer rules and exclusive zones (D180): a `(layer-rule :namespace ... :layer ...)`
       section overrides the layer a layer surface asked for, and the region tree is rebuilt
       around the area the exclusive zones leave, so tiling, the cascade and fullscreen stop
-      at a bar.  A layer surface's own popup can still be reordered by a later arrangement,
-      and smart-hide bars are not implemented
+      at a bar.  A rule may also name an output, ignore the client's zone, or hide the bar
+      while a visible fullscreen window is on its output, its zone released with it
+      (D189).  A layer surface's own popup can still be reordered by a later arrangement;
+      pointer-reveal auto-hide and a number that overrides the client's zone are not
+      implemented
 - [x] focus policy, the click half: a press focuses the window under the pointer and
       raises it with its popups, and only for windows -- a layer surface is not lifted by
       a click (D172).  A raise stops at the top and overlay layers, so a click cannot put

@@ -241,7 +241,7 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 
 (rule :app-id "firefox" :workspace "2" :layout :master)
 (rule :title "Picture-in-Picture" :workspace "media" :float t)
-(layer-rule :namespace "waybar" :output "*" :exclusive-zone 34)
+(layer-rule :namespace "waybar" :layer :top :output "*" :exclusive t)
 
 (startup "waybar")
 (env "MOZ_ENABLE_WAYLAND" "1")
@@ -609,8 +609,25 @@ layers the protocol defines:
 The namespace is the client's own string, compared exactly and case-sensitively, and the
 first matching rule wins.  A surface no rule names keeps the layer it asked for.  The layer
 is read at the moment of stacking and of the usable-area arithmetic, so a rule also decides
-which side of an ordinary window the surface is on and whether its `exclusive` zone counts
-(D180).
+which side of an ordinary window the surface is on (D180).
+
+Three more keys make a rule about one output and one policy (D189):
+
+- `:output` names a connector (`"DP-1"`); omitted or `"*"` is every output.  Two bars with
+  one namespace can then be configured differently, and the comparison is against the
+  output the surface is actually on.
+- `:exclusive` decides whether the client's exclusive zone counts: absent or `t` honours
+  it, `nil` ignores it, so a panel that draws over the layout instead of beside it
+  reserves nothing.
+- `:hide t` is smart hide: while a visible window on the surface's output is fullscreen,
+  the bar is hidden and its zone stops counting, so the fullscreen window gets the whole
+  output; the bar returns when fullscreen ends.  A fullscreen window in a hidden group
+  hides nothing.
+
+The two policy answers are framework generics
+(`effective-exclusive-zone`, `layer-surface-hidden-p`) that the usable area, the
+placement and the arrangement all read, so a hidden bar's pixels and its reserved space
+change together.
 
 **A bar's exclusive zone shrinks the layout.**  An `exclusive` layer surface anchored to an
 edge reserves that edge, and this compositor's region tree is rebuilt around the area that
