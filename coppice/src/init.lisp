@@ -75,6 +75,11 @@ package prefix; a function it defines stays here, where the next load can call i
 (defvar *config-file* nil
   "The file being loaded, or NIL.  What an error message and a plugin's path use.")
 
+(defvar *active-config-context* nil
+  "The context the configuration in force installed its hooks and advice under, or NIL.
+
+A fresh (list :config N) per load, so a reload can remove exactly the previous file's
+hooks even though its functions are new objects.")
 (defvar *sections* '()
   "The section forms a load has recorded so far, newest first; reversed when it ends.")
 
@@ -150,6 +155,16 @@ both are accepted."
          (error "~S is not a value of a coppice hook" hook)))
     (t (error "~S is not a coppice hook" hook))))
 
+(defvar *extension-context* :core
+  "Who is installing a hook or advice: :CORE, a (:CONFIG . N) generation, or a plugin package.
+
+LOAD-PLUGIN binds it to the plugin's package and LOAD-CONFIG to a fresh generation, so an
+unload and a reload can remove exactly what their source installed.  :CORE is the
+compositor's own wiring, which is never unloaded.")
+
+(defvar *hook-contexts* (make-hash-table :test #'eq)
+  "Per hook variable, an alist from function to the context that added it.")
+
 (defun add-hook (hook function &key append)
   "Add FUNCTION to HOOK, at the front, or at the end when APPEND is true.
 
@@ -159,7 +174,13 @@ and a reload repeats every ADD-HOOK it wrote.  Returns HOOK-VARIABLE's new value
   (let* ((variable (hook-variable hook))
          (functions (remove function (symbol-value variable) :test #'eq)))
     (setf (symbol-value variable)
-          (if append (append functions (list function)) (cons function functions)))))
+          (if append (append functions (list function)) (cons function functions)))
+    ;; Who put it there is what an unload removes; a function that moves keeps the
+    ;; context of the call that last added it.
+    (setf (gethash variable *hook-contexts*)
+          (acons function *extension-context*
+                 (remove function (gethash variable *hook-contexts*)
+                         :key #'car :test #'eq)))))
 
 (defun remove-hook (hook function)
   "Remove FUNCTION from HOOK; returns the hook's remaining functions.
@@ -168,7 +189,10 @@ Removing something that is not there is silent: a reload evaluates the same ADD-
 must not need to know what the previous load added."
   (let* ((variable (hook-variable hook))
          (functions (remove function (symbol-value variable) :test #'eq)))
-    (setf (symbol-value variable) functions)))
+    (setf (symbol-value variable) functions
+          (gethash variable *hook-contexts*)
+          (remove function (gethash variable *hook-contexts*)
+                  :key #'car :test #'eq))))
 
 (defun run-hooks (hook &rest arguments)
   "Call every function in HOOK with ARGUMENTS, in order; return how many ran.
@@ -196,7 +220,25 @@ called inside a handler that logs and continues.  The count is what a test reads
 ;; the function's argument check" means one piece, not two.
 
 (defvar *advice* (make-hash-table :test #'eq)
-  "The advice per advised symbol: a list of (POSITION . FUNCTION).")
+  "The advice per advised symbol: a list of (POSITION CONTEXT . FUNCTION).
+
+CONTEXT is what *EXTENSION-CONTEXT* was when the piece was installed, which is what an
+unload removes.  One piece per position is still the contract: a later ADVISE replaces the
+earlier one, whatever its context, and the displaced core piece is put back by
+REINSTALL-CORE-ADVICE when the replacing context goes away.")
+
+(defvar *core-advice* nil
+  "The compositor's own advice as (SYMBOL POSITION FUNCTION) triples.
+
+Kept so that a plugin or a configuration that advises one of those positions can be
+unloaded without leaving the event wiring unwrapped: the core advice is the fallback.")
+
+(defvar *displaced-advice* (make-hash-table :test #'equal)
+  "A core piece of advice that another context's ADVISE replaced, by (SYMBOL . POSITION).
+
+When the replacing context is unloaded, its piece goes and this one comes back, so a
+configuration that advises a position the event wiring also uses does not unwire the hook
+for the rest of the session.")
 
 (defvar *advised-originals* (make-hash-table :test #'eq)
   "The function each advised symbol had when its dispatcher was installed.")
@@ -218,11 +260,11 @@ called inside a handler that logs and continues.  The count is what a test reads
            (before (remove-if-not (lambda (entry) (eq (car entry) :before)) entries))
            (after (remove-if-not (lambda (entry) (eq (car entry) :after)) entries))
            (around (find :around entries :key #'car)))
-      (dolist (entry before) (apply (cdr entry) arguments))
+      (dolist (entry before) (apply (cddr entry) arguments))
       (let ((values (if around
-                        (multiple-value-list (apply (cdr around) original arguments))
+                        (multiple-value-list (apply (cddr around) original arguments))
                         (multiple-value-list (apply original arguments)))))
-        (dolist (entry after) (apply (cdr entry) arguments))
+        (dolist (entry after) (apply (cddr entry) arguments))
         (values-list values)))))
 
 (defun advise (symbol position function)
@@ -244,9 +286,93 @@ never run, and a silent no-op is the worst way to find that out."
   (unless (gethash symbol *advice*)
     (setf (gethash symbol *advised-originals*) (symbol-function symbol))
     (setf (symbol-function symbol) (make-advice-dispatcher symbol)))
+  (let ((previous (find position (gethash symbol *advice*) :key #'car)))
+    (when (and previous
+               (eq (second previous) :core)
+               (not (eq *extension-context* :core)))
+      (setf (gethash (cons symbol position) *displaced-advice*) previous)))
   (setf (gethash symbol *advice*)
-        (acons position function (remove position (gethash symbol *advice*) :key #'car)))
+        (acons position (cons *extension-context* function)
+               (remove position (gethash symbol *advice*) :key #'car)))
   symbol)
+
+(defun reinstall-core-advice ()
+  "Re-install the compositor's own advice, so a displaced position is wrapped again.
+
+Called after an unload or a configuration reload has removed its advice: a file that
+advised the same position as the event wiring takes precedence while it is loaded, and the
+wiring comes back when it is not.  Returns how many pieces were installed."
+  (let ((*extension-context* :core)
+        (count 0))
+    (dolist (triple *core-advice*)
+      (destructuring-bind (symbol position function) triple
+        (advise symbol position function)
+        (incf count)))
+    count))
+
+(defun unadvise-context (context)
+  "Remove every piece of advice CONTEXT installed; returns how many went.
+
+A position whose piece replaced a core one gets the core piece back, so unloading a
+plugin or reloading a file cannot unwrap the event wiring; a symbol whose advice is all
+gone gets its original function back."
+  (let ((removed 0))
+    (dolist (symbol (loop for symbol being the hash-keys of *advice* collect symbol))
+      (let ((entries (gethash symbol *advice*))
+            (kept '()))
+        (dolist (entry entries)
+          (if (eq (second entry) context)
+              (progn
+                (incf removed)
+                (let ((displaced (gethash (cons symbol (car entry)) *displaced-advice*)))
+                  (when displaced
+                    (push displaced kept)
+                    (remhash (cons symbol (car entry)) *displaced-advice*))))
+              (push entry kept)))
+        (setf kept (nreverse kept))
+        (cond
+          ((and entries (null kept))
+           (let ((original (gethash symbol *advised-originals*)))
+             (when original (setf (symbol-function symbol) original))
+             (remhash symbol *advised-originals*)
+             (remhash symbol *advice*)))
+          ((plusp (- (length entries) (length kept)))
+           (setf (gethash symbol *advice*) kept)))))
+    removed))
+
+(defun remove-hooks-with-context (context)
+  "Remove every hook function CONTEXT added from every hook; returns how many went."
+  (let ((removed 0))
+    (dolist (variable +hook-variables+)
+      (let ((owners (gethash variable *hook-contexts*)))
+        (dolist (function (copy-list (symbol-value variable)))
+          (when (eq (cdr (assoc function owners :test #'eq)) context)
+            (setf (symbol-value variable)
+                  (remove function (symbol-value variable) :test #'eq)
+                  owners (remove function owners :key #'car :test #'eq))
+            (incf removed)))
+        (setf (gethash variable *hook-contexts*) owners)))
+    removed))
+
+(defun clear-extension (context)
+  "Remove the hooks, advice and (for a plugin) commands CONTEXT installed.
+
+A configuration's generations are lists, not packages, so its commands stay: a definition
+the new file no longer contains staying is D140's asymmetry.  A plugin's commands are
+removed with it, because the function they name is going away with the package.  Returns
+how many things were removed."
+  (let ((removed (+ (remove-hooks-with-context context)
+                    (unadvise-context context))))
+    (when (typep context 'package)
+      (let ((before (length coppice::*user-commands*)))
+        (setf coppice::*user-commands*
+              (remove-if (lambda (entry)
+                           (let ((function (getf (rest entry) :function)))
+                             (and (symbolp function)
+                                  (eq (symbol-package function) context))))
+                         coppice::*user-commands*))
+        (incf removed (- before (length coppice::*user-commands*)))))
+    removed))
 
 (defun unadvise (symbol)
   "Remove every piece of advice from SYMBOL and give its original function back.
@@ -265,9 +391,13 @@ Returns SYMBOL; a symbol with no advice is left alone."
 (defvar *plugin-path* nil
   "The directory LOAD-PLUGIN reads from, or NIL for XDG-CONFIG-HOME/coppice/plugins.")
 
+(defun plugin-package-name (name)
+  "The name of the package a plugin called NAME is loaded into, as a string."
+  (format nil "COPPICE.PLUGIN/~A" (string-upcase (string name))))
+
 (defun plugin-package (name)
   "The package a plugin called NAME is loaded into, made if it does not exist."
-  (let ((package-name (format nil "COPPICE.PLUGIN/~A" (string-upcase (string name)))))
+  (let ((package-name (plugin-package-name name)))
     (or (find-package package-name)
         (make-package package-name :use '(:cl :coppice.config :coppice.init)))))
 
@@ -292,13 +422,30 @@ name should be heard about when the session starts rather than at the first key 
                                 (pathname directory))))
     (unless (probe-file path)
       (error "LOAD-PLUGIN: ~S does not exist" (namestring path)))
-    (let ((*package* (plugin-package name))
-          (*config-file* path)
-          (*read-eval* nil)
-          (*compile-verbose* nil)
-          (*load-verbose* nil))
+    (let* ((package (plugin-package name))
+           (*package* package)
+           (*extension-context* package)
+           (*config-file* path)
+           (*read-eval* nil)
+           (*compile-verbose* nil)
+           (*load-verbose* nil))
       (load path :verbose nil :print nil))
     path))
+
+(defun plugin-unload (name)
+  "Unload the plugin NAME: its hooks, advice, commands and package; returns true.
+
+Everything the compositor consults by name goes: the functions it put in hooks, the
+positions it advised, the commands it registered and the package itself.  Definitions it
+made that nobody registered stay in the image -- deleting a package cannot undo a defclass
+or a defun, and a layout it registered stays in the registry -- which is the same asymmetry
+a reload has (D140).  Signals an error for a plugin that is not loaded."
+  (let ((package (find-package (plugin-package-name name))))
+    (unless package
+      (error "PLUGIN-UNLOAD: plugin ~S is not loaded" name))
+    (clear-extension package)
+    (delete-package package)
+    t))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Evaluation
@@ -339,18 +486,29 @@ A condition while reading or evaluating is reported as a CONFIG-ERROR naming the
 unless *DEBUG-CONFIG* is true, in which case it is signalled as it is so a terminal drops
 into the debugger at the failing form.  Nothing is applied here; APPLY-CONFIG is the step
 that does."
-  (handler-case
-      (multiple-value-bind (forms file) (eval-config-file path)
-        (check-config-forms forms nil file :known-workspaces known-workspaces))
-    (config-error (condition) (error condition))
-    (error (condition)
-      (if *debug-config*
-          (error condition)
-          (error 'config-error
-                 :detail (format nil "~A while evaluating the configuration"
-                                 (type-of condition))
-                 :file (namestring (pathname path))
-                 :form (format nil "~A" condition))))))
+  (let ((*extension-context* (list :config (gensym "CONFIG-"))))
+    (handler-case
+        (multiple-value-bind (forms file) (eval-config-file path)
+          (let ((config (check-config-forms forms nil file
+                                            :known-workspaces known-workspaces)))
+            ;; The file is good: the previous load's hooks and advice go, so a reload
+            ;; that repeats an ADD-HOOK has one copy of it, not one per load.
+            (when *active-config-context*
+              (clear-extension *active-config-context*))
+            (setf *active-config-context* *extension-context*)
+            config))
+      (config-error (condition) (error condition))
+      (error (condition)
+        ;; A file that did not load leaves its hooks behind otherwise; its definitions
+        ;; and advice stay, because code applies as it is evaluated (D183).
+        (ignore-errors (clear-extension *extension-context*))
+        (if *debug-config*
+            (error condition)
+            (error 'config-error
+                   :detail (format nil "~A while evaluating the configuration"
+                                   (type-of condition))
+                   :file (namestring (pathname path))
+                   :form (format nil "~A" condition)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Wiring the hooks to the events
@@ -365,23 +523,29 @@ that does."
 ;; the one place a group forgets a window.
 
 (defun install-event-advice ()
-  "Advise the four event points the hooks listen on, once."
-  (advise 'cf:on-new-toplevel :after
-          (lambda (compositor surface)
-            (run-hooks *window-mapped-hook* surface compositor)))
-  (advise 'cf:focus-surface :after
-          (lambda (compositor surface)
-            (run-hooks *focus-changed-hook* surface compositor)))
-  (advise 'coppice:switch-workspace :around
-          (lambda (original &rest arguments)
-            (let ((group (apply original arguments)))
-              (run-hooks *workspace-switched-hook* group
-                         (and (boundp 'coppice:*compositor*) coppice:*compositor*))
-              group)))
-  (advise 'coppice::workspace-remove-window :before
-          (lambda (workspace window)
-            (declare (ignore workspace))
-            (run-hooks *window-closed-hook* window))))
+  "Advise the four event points the hooks listen on, once.
+
+The triples are kept on *CORE-ADVICE* so that a configuration or plugin which advises the
+same position can be unloaded without leaving the event wiring unwrapped."
+  (setf *core-advice*
+        (list (list 'cf:on-new-toplevel :after
+                    (lambda (compositor surface)
+                      (run-hooks *window-mapped-hook* surface compositor)))
+              (list 'cf:focus-surface :after
+                    (lambda (compositor surface)
+                      (run-hooks *focus-changed-hook* surface compositor)))
+              (list 'coppice:switch-workspace :around
+                    (lambda (original &rest arguments)
+                      (let ((group (apply original arguments)))
+                        (run-hooks *workspace-switched-hook* group
+                                   (and (boundp 'coppice:*compositor*)
+                                        coppice:*compositor*))
+                        group)))
+              (list 'coppice::workspace-remove-window :before
+                    (lambda (workspace window)
+                      (declare (ignore workspace))
+                      (run-hooks *window-closed-hook* window)))))
+  (reinstall-core-advice))
 
 (install-event-advice)
 

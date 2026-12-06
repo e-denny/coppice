@@ -84,7 +84,9 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
                       coppice.init:*window-closed-hook*
                       coppice.init:*workspace-switched-hook*
                       coppice.init:*focus-changed-hook*))
-    (setf (symbol-value variable) nil)))
+    (setf (symbol-value variable) nil))
+  (clrhash coppice.init::*hook-contexts*)
+  (setf coppice.init::*active-config-context* nil))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The file is code
@@ -575,3 +577,63 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
                        (coppice:current-config compositor))
                   :key #'coppice:config-binding-key :test #'string=)
             "and the session runs the new binding")))))
+
+;;; ---------------------------------------------------------------------------
+;;; Unloading a plugin, and a reload that does not duplicate its hooks
+;;;
+;;; A plugin installs hooks, advice and commands under its own package, which is what
+;;; lets an unload remove exactly them; a reload's hooks are new function objects, so
+;;; they are installed under a fresh generation and the previous one is removed.
+
+(deftest a-plugin-can-be-unloaded
+  (with-test-directory (directory)
+    (write-file (merge-pathnames "poked.lisp" directory)
+                "(defvar *pokes* 0)
+(define-command poke ()
+  \"Poke once.\"
+  (incf *pokes*))
+(add-hook *startup-hook*
+          (lambda (compositor) (declare (ignore compositor)) (incf *pokes*)))
+(advise 'coppice::workspace-names :after
+        (lambda (&rest arguments) (declare (ignore arguments)) (incf *pokes*)))")
+    (let* ((coppice.init:*plugin-path* directory)
+           (package (progn (coppice.init:load-plugin "poked")
+                           (find-package "COPPICE.PLUGIN/POKED")))
+           (pokes (find-symbol "*POKES*" package))
+           (poke (symbol-function (find-symbol "POKE" package))))
+      (ok (find "POKE" (coppice:commands)
+                :key (lambda (command) (getf command :name)) :test #'string=)
+          "the plugin's command is registered")
+      (ok (= 1 (length coppice.init:*startup-hook*))
+          "and its hook is installed")
+      (funcall poke)
+      (coppice::workspace-names 3)
+      (ok (= 2 (symbol-value pokes))
+          "the command and the advice both ran")
+      (ok (coppice.init:plugin-unload "poked")
+          "the plugin unloads")
+      (ok (null (find "POKE" (coppice:commands)
+                      :key (lambda (command) (getf command :name)) :test #'string=))
+          "its command is gone")
+      (ok (null coppice.init:*startup-hook*)
+          "its hook is gone")
+      (coppice::workspace-names 3)
+      (ok (= 2 (symbol-value pokes))
+          "and its advice no longer runs")
+      (ok (null (find-package "COPPICE.PLUGIN/POKED"))
+          "the package is deleted")
+      (ok (signals (coppice.init:plugin-unload "poked"))
+          "unloading it twice is an error"))))
+
+(deftest a-reload-does-not-duplicate-the-configuration-s-hooks
+  (with-test-directory (directory)
+    (let ((path (write-file
+                 (merge-pathnames "init.lisp" directory)
+                 "(add-hook *startup-hook*
+          (lambda (compositor) (declare (ignore compositor))))")))
+      (with-coppice-session (compositor :config-path path)
+        (ok (= 1 (length coppice.init:*startup-hook*))
+            "the file's hook is installed once")
+        (coppice:reload-config compositor)
+        (ok (= 1 (length coppice.init:*startup-hook*))
+            "and a reload replaces it rather than adding a second copy")))))

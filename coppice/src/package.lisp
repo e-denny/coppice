@@ -469,7 +469,9 @@ on a VT -- and START/STOP own the lifetime of both.")
   (:import-from #:coppice
                 #:check-config-forms
                 #:check-config
-                #:config-error)
+                #:config-error
+                #:define-command
+                #:commands)
   (:import-from #:coppice.config
                 #:read-config-file)
   (:documentation
@@ -499,8 +501,12 @@ forms it recorded.  Everything else here is what a configuration file may call."
    #:unadvise
    #:advised-p
    #:load-plugin
+   #:plugin-unload
    #:*plugin-path*
-   #:plugin-package))
+   #:plugin-package
+   #:plugin-package-name
+   #:define-command
+   #:commands))
 
 (defpackage #:coppice-user
   (:use #:cl #:coppice.config)
@@ -510,7 +516,7 @@ forms it recorded.  Everything else here is what a configuration file may call."
                 #:record-section
                 #:add-hook #:remove-hook #:run-hooks
                 #:advise #:unadvise #:advised-p
-                #:load-plugin #:*plugin-path*
+                #:load-plugin #:plugin-unload #:*plugin-path*
                 #:*startup-hook* #:*config-reloaded-hook*
                 #:*window-mapped-hook* #:*window-closed-hook*
                 #:*workspace-switched-hook* #:*focus-changed-hook*)
