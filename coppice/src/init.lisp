@@ -419,7 +419,11 @@ COMPOSITOR's remembered CONFIG becomes the new one, a layout and the decorations
 recomputed, and *CONFIG-RELOADED-HOOK* sees the new CONFIG.  Returns it."
   (let ((config (load-config path :known-workspaces known-workspaces)))
     (when config
-      (coppice:apply-config compositor config)
+      ;; The configuration in force is the comparison: a section the new file did not
+      ;; change is not reapplied, so a reload that edits one binding leaves the region
+      ;; tree, the idle clock and every window where they were.
+      (coppice:apply-config compositor config
+                            :previous (coppice:current-config compositor))
       (run-hooks *config-reloaded-hook* compositor config))
     config))
 

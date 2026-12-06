@@ -304,6 +304,7 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:region . region-name)
             (:workspace . group-name)
             (:float . boolean)
+            (:reapply . boolean)
             (:layout . layout-form)
             ,@*layout-keys*
             ,@*decoration-keys*))
@@ -1214,6 +1215,7 @@ for anything the schema does not allow."
                    :region (getf options :region)
                    :workspace workspace
                    :float (getf options :float)
+                   :reapply (and (getf options :reapply) t)
                    :decoration (decoration-options options)
                    :spec (merged-layout-spec (getf options :layout) options
                                              section-name file line))))
@@ -1430,18 +1432,23 @@ OUTPUTS is the same three things per (output ...) block, each a plist of :NAME, 
 :REGIONS, :TREE and :GROUP-LAYOUTS: a file describes every output with one tree, or each
 output with its own, never both.  RULES is the list of
 window rules in file order, each a plist of :APP-ID, :TITLE, :REGION, :WORKSPACE,
-:FLOAT, :DECORATION and :SPEC, where :APP-ID and :TITLE are what the rule matches,
-:SPEC is the layout it gives the destination group and :DECORATION is the chrome it
-overrides.  LAYER-RULES is the list of layer rules in file order, each a plist of
+:FLOAT, :REAPPLY, :DECORATION and :SPEC, where :APP-ID and :TITLE are what the rule
+matches, :SPEC is the layout it gives the destination group, :DECORATION is the chrome
+it overrides and :REAPPLY says whether applying the file moves a window that already
+exists.  LAYER-RULES is the list of layer rules in file order, each a plist of
 :NAMESPACE and :LAYER: a layer surface whose namespace matches is drawn in that layer.
 DECORATION is the (decoration ...) section's checked plist, or NIL for the
 built-in plain default.  BINDINGS is a list of checked binding objects, in file
 order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
 
 (defstruct (config-binding (:constructor make-config-binding
-                              (key modifiers function description)))
-  "One checked binding: KEY with MODIFIERS runs FUNCTION, described by DESCRIPTION."
-  key modifiers function description)
+                              (key modifiers function description source)))
+  "One checked binding: KEY with MODIFIERS runs FUNCTION, described by DESCRIPTION.
+
+SOURCE is the action form as the file wrote it.  It exists so a reload can tell an
+unchanged binding from a changed one: the function is a fresh closure every load, which
+is never EQ to the last one, while the form is data and compares."
+  key modifiers function description source)
 
 (defun workspace-names (count)
   "The default names of COUNT workspaces, as strings: \"1\" through \"N\"."
@@ -1651,7 +1658,8 @@ and the referential checks are therefore the same code in both cases."
                         (push (make-config-binding
                                key modifiers
                                (lambda () (apply function (append arguments keys)))
-                               (getf section :description))
+                               (getf section :description)
+                               (third form))
                               bindings))))))
         ;; An output is described one way: the whole file's one tree, or a block of its
         ;; own.  A file that did both would leave the top-level tree describing outputs
@@ -1915,8 +1923,54 @@ chrome behaves as it did before there was any.  Returns a DECORATION."
       (apply #'make-decoration plist)
       +plain-decoration+))
 
-(defun apply-config (compositor config)
-  "Apply CONFIG to COMPOSITOR and return COMPOSITOR.
+(defun config-binding-signatures (config)
+  "CONFIG's bindings as the forms that made them, for an unchanged-file comparison."
+  (and config (mapcar #'config-binding-source (config-bindings config))))
+
+(defun config-tree-signature (config)
+  "CONFIG's region-tree inputs: the regions, the tree and each output's block."
+  (and config (list (config-regions config) (config-region-tree config)
+                    (config-outputs config))))
+
+(defun config-layout-signature (config)
+  "CONFIG's layout inputs: every section a group's layout can come from."
+  (and config (list (config-default-layout config)
+                    (config-workspace-layouts config)
+                    (config-group-layouts config)
+                    (config-outputs config)
+                    (config-regions config))))
+
+(defun reapply-window-rules (compositor)
+  "Move existing windows where a (rule ... :reapply t) says they belong.
+
+A rule is about where a new window goes, which is why applying a configuration does not
+move the windows already on screen; :REAPPLY is the exception the file asks for, and it
+is the same placement a launch gets (region, group, layout and float), so a reload that
+tightens a rule can pull the window it is about into place.  Minimized and hidden
+windows are not in a group's window list and are left where they are.  Returns how many
+windows were moved."
+  (let ((moved 0)
+        (windows '()))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (leaf (region-leaves (first (output-regions output))))
+        (dolist (group (coerce (region-groups leaf) 'list))
+          (dolist (window (workspace-windows group))
+            (pushnew window windows :test #'eq)))))
+    (dolist (window windows)
+      (let ((rule (matching-rule window compositor)))
+        (when (and rule (getf rule :reapply))
+          (multiple-value-bind (region group) (rule-destination compositor rule)
+            (when (and region group)
+              (let ((spec (getf rule :spec)))
+                (when spec (setf (workspace-layout group) (layout-from-spec spec))))
+              (assign-client :client window :region region :group group
+                             :float (getf rule :float) :focus nil
+                             :compositor compositor)
+              (incf moved))))))
+    moved))
+
+(defun apply-config (compositor config &key previous)
+  "Apply CONFIG to COMPOSITOR and return COMPOSITOR; PREVIOUS is what was in force.
 
 The compositor's default bindings are reinstalled first, then the configuration's
 bindings are added on top, so removing a configuration binding restores the default it
@@ -1928,63 +1982,95 @@ a (group ...) for that group, else a (workspace-layout ...) for its name, else t
 one.  The windows are laid out again and a frame is requested.  The configuration's
 window rules are stored on the compositor, where ON-NEW-TOPLEVEL reads them: a rule is
 about where a new window goes, so applying a configuration does not move the windows
-already on screen.  CONFIG may be NIL, which
+already on screen unless the rule says :REAPPLY T (REAPPLY-WINDOW-RULES).
+
+A reload passes the configuration that was in force as PREVIOUS, and a section that did
+not change is not reapplied: bindings are compared by their forms, the tree by its
+sections, the layouts by theirs, the layer rules and the idle policy by value.  That is
+what keeps a reload that edits one binding from rebuilding the region tree, restarting
+the idle clock or re-flowing a window, and it is why the bindings remember the form that
+made them.  CONFIG may be NIL, which
 restores the default bindings and layouts; it does not take a region tree away, because
 the tree is structure and structure belongs to the file (D143) -- going back to one
 region means applying a file that says so.  The bindings this function installed are
 remembered on the compositor, which is what lets a later application remove exactly
 them."
-  (dolist (binding (compositor-config-bindings compositor))
-    (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))
-  (setf (compositor-config-bindings compositor) nil)
-  ;; A decoration's font may have changed, and the shaped-text cache is keyed by
-  ;; font, so this is memory rather than correctness: the old font's rasters are
-  ;; no longer reachable by any title.
-  (text:clear-cache)
-  (install-keybindings compositor)
-  (when (and config (or (config-region-tree config) (config-outputs config)))
-    (install-region-tree compositor config))
-  (let ((default (and config (config-default-layout config))))
-    (dolist (output (compositor-outputs compositor))
-      (dolist (region (region-leaves (first (output-regions output))))
-        (let ((description (and config (config-output-region config output
-                                                             (region-name region)))))
-          (dolist (group (coerce (region-groups region) 'list))
-            (setf (workspace-layout group)
-                  (layout-from-spec
-                   (or (and config (config-group-layout-spec config output region group))
-                       (and config (config-workspace-layout-spec config group))
-                       (and description (getf description :spec))
-                       default
-                       (list :type :master)))))))))
-  (when config
-    (dolist (binding (config-bindings config))
-      (cf:add-keybinding compositor (config-binding-key binding)
-                         (config-binding-function binding)
-                         :modifiers (config-binding-modifiers binding)
-                         :description (config-binding-description binding))
-      (push (cons (config-binding-key binding) (config-binding-modifiers binding))
-            (compositor-config-bindings compositor))))
-  (setf (compositor-config compositor) config
-        (compositor-rules compositor) (and config (config-rules config))
-        (compositor-layer-rules compositor) (and config (config-layer-rules config))
-        (compositor-decoration compositor)
-        (make-decoration-from-config (and config (config-decoration config))))
-  ;; The idle policy is the one section whose effect is a timer rather than a value:
-  ;; installing it restarts the idle clock, and a configuration without an (idle ...)
-  ;; section stops the timer, because a session that did not ask to lock must not.
-  (let ((idle (and config (config-idle config))))
-    (cf:set-idle-policy compositor
-                        :timeout (getf idle :timeout)
-                        :blank (getf idle :blank))
-    (setf (compositor-lock-command compositor) (getf idle :lock-command)))
-  ;; A layer rule can move an existing surface between layers, which changes both the
-  ;; stacking and the area the exclusive zones reserve, so the layers are arranged
-  ;; again before the layout reads the area.
-  (cf:arrange-layer-surfaces compositor)
-  (sync-usable-area compositor)
-  (apply-layout compositor)
-  compositor)
+  (let ((bindings-changed
+          (not (and config previous
+                    (equal (config-binding-signatures config)
+                           (config-binding-signatures previous)))))
+        (tree-changed
+          (not (and config previous
+                    (equal (config-tree-signature config)
+                           (config-tree-signature previous)))))
+        (layouts-changed
+          (not (and config previous
+                    (equal (config-layout-signature config)
+                           (config-layout-signature previous)))))
+        (layers-changed
+          (not (and config previous
+                    (equal (config-layer-rules config)
+                           (config-layer-rules previous)))))
+        (idle-changed
+          (not (and config previous
+                    (equal (config-idle config) (config-idle previous))))))
+    ;; A decoration's font may have changed, and the shaped-text cache is keyed by
+    ;; font, so this is memory rather than correctness: the old font's rasters are
+    ;; no longer reachable by any title.
+    (text:clear-cache)
+    (when bindings-changed
+      (dolist (binding (compositor-config-bindings compositor))
+        (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))
+      (setf (compositor-config-bindings compositor) nil)
+      (install-keybindings compositor)
+      (when config
+        (dolist (binding (config-bindings config))
+          (cf:add-keybinding compositor (config-binding-key binding)
+                             (config-binding-function binding)
+                             :modifiers (config-binding-modifiers binding)
+                             :description (config-binding-description binding))
+          (push (cons (config-binding-key binding) (config-binding-modifiers binding))
+                (compositor-config-bindings compositor)))))
+    (when (and config tree-changed)
+      (when (or (config-region-tree config) (config-outputs config))
+        (install-region-tree compositor config)))
+    (when (or (not previous) layouts-changed)
+      (let ((default (and config (config-default-layout config))))
+        (dolist (output (compositor-outputs compositor))
+          (dolist (region (region-leaves (first (output-regions output))))
+            (let ((description (and config (config-output-region config output
+                                                                 (region-name region)))))
+              (dolist (group (coerce (region-groups region) 'list))
+                (setf (workspace-layout group)
+                      (layout-from-spec
+                       (or (and config (config-group-layout-spec config output region group))
+                           (and config (config-workspace-layout-spec config group))
+                           (and description (getf description :spec))
+                           default
+                           (list :type :master))))))))))
+    (setf (compositor-config compositor) config
+          (compositor-rules compositor) (and config (config-rules config))
+          (compositor-layer-rules compositor) (and config (config-layer-rules config))
+          (compositor-decoration compositor)
+          (make-decoration-from-config (and config (config-decoration config))))
+    ;; The idle policy is the one section whose effect is a timer rather than a value:
+    ;; installing it restarts the idle clock, and a configuration without an (idle ...)
+    ;; section stops the timer, because a session that did not ask to lock must not.
+    (when idle-changed
+      (let ((idle (and config (config-idle config))))
+        (cf:set-idle-policy compositor
+                            :timeout (getf idle :timeout)
+                            :blank (getf idle :blank))
+        (setf (compositor-lock-command compositor) (getf idle :lock-command))))
+    ;; A layer rule can move an existing surface between layers, which changes both the
+    ;; stacking and the area the exclusive zones reserve, so the layers are arranged
+    ;; again before the layout reads the area.
+    (when (or (not previous) layers-changed tree-changed)
+      (cf:arrange-layer-surfaces compositor))
+    (sync-usable-area compositor)
+    (reapply-window-rules compositor)
+    (apply-layout compositor)
+    compositor))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Queries and the command line's check

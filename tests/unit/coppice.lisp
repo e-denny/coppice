@@ -3133,3 +3133,50 @@ in the process table."))
           (ok (eq surface (coppice:scratchpad-toggle compositor))
               "and it comes back on whichever group is showing now")
           (ok (member surface (coppice:workspace-windows first))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Rules that reapply
+;;;
+;;; A rule is about where a new window goes; :REAPPLY is the file asking for the windows
+;;; that are already there to be put where the rule says, which is what a reload of a
+;;; rule that got stricter needs.
+
+(defun apply-config-text (compositor text)
+  "A configuration checked from TEXT and applied to COMPOSITOR; returns the CONFIG.
+
+The file lives in a throwaway directory and names workspaces 1 to 3, which is what the
+tests below create."
+  (let* ((directory (make-test-directory))
+         (path (merge-pathnames "init.lisp" directory)))
+    (with-open-file (out path :direction :output :if-exists :supersede
+                              :if-does-not-exist :create)
+      (write-string text out))
+    (let ((config (coppice:parse-config path :known-workspaces '("1" "2" "3"))))
+      (unwind-protect
+           (progn (coppice:apply-config compositor config) config)
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+
+(deftest a-rule-with-reapply-moves-a-window-that-is-already-there
+  (with-coppice (compositor :workspace-count 3)
+    (multiple-value-bind (surface node) (fake-window compositor :app-id "editor")
+      (declare (ignore node))
+      (apply-config-text compositor
+                         "(rule :app-id \"editor\" :workspace \"2\" :reapply t)")
+      (ok (member surface (coppice:workspace-windows
+                           (coppice:workspace-named "2" compositor)))
+          "the rule moved the window that was already on screen")
+      (ok (not (member surface (coppice:workspace-windows
+                                (coppice:workspace-named "1" compositor))))
+          "and it is no longer in the group it started in"))))
+
+(deftest a-rule-without-reapply-leaves-the-window-alone
+  (with-coppice (compositor :workspace-count 3)
+    (multiple-value-bind (surface node) (fake-window compositor :app-id "editor")
+      (declare (ignore node))
+      (apply-config-text compositor "(rule :app-id \"editor\" :workspace \"2\")")
+      (ok (member surface (coppice:workspace-windows
+                           (coppice:workspace-named "1" compositor)))
+          "the window stays where it was")
+      (ok (not (member surface (coppice:workspace-windows
+                                (coppice:workspace-named "2" compositor))))
+          "because the rule is about the next window, not this one"))))

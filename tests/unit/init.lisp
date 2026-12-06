@@ -478,3 +478,44 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
         (ok (search "SET-VOLUME" (or (coppice:config-error-detail condition) "")
                     :test #'char-equal)
             "an option the command did not declare is refused")))))
+
+;;; ---------------------------------------------------------------------------
+;;; A reload applies the sections that changed and nothing else
+;;;
+;;; The doc promises that changing one binding does not rebuild the tree or restart the
+;;; idle clock; the test is the object identity of the region and the group.
+
+(deftest a-reload-that-changes-a-binding-does-not-rebuild-the-tree
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(bind \"Super+a\" (quit))")))
+      (with-coppice-session (compositor :config-path path)
+        (let* ((region (first (coppice:output-regions (coppice:focused-output compositor))))
+               (groups (coerce (coppice:region-groups region) 'list)))
+          (write-file path "(bind \"Super+b\" (quit))")
+          (coppice:reload-config compositor)
+          (let ((new-region (first (coppice:output-regions
+                                    (coppice:focused-output compositor)))))
+            (ok (eq region new-region)
+                "a binding-only reload keeps the region tree")
+            (ok (equal groups (coerce (coppice:region-groups new-region) 'list))
+                "and the group objects in it")))))))
+
+(deftest a-reload-that-changes-the-layout-applies-the-new-one
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(layout :default :dwindle)")))
+      (with-coppice-session (compositor :config-path path)
+        (let* ((region (first (coppice:output-regions (coppice:focused-output compositor))))
+               (group (first (coerce (coppice:region-groups region) 'list))))
+          (ok (eq :dwindle (coppice:layout-name (coppice:workspace-layout group)))
+              "the session starts on the configured layout")
+          (write-file path "(layout :default :master)")
+          (coppice:reload-config compositor)
+          (ok (eq group (first (coerce (coppice:region-groups
+                                        (first (coppice:output-regions
+                                                (coppice:focused-output compositor))))
+                                       'list)))
+              "the group is the object that was there")
+          (ok (eq :master (coppice:layout-name (coppice:workspace-layout group)))
+              "with the layout the new file names"))))))
