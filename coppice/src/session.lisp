@@ -86,6 +86,108 @@ that crashed on an unanswerable switch request would lose the screen for good."
               :description (format nil "switch to VT ~D" vt))))
   compositor)
 
+;;; ---------------------------------------------------------------------------
+;;; Watching the configuration file
+;;; ---------------------------------------------------------------------------
+;;
+;; A session with a configuration file watches it: SIGHUP reloads on demand, and a
+;; one-second poll notices an edit.  The poll is a write-date comparison rather than
+;; inotify, because a date is one stat per second while inotify is a descriptor, a watch
+;; set and an event queue for the same answer.  Both triggers run in the reactor, between
+;; messages, so neither touches the model from a signal context.
+
+(defparameter *config-poll-interval* 1.0
+  "How often a running session asks whether its configuration file changed, in seconds.")
+
+(defun config-watch-path (compositor)
+  "The configuration file COMPOSITOR is running, or NIL when it has none."
+  (let ((config (current-config compositor)))
+    (and config (config-path config))))
+
+(defun reload-config-from-watch (compositor path)
+  "Reload COMPOSITOR's configuration from PATH, reporting a failure as a value.
+
+A file that does not validate must not take the session with it: the error is logged and
+the previous configuration stays in force.  Returns true when the new file was applied."
+  (handler-case
+      (progn
+        (coppice.init:reload-config-for
+         compositor path
+         :known-workspaces (workspace-names (length (workspaces))))
+        t)
+    (error (condition)
+      (srv:log-message :warn "config: ~A was not applied: ~A"
+                       (namestring path) condition)
+      nil)))
+
+(defun poll-config-file (compositor)
+  "Reload COMPOSITOR's configuration when the file has changed since the last look.
+
+The date is remembered before the attempt, so a file that does not validate is reported
+once rather than every second; editing it again gives it a new date and another try.
+Returns true when a reload was applied, NIL when nothing changed or the file was
+refused."
+  (let ((path (config-watch-path compositor)))
+    (when path
+      (let ((date (ignore-errors (file-write-date path))))
+        (unless (eql date (compositor-config-watch-date compositor))
+          (setf (compositor-config-watch-date compositor) date)
+          (when (reload-config-from-watch compositor path)
+            (srv:log-message :info "config: reloaded after a change on disk")
+            t))))))
+
+(defun reload-on-sighup (compositor)
+  "Reload COMPOSITOR's configuration on SIGHUP; returns true when one was applied.
+
+A session with no configuration file says so once and does nothing; a file that does not
+validate is logged and the session keeps what it had.  This is what the signal handler
+runs, and what a test calls instead of signalling the process."
+  (let ((path (config-watch-path compositor)))
+    (if path
+        (let ((applied (reload-config-from-watch compositor path)))
+          (when applied (srv:log-message :info "config: reloaded on SIGHUP"))
+          applied)
+        (progn
+          (srv:log-message :info
+                           "config: SIGHUP, but this session has no configuration file")
+          nil))))
+
+(defun install-config-watch (session)
+  "Arrange SIGHUP and the file poll for SESSION; returns SESSION.
+
+The handler and the timer live in the session's reactor, so both are safe points like
+any other command; a session without a configuration file gets the SIGHUP handler (which
+says there is nothing to reload) and no timer."
+  (let* ((compositor (session-compositor session))
+         (reactor (srv:display-reactor (cf:compositor-display compositor)))
+         (path (config-watch-path compositor)))
+    (reactor:add-signal-handler
+     reactor (list ffi:+sighup+)
+     :on-signal (lambda (message signal)
+                  (declare (ignore message signal))
+                  (reload-on-sighup compositor)))
+    (when path
+      (setf (compositor-config-watch-date compositor)
+            (ignore-errors (file-write-date path))
+            (compositor-config-watch-timer compositor)
+            (reactor:add-timer reactor *config-poll-interval*
+                               (lambda (timer)
+                                 (declare (ignore timer))
+                                 (poll-config-file compositor))
+                               :repeat *config-poll-interval*)))
+    session))
+
+(defun stop-config-watch (session)
+  "Take SESSION's configuration timer out of its reactor; returns SESSION."
+  (let* ((compositor (session-compositor session))
+         (timer (compositor-config-watch-timer compositor)))
+    (when timer
+      (reactor:cancel-timer (srv:display-reactor
+                             (cf:compositor-display compositor))
+                            timer)
+      (setf (compositor-config-watch-timer compositor) nil)))
+  session)
+
 (defun start (&key (mode :headless)
                    width height (scale 1) (workspace-count 9)
                    (grouping :desktops) (lifecycle :fixed) (minimum 1)
@@ -241,6 +343,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
       ;; Startup hooks run once the session can draw and its configuration is in force:
       ;; a hook that maps a window or reads a workspace should see both.
       (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
+      (install-config-watch session)
       session)))
 
 (defun advance (session &key (timeout 0.05))
@@ -307,6 +410,7 @@ twice finds the work already done."
           (seat (session-seat session))
           (nested (session-nested session)))
       (ignore-errors (save-state compositor))
+      (stop-config-watch session)
       (stop-logind-monitor compositor)
       (when input
         (ignore-errors (cf:stop-input input)))

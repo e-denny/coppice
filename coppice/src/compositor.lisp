@@ -135,6 +135,10 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; The list is the source of truth; whether a window is showing is whether it has a
    ;; frame, so there is no second state to forget.
    (scratchpad :initform nil :accessor compositor-scratchpad)
+   ;; The configuration watcher: the write date the last look saw, and the timer that
+   ;; looks.  Both NIL for a session with no configuration file.
+   (config-watch-date :initform nil :accessor compositor-config-watch-date)
+   (config-watch-timer :initform nil :accessor compositor-config-watch-timer)
    ;; The logind subscription: sleep and lock signals from the session manager, or NIL
    ;; when this session has no system bus or no logind session (LOGIND.lisp).
    (logind-monitor :initform nil :accessor compositor-logind-monitor))

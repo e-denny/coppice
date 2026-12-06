@@ -519,3 +519,59 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
               "the group is the object that was there")
           (ok (eq :master (coppice:layout-name (coppice:workspace-layout group)))
               "with the layout the new file names"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Triggers: SIGHUP and a change on disk
+;;;
+;;; Both run in the reactor, between messages, and both report a file that does not
+;;; validate rather than signalling it into the loop.  The write date is set back in the
+;;; tests because a file system stamps seconds and two writes can share one.
+
+(deftest a-configuration-edited-on-disk-is-reloaded-by-the-poll
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(bind \"Super+a\" (quit))")))
+      (with-coppice-session (compositor :config-path path)
+        (ok (coppice::compositor-config-watch-timer compositor)
+            "a session with a configuration file watches it")
+        (let ((old (coppice:current-config compositor)))
+          (write-file path "(bind \"Super+b\" (quit))")
+          (setf (coppice::compositor-config-watch-date compositor) 0)
+          (ok (coppice::poll-config-file compositor)
+              "a changed file is noticed and applied")
+          (ok (not (eq old (coppice:current-config compositor)))
+              "the session is on the new configuration")
+          (ok (find "b" (coppice:config-bindings
+                         (coppice:current-config compositor))
+                    :key #'coppice:config-binding-key :test #'string=)
+              "with the binding the new file names")
+          (ok (null (coppice::poll-config-file compositor))
+              "and the same date is not applied twice"))))))
+
+(deftest a-broken-configuration-on-disk-keeps-the-session-and-is-reported-once
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(bind \"Super+a\" (quit))")))
+      (with-coppice-session (compositor :config-path path)
+        (let ((old (coppice:current-config compositor)))
+          (write-file path "(bind")
+          (setf (coppice::compositor-config-watch-date compositor) 0)
+          (ok (null (coppice::poll-config-file compositor))
+              "a file that does not validate is refused")
+          (ok (eq old (coppice:current-config compositor))
+              "and the session keeps the configuration it had")
+          (ok (null (coppice::poll-config-file compositor))
+              "the refusal is not retried until the file changes again"))))))
+
+(deftest sighup-reloads-the-configuration
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(bind \"Super+a\" (quit))")))
+      (with-coppice-session (compositor :config-path path)
+        (write-file path "(bind \"Super+b\" (quit))")
+        (ok (coppice::reload-on-sighup compositor)
+            "SIGHUP applies the file")
+        (ok (find "b" (coppice:config-bindings
+                       (coppice:current-config compositor))
+                  :key #'coppice:config-binding-key :test #'string=)
+            "and the session runs the new binding")))))

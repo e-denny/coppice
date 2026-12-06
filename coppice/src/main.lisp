@@ -38,10 +38,11 @@
 
 With no mode, coppice nests when WAYLAND_DISPLAY names a live compositor and runs
 headless otherwise.  Alt+Escape quits, Alt+j and Alt+k focus the next and previous
-window, and Alt with a digit from 1 to 9 shows that workspace.  SIGINT, SIGTERM and
-SIGHUP stop the session as Alt+Escape does.  The running image is the control
-surface: attach a REPL and call (COPPICE:WORKSPACES), (COPPICE:SWITCH-WORKSPACE \"2\")
-and the rest.
+window, and Alt with a digit from 1 to 9 shows that workspace.  SIGINT and SIGTERM stop
+the session as Alt+Escape does, and SIGHUP reloads the configuration; a running session
+also reloads when its configuration file changes on disk.  The running image is the
+control surface: attach a REPL and call (COPPICE:WORKSPACES),
+(COPPICE:SWITCH-WORKSPACE \"2\") and the rest.
 ")
 
 (defun parse-size (text)
@@ -144,16 +145,17 @@ for --state-file turns the state file off.  Returns :HELP when --help was given.
       (t (list* :mode (or mode (if (parent-socket-p) :nested :headless)) options)))))
 
 (defun install-stop-signals (session)
-  "Stop SESSION cleanly on SIGINT, SIGTERM and SIGHUP, and return SESSION.
+  "Stop SESSION cleanly on SIGINT and SIGTERM, and return SESSION.
 
-The reactor's signal handler runs inside a cycle, so stopping there is safe: RUN
-returns, the caller's UNWIND-PROTECT gives the screen back, and clients hear about it.
-Signals are how a session started from a script or a terminal ends when nobody is
-there to press Alt+Escape."
+SIGHUP is not a stop signal: it reloads the configuration (SESSION's watcher), which is
+what a person editing the file expects.  The reactor's signal handler runs inside a
+cycle, so stopping there is safe: RUN returns, the caller's UNWIND-PROTECT gives the
+screen back, and clients hear about it.  Signals are how a session started from a script
+or a terminal ends when nobody is there to press Alt+Escape."
   (reactor:add-signal-handler
    (srv:display-reactor
     (cf:compositor-display (session-compositor session)))
-   (list ffi:+sigint+ ffi:+sigterm+ ffi:+sighup+)
+   (list ffi:+sigint+ ffi:+sigterm+)
    :on-signal (lambda (message signal)
                 (declare (ignore message))
                 (srv:log-message :info "coppice: signal ~D, stopping" signal)

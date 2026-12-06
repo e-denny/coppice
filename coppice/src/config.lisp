@@ -1659,7 +1659,8 @@ and the referential checks are therefore the same code in both cases."
                                key modifiers
                                (lambda () (apply function (append arguments keys)))
                                (getf section :description)
-                               (third form))
+                               (list (getf section :key) (getf section :modifiers)
+                                     (third form)))
                               bindings))))))
         ;; An output is described one way: the whole file's one tree, or a block of its
         ;; own.  A file that did both would leave the top-level tree describing outputs
