@@ -253,8 +253,10 @@ What exists:
   connection, and Super+minus shows or hides a scratchpad window kept out of every
   arrangement (D187), and the current group per output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
-  configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`) is *evaluated* Lisp, the way
-  `init.el` is (D141, D183): the sections are macros that record their form, so a file may
+  configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`, else the first
+  `coppice/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in
+  `coppice/config/init.lisp` -- copy it to your home and edit, D190) is *evaluated* Lisp,
+  the way `init.el` is (D141, D183): the sections are macros that record their form, so a file may
   also define functions, compute a section with `record-section`, add hooks
   (`*startup-hook*`, `*window-mapped-hook*`, `*focus-changed-hook*` and three more),
   advise a command, define a command with `(define-command ...)` that a binding may call,

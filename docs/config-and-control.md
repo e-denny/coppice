@@ -173,6 +173,8 @@ is not done is listed in §5.5.
 
 ### 5.1 The file is Lisp, the way init.el is
 
+**Which file.**  A session with no `--config` reads, in order: `$XDG_CONFIG_HOME/coppice/init.lisp` (usually `~/.config/coppice/init.lisp`); the first `coppice/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default); and then the configuration shipped in this tree, `coppice/config/init.lisp` (D190).  The last is a *typical* starting point, not a minimum: a terminal key, nine workspaces with layouts, gaps and rounded borders, window and layer rules, a bar and wallpaper at startup, and an idle policy that locks.  Copy it to `~/.config/coppice/init.lisp` and edit; the built-in defaults (Alt+Escape, Alt+j/k, Alt+1..9) remain underneath whatever the file says.
+
 `init.lisp` is read and evaluated.  That is the whole configuration model: whatever the
 image can do, the file can do -- define a function, redefine one, add a hook, advise a
 command, load a plugin, compute a value.  This is the Emacs arrangement, chosen for the same
@@ -206,8 +208,12 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
   the first frame is presented.  A definition or a binding takes effect on the next event.
 - **`--check-config` reads without evaluating.**  It uses the safe reader: `*READ-EVAL*`
   NIL, every `#` dispatch macro refused, a 512 KiB size cap, 32 levels of nesting, and line
-  numbers.  It checks the syntax and every declarative form it can see, and it says that it
-  did not run the code.  A clean check means the file is well formed, not that it works.
+  numbers.  A top-level form whose head is not a section is code it cannot run, so it is
+  skipped and counted (a `define-command` it sees is registered for the length of the
+  check, so a binding below may name it); a head one or two edits from a section name is
+  still refused as a typo.  It checks the syntax and every declarative form it can see, and
+  it says how many forms it did not check.  A clean check means the file is well formed,
+  not that it works.
 - **A config error at startup is survivable.**  The file is reported, with the form when
   the checker found it, and the session continues on the previous configuration (or the
   defaults), because a compositor that refuses to start over a typo is worse than one that
@@ -269,16 +275,17 @@ defines or loads can do more, and that is the point.
 same exported functions the eval channel uses, so a binding, a script and a REPL call are
 the same code path.
 
-**Implemented so far (D139, D149, D157).**  The safe reader refuses every `#` dispatch macro, caps
-the file at 512 KiB and a form at 32 levels, and reports the line a form starts on.  The
-schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `rule` and `bind`,
-with suggestions for unknown sections and keys and referential checks against the session's
-workspace names and the regions and groups the file itself declares; binding actions are
-checked command forms.  `coppice --check-config [PATH]`, `(current-config)` and
-`(config-schema)` exist.  Evaluation (D141), hooks and advice, plugins, reload and the
-remaining sections in §5.2 (`output`, `device`, `layer-rule`, `startup`, `env`,
-`control`) are not implemented; the schema refuses the sections it cannot apply, and §5.1
-says what the evaluated config will do.
+**Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
+macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
+on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
+`decoration`, `rule`, `layer-rule`, `idle`, `bind` and `record-section`, with suggestions for
+unknown sections and keys and referential checks against the session's workspace names and
+the regions and groups the file itself declares; binding actions are checked command forms,
+including the ones a file defines with `define-command`.  Evaluation, hooks, advice,
+plugins, reload, `(current-config)`, `(config-schema)` and `(commands)` all exist.  What is
+not implemented is the four sections this list never had: `device`, `startup`, `env` and
+`control` -- a startup program is an `add-hook *startup-hook*` with `spawn`, which the
+shipped file shows (D190).
 
 ### 5.3 Applying and reloading
 
@@ -310,7 +317,9 @@ read and evaluate → collect the sections it registered → validate → resolv
 
 ### 5.4 Diagnostics
 
-- `coppice --check-config [path]` validates without starting, exit 1 on error.
+- `coppice --check-config [path]` validates without starting, exit 1 on error.  A path
+  that is Lisp reports the sections it checked and the top-level forms it could not; with
+  no path it checks the same file a session would read (§5.1).
 - Errors carry `:file`, `:line`, `:form`, `:expected`, `:got`, `:hint`.
 - `--debug-config` enters the debugger at a failing form at startup, instead of the default
   report-and-continue; a terminal is where a backtrace helps.

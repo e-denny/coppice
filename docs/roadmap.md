@@ -558,6 +558,9 @@ Core
       bad file leaving the running state in force; unchanged sections are not reapplied
       (D188)
 - [x] config tooling: `(current-config)`, `(config-schema)`, `(commands)` (D139, D188)
+- [x] a typical configuration ships in `coppice/config/init.lisp` and is what a session
+      with no user file reads; `SPAWN` starts the programs it binds and lists, and
+      `--check-config` checks a Lisp file by checking the sections it can see (D190)
 - [x] `define-command` and `(commands)`: a command is an ordinary function plus a registry
       entry, so a binding, the eval channel and a REPL call the same one (D188)
 - [ ] migration table from Umbriel's TOML keys
