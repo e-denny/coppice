@@ -358,7 +358,19 @@ does not matter; the last name in a key specification is the key itself.")
     ("FOCUS-NEXT-WINDOW" :function coppice:focus-next-window :arguments () :keys ())
     ("FOCUS-PREVIOUS-WINDOW" :function coppice:focus-previous-window :arguments () :keys ())
     ("FOCUS-WINDOW" :function coppice:focus-window
-     :arguments () :keys ((:direction . step-direction)))
+     :arguments () :keys ((:direction . focus-direction)))
+    ("MOVE-WINDOW" :function coppice:move-window
+     :arguments () :keys ((:direction . move-direction)))
+    ("MOVE-WINDOW-TO-WORKSPACE" :function coppice:move-window-to-workspace
+     :arguments (workspace) :keys ((:follow . boolean)))
+    ("CREATE-WORKSPACE" :function coppice:create-workspace
+     :arguments () :keys ((:name . group-name) (:select . boolean)))
+    ("DELETE-WORKSPACE" :function coppice:delete-workspace
+     :arguments () :keys ((:workspace . group-name)))
+    ("SET-LAYOUT" :function coppice:set-layout
+     :arguments (layout-type) :keys ((:group . group-name)))
+    ("CYCLE-LAYOUT" :function coppice:cycle-layout
+     :arguments () :keys ((:group . group-name)))
     ("ROTATE-FRAME" :function coppice:rotate-frame
      :arguments () :keys ((:direction . step-direction)))
     ("SPLIT-REGION" :function coppice:split-region
@@ -789,6 +801,17 @@ was found, and FILE and LINE locate it for the report."
                         :expected "one of :NEXT, :PREVIOUS" :got value
                         :hint (enumeration-hint value '(":NEXT" ":PREVIOUS"))))
          keyword))
+      (focus-direction
+       (let ((keyword (and (name-string value)
+                           (intern (string-upcase (name-string value)) :keyword))))
+         (unless (member keyword '(:next :previous :left :right :up :down))
+           (config-fail (format nil "~A ~A must be a direction, not ~S" key section value)
+                        :file file :line line
+                        :expected "one of :NEXT, :PREVIOUS, :LEFT, :RIGHT, :UP, :DOWN"
+                        :got value
+                        :hint (enumeration-hint value '(":NEXT" ":PREVIOUS" ":LEFT"
+                                                        ":RIGHT" ":UP" ":DOWN"))))
+         keyword))
       (move-direction
        (let ((keyword (and (name-string value)
                            (intern (string-upcase (name-string value)) :keyword))))
@@ -869,9 +892,10 @@ closest known one.  Returns the checked plist, in the order the file wrote it."
 
 KNOWN-WORKSPACES, when non-NIL, is what the session and the file declare, so a command
 that names a group nobody has is refused with the list of names it could have meant.  A
-number is an index into the focused region's groups.  NAME is the command, for the
-report."
+number is an index into the focused region's groups, and :NEXT or :PREVIOUS is the step a
+command takes from the group being shown.  NAME is the command, for the report."
   (cond
+    ((member argument '(:next :previous)) argument)
     ((stringp argument)
      (when (and known-workspaces
                 (not (member argument known-workspaces :test #'string=)))

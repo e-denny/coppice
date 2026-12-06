@@ -251,7 +251,11 @@ What exists:
   arrangement without closing it and Super+Shift+n brings the newest one back (D186),
   Super+Shift+q asks the focused window's client to close while Super+Shift+x ends its
   connection, and Super+minus shows or hides a scratchpad window kept out of every
-  arrangement (D187), and the current group per output is written to
+  arrangement (D187). The shipped configuration maps the desktop on Super -- arrows and
+  h/j/k/l focus by screen direction, the same keys with Shift move the focused window,
+  digits show a group and Shift+digit files the window into it, brackets step a group,
+  Shift+n and Shift+c make and delete one, Super+t cycles the layout, Super+Escape locks
+  (D191) -- and the current group per output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
   configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`, else the first
   `coppice/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in

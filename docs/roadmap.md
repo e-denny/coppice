@@ -677,6 +677,18 @@ Window management
       per-output usable area.  Closing asks the client and killing ends its connection;
       the scratchpad keeps a window out of every arrangement and shows it as a centred
       floating frame over whichever group is selected (D187)
+- [x] the default key map in the shipped configuration (D191): `focus-window` takes a
+      screen direction as well as the layout order and reads the geometry, so the window
+      above a stack is the one in that column; `move-window` swaps the focused window's
+      frame with its neighbour, carrying the tabs and the maximized state and keeping the
+      keyboard; `move-window-to-workspace` files a window into a name, an index or
+      `:next`/`:previous`, following it or (`:follow nil`) not, and adds a tag in a
+      `:tags` region; `create-workspace` and `delete-workspace` make and remove a group
+      (an empty one -- a group holding windows is refused); `set-layout` and
+      `cycle-layout` choose the policy and keep the gaps and margin.  All of it is bound
+      in `coppice/config/init.lisp`, which is also what a session with no user file reads.
+      Moving a window to another output, and a default key for nudging a floating window,
+      are not in the map
 
 Protocols (PLAN §6 "phase 6" rows)
 - [x] `wl_data_device_manager` v3 in `cl-wayland-server` (D64): the selection, offers, `accept`/`receive`

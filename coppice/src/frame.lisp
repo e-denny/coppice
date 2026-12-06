@@ -255,6 +255,29 @@ in CONTAINER leaves the tree unchanged."
                               (t (or first second))))))))
     (walk container)))
 
+(defun container-swap-frames (container one other)
+  "Exchange ONE and OTHER in CONTAINER and return the tree.
+
+The two frames trade places, so what each holds moves with it: this is a window moving
+left past its neighbour rather than the two windows' contents swapping, which matters
+for anything a frame remembers -- its tabs, its maximized state and the slot a launch
+fills.  The splits keep their directions and ratios, so a window that changes places
+across a split moves to the other side of the divider.  A frame that is not in
+CONTAINER leaves the tree unchanged, because a stale frame is a caller's bug and not a
+reason to lose the tree."
+  (labels ((walk (node)
+             (cond ((eq node one) other)
+                   ((eq node other) one)
+                   ((typep node 'frame) node)
+                   (t (make-frame-split (walk (split-first node))
+                                        (walk (split-second node))
+                                        :direction (split-direction node)
+                                        :ratio (split-ratio node))))))
+    (if (and (member one (container-frames container) :test #'eq)
+             (member other (container-frames container) :test #'eq))
+        (walk container)
+        container)))
+
 (defun container-insert-frame (container frame &key target (direction :row) (ratio 1/2))
   "Put FRAME into CONTAINER beside TARGET, and return the new tree.
 

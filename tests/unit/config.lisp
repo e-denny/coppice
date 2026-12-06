@@ -227,6 +227,57 @@ When HINT is given, the condition's hint must contain it."
         "and so is bind")))
 
 ;;; ---------------------------------------------------------------------------
+;;; The commands a key map is made of
+;;; ---------------------------------------------------------------------------
+
+(deftest the-commands-a-group-key-map-needs-are-in-the-schema
+  (let ((names (mapcar (lambda (command) (getf command :name)) (coppice:commands))))
+    (dolist (name '("FOCUS-WINDOW" "MOVE-WINDOW" "MOVE-WINDOW-TO-WORKSPACE"
+                    "CREATE-WORKSPACE" "DELETE-WORKSPACE" "SET-LAYOUT" "CYCLE-LAYOUT"))
+      (ok (member name names :test #'string=)
+          (format nil "~A is a command a binding may name" name)))))
+
+(deftest a-direction-is-checked-against-the-directions-that-exist
+  (ok (parse-text "(bind \"Super+Left\" (focus-window :direction :left))")
+      "focus-window takes a screen direction")
+  (ok (parse-text "(bind \"Super+Tab\" (focus-window :direction :next))")
+      "as well as the layout order")
+  (check-fails "(bind \"Super+x\" (focus-window :direction :sideways))" :hint "LEFT")
+  (ok (parse-text "(bind \"Super+Shift+Left\" (move-window :direction :left))"))
+  (check-fails "(bind \"Super+x\" (move-window :direction :next))")
+  (check-fails "(bind \"Super+x\" (move-window :direction :sideways))" :hint "LEFT"))
+
+(deftest a-group-command-takes-a-step-as-well-as-a-name
+  (let ((known '("1" "2" "3")))
+    (ok (parse-text "(bind \"Super+bracketright\" (switch-workspace :next))"
+                    :known-workspaces known)
+        "next is a group to switch to")
+    (ok (parse-text "(bind \"Super+Shift+bracketleft\"
+                          (move-window-to-workspace :previous :follow nil))"
+                    :known-workspaces known)
+        "and a group to file a window into")
+    (check-fails "(bind \"Super+x\" (switch-workspace :sideways))"
+                 :known-workspaces known)
+    (ok (parse-text "(bind \"Super+5\" (switch-workspace 2))"
+                    :known-workspaces known)
+        "an index still names a group")))
+
+(deftest the-group-and-layout-commands-take-their-options
+  (ok (parse-text "(bind \"Super+Shift+n\" (create-workspace :name \"code\"))")
+      "a new group may be named")
+  (ok (parse-text "(bind \"Super+Shift+c\" (delete-workspace :workspace \"2\"))")
+      "and a deleted one may be chosen")
+  (ok (parse-text "(bind \"Super+t\" (cycle-layout :group \"2\"))")
+      "a layout choice takes a group")
+  (ok (parse-text "(bind \"Super+Shift+f\" (set-layout :floating))")
+      "and naming a policy is a command")
+  (check-fails "(bind \"Super+x\" (create-workspace :name))")
+  (check-fails "(bind \"Super+x\" (delete-workspace :workspace 9))")
+  (let ((condition (check-fails "(bind \"Super+x\" (set-layout :nope))")))
+    (ok (search "layout" (coppice:config-error-detail condition) :test #'char-equal)
+        "an unknown policy is called what it is")))
+
+;;; ---------------------------------------------------------------------------
 ;;; Applying
 ;;; ---------------------------------------------------------------------------
 

@@ -10,9 +10,10 @@
 ;;;;
 ;;;; It is Lisp (D141, D183): the section forms -- bind, layout, decoration, rule,
 ;;;; layer-rule, idle -- are macros that record the form they were written as and hand it
-;;;; to the checker, and everything else is ordinary code.  The two commands below show
-;;;; the two ways a file adds one: LAUNCH takes any number of words and VOLUME one step,
-;;;; and both are checked when a binding names them.
+;;;; to the checker, and everything else is ordinary code.  The commands below show the
+;;;; ways a file adds one -- LAUNCH takes any number of words, VOLUME one step, and
+;;;; SHOW-GROUP and MOVE-TO-GROUP call the compositor's own commands -- and each is
+;;;; checked when a binding names it.
 ;;;;
 ;;;; Nothing here is required.  The compositor's built-in defaults are smaller still
 ;;;; (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a workspace); this file is what
@@ -34,6 +35,21 @@
   "Change the default sink's volume by CHANGE, a wpctl step such as \"5%+\"."
   (spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" change))
 
+;;; The two group commands the key map below needs.  A session's number of groups is a
+;;; command-line choice (--workspaces), so a key that names group 7 in a four-group
+;;; session must do nothing rather than fail: these look the group up first.  A user
+;;; file that knows its own groups can call SWITCH-WORKSPACE and MOVE-WINDOW-TO-WORKSPACE
+;;; directly, which also checks the names when the file is read.
+(define-command show-group (name)
+  "Show the group or tag called NAME; do nothing when this session has no such group."
+  (let ((group (workspace-named name)))
+    (when group (switch-workspace group))))
+
+(define-command move-to-group (name)
+  "Move the focused window to the group or tag NAME, and follow it there."
+  (let ((group (workspace-named name)))
+    (when group (move-window-to-workspace group))))
+
 (add-hook *startup-hook*
           (lambda (compositor)
             (declare (ignore compositor))
@@ -41,14 +57,89 @@
               (when (program-found-p (first words))
                 (apply 'spawn words)))))
 
-;;; Keys.  The built-in set stays; these are added to it, and a later bind for the same
-;;; key replaces what was there.  A binding action is a command, so it is checked before
-;;; it can run.
+;;; Keys.
+;;;
+;;; This is the whole map a fresh session has, because this file is also what a session
+;;; with no user file reads: the built-in Alt keys stay, and a later bind for the same
+;;; key replaces what was there.  A binding action is a command, so it is checked -- by
+;;; name and by argument count -- before it can run.
+;;;
+;;; Focus moves by screen direction (arrows and the vim row), and so does moving a
+;;; window: the window trades places with the neighbour in that direction.  Tab walks
+;;; the windows in layout order, which is also how a frame's tabs are cycled.
+(bind "Super+Left"  (focus-window :direction :left))
+(bind "Super+Down"  (focus-window :direction :down))
+(bind "Super+Up"    (focus-window :direction :up))
+(bind "Super+Right" (focus-window :direction :right))
+(bind "Super+h" (focus-window :direction :left))
+(bind "Super+j" (focus-window :direction :down))
+(bind "Super+k" (focus-window :direction :up))
+(bind "Super+l" (focus-window :direction :right))
+(bind "Super+Tab"       (focus-next-window))
+(bind "Super+Shift+Tab" (focus-previous-window))
+
+(bind "Super+Shift+Left"  (move-window :direction :left))
+(bind "Super+Shift+Down"  (move-window :direction :down))
+(bind "Super+Shift+Up"    (move-window :direction :up))
+(bind "Super+Shift+Right" (move-window :direction :right))
+(bind "Super+Shift+h" (move-window :direction :left))
+(bind "Super+Shift+j" (move-window :direction :down))
+(bind "Super+Shift+k" (move-window :direction :up))
+(bind "Super+Shift+l" (move-window :direction :right))
+
+;;; Groups.  A region is a screen or a side of a split, and its groups are its
+;;; workspaces -- or its tags, if the file says (region ... :grouping :tags).  The same
+;;; two keys mean both: a digit shows that group, and the digit with Shift files the
+;;; focused window into it, which in a tag region adds a tag rather than moving house.
+;;; The brackets step one group at a time and wrap.
+(bind "Super+1" (show-group "1"))
+(bind "Super+2" (show-group "2"))
+(bind "Super+3" (show-group "3"))
+(bind "Super+4" (show-group "4"))
+(bind "Super+5" (show-group "5"))
+(bind "Super+6" (show-group "6"))
+(bind "Super+7" (show-group "7"))
+(bind "Super+8" (show-group "8"))
+(bind "Super+9" (show-group "9"))
+(bind "Super+Shift+1" (move-to-group "1"))
+(bind "Super+Shift+2" (move-to-group "2"))
+(bind "Super+Shift+3" (move-to-group "3"))
+(bind "Super+Shift+4" (move-to-group "4"))
+(bind "Super+Shift+5" (move-to-group "5"))
+(bind "Super+Shift+6" (move-to-group "6"))
+(bind "Super+Shift+7" (move-to-group "7"))
+(bind "Super+Shift+8" (move-to-group "8"))
+(bind "Super+Shift+9" (move-to-group "9"))
+(bind "Super+bracketleft"  (switch-workspace :previous))
+(bind "Super+bracketright" (switch-workspace :next))
+(bind "Super+Shift+bracketleft"  (move-window-to-workspace :previous))
+(bind "Super+Shift+bracketright" (move-window-to-workspace :next))
+
+;;; Making and deleting a group, and the layout that divides one.  A group with windows
+;;; in it is not deleted: the command refuses it and the log says why.
+(bind "Super+Shift+n" (create-workspace))
+(bind "Super+Shift+c" (delete-workspace))
+(bind "Super+t"       (cycle-layout))
+(bind "Super+Shift+t" (set-layout :master))
+(bind "Super+Shift+f" (set-layout :floating))
+(bind "Super+Ctrl+h" (adjust-master-ratio -0.05))
+(bind "Super+Ctrl+l" (adjust-master-ratio 0.05))
+
+;;; Windows, the session and the chrome.  These restate the built-in defaults so the
+;;; file shows one map rather than half a one; the unminimize key moves, because Shift
+;;; with n is new group here.
 (bind "Super+Return" (launch "kitty"))
+(bind "Super+q" (close-window))
+(bind "Super+Shift+q" (kill-window))
+(bind "Super+m" (toggle-maximized))
+(bind "Super+n" (minimize))
+(bind "Super+Shift+m" (unminimize))
+(bind "Super+minus" (scratchpad-toggle))
+(bind "Super+Shift+minus" (move-to-scratchpad))
+(bind "Super+o" (overview-toggle))
+(bind "Super+Escape" (lock))
 (bind "XF86AudioRaiseVolume" (volume "5%+"))
 (bind "XF86AudioLowerVolume" (volume "5%-"))
-(bind "Super+o" (overview-toggle))
-(bind "Super+l" (lock))
 
 ;;; Workspaces.  Nine exist by default; the layout section is the rule for every group
 ;;; that does not say otherwise, and a workspace-layout gives one group its own rule.

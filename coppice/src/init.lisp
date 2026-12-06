@@ -57,6 +57,10 @@
 
 (defpackage #:coppice-user
   (:use #:cl #:coppice.config)
+  (:import-from #:coppice
+                ;; The group commands and the lookup a file's own command bodies call: a
+                ;; command defined in a file is ordinary code, compiled in this package.
+                #:workspace-named #:switch-workspace #:move-window-to-workspace)
   (:import-from #:coppice.init
                 #:record-section
                 #:add-hook #:remove-hook #:run-hooks

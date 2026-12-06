@@ -101,6 +101,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-binding-function
    #:config-binding-modifiers
    #:config-binding-description
+   #:config-binding-source
    #:config-section-count
    #:config-error
    #:config-error-file
@@ -293,6 +294,13 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:focus-window
    #:focus-next-window
    #:focus-previous-window
+   #:move-window
+   ;; filing windows into groups, making and deleting them, and choosing the layout
+   #:move-window-to-workspace
+   #:create-workspace
+   #:delete-workspace
+   #:set-layout
+   #:cycle-layout
    #:rotate-frame
    #:quit
    ;; regions

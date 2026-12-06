@@ -368,6 +368,140 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
                (cf:compositor-seat compositor)))
         "an empty workspace focuses nothing")))
 
+;;; ---------------------------------------------------------------------------
+;;; Filing a window into a group, making and deleting groups, choosing a layout
+;;; ---------------------------------------------------------------------------
+
+(deftest moving-a-window-to-a-group-follows-it
+  (with-coppice (compositor :workspace-count 3)
+    (let ((window (fake-window compositor)))
+      (ok (eq window (coppice:move-window-to-workspace "2" :compositor compositor))
+          "the focused window is filed into group 2")
+      (ok (member window (coppice:workspace-windows
+                          (coppice:workspace-named "2" compositor)))
+          "and is a member of it")
+      (ok (not (member window (coppice:workspace-windows
+                               (coppice:workspace-named "1" compositor))))
+          "and no longer of the group it left")
+      (ok (eq (coppice:workspace-named "2" compositor)
+              (coppice:current-workspace compositor))
+          "the screen shows the group the window went to")
+      (ok (eq window (coppice:workspace-focused
+                      (coppice:current-workspace compositor)))
+          "with the keyboard on it"))))
+
+(deftest filing-a-window-away-can-leave-the-screen-alone
+  (with-coppice (compositor :workspace-count 3)
+    (multiple-value-bind (left-behind) (fake-window compositor)
+      (multiple-value-bind (filed) (fake-window compositor)
+        (ok (eq filed (coppice:move-window-to-workspace "2" :follow nil
+                                                        :compositor compositor))
+            "the focused window goes to group 2")
+        (ok (eq (coppice:workspace-named "1" compositor)
+                (coppice:current-workspace compositor))
+            "and the screen stays on the group the key was pressed in")
+        (ok (eq left-behind (coppice:workspace-focused
+                             (coppice:current-workspace compositor)))
+            "with the keyboard back on the window that stayed")
+        (ok (member filed (coppice:workspace-windows
+                           (coppice:workspace-named "2" compositor)))
+            "while the filed window is in group 2")))))
+
+(deftest in-a-tag-region-filing-a-window-adds-a-tag
+  (with-coppice (compositor :workspace-count 3 :grouping :tags)
+    (let ((window (fake-window compositor)))
+      (coppice:move-window-to-workspace "2" :follow nil :compositor compositor)
+      (ok (member window (coppice:workspace-windows
+                          (coppice:workspace-named "1" compositor)))
+          "the window keeps the tag it had")
+      (ok (member window (coppice:workspace-windows
+                          (coppice:workspace-named "2" compositor)))
+          "and answers to the new one")
+      (ok (= 2 (length (coppice:client-slots window compositor)))
+          "so it is a member of two groups at once"))))
+
+(deftest creating-a-workspace-shows-it
+  (with-coppice (compositor :workspace-count 3)
+    (let ((group (coppice:create-workspace :compositor compositor)))
+      (ok group "a group is made")
+      (ok (string= "4" (coppice:workspace-name group))
+          "named with the first number nobody has")
+      (ok (= 4 (length (coppice:workspaces compositor)))
+          "the region has four groups")
+      (ok (eq group (coppice:current-workspace compositor))
+          "and the new one is shown"))))
+
+(deftest a-group-made-ahead-of-a-launch-does-not-steal-the-screen
+  (with-coppice (compositor :workspace-count 3)
+    (let ((group (coppice:create-workspace :name "code" :select nil
+                                          :compositor compositor)))
+      (ok (string= "code" (coppice:workspace-name group))
+          "a group may be given a name")
+      (ok (eq (coppice:workspace-named "1" compositor)
+              (coppice:current-workspace compositor))
+          "and is not shown when the file says not to")
+      (ok (signals (coppice:create-workspace :name "code" :compositor compositor))
+          "a name already in use is refused"))))
+
+(deftest deleting-a-workspace-returns-to-the-one-before-it
+  (with-coppice (compositor :workspace-count 3)
+    (multiple-value-bind (window) (fake-window compositor)
+      (coppice:move-window-to-workspace "3" :compositor compositor)
+      (let ((group (coppice:create-workspace :compositor compositor)))
+        (declare (ignore group))
+        (ok (not (scene:node-visible-p (cf:surface-scene-node window)))
+            "the window of group 3 is hidden while group 4 is shown")
+        (ok (coppice:delete-workspace :compositor compositor)
+            "the empty group is deleted")
+        (ok (= 3 (length (coppice:workspaces compositor)))
+            "the region is back to three groups")
+        (ok (string= "3" (coppice:workspace-name
+                           (coppice:current-workspace compositor)))
+            "the group before it takes the screen")
+        (ok (scene:node-visible-p (cf:surface-scene-node window))
+            "and its windows are drawn again")))))
+
+(deftest a-group-with-windows-is-not-deleted
+  (with-coppice (compositor :workspace-count 3)
+    (fake-window compositor)
+    (ok (signals (coppice:delete-workspace :compositor compositor))
+        "the group holding a window is refused")
+    (ok (= 3 (length (coppice:workspaces compositor))) "and stays")))
+
+(deftest a-region-keeps-its-last-group
+  (with-coppice (compositor :workspace-count 1)
+    (ok (signals (coppice:delete-workspace :compositor compositor))
+        "the last group cannot be deleted")))
+
+(deftest choosing-a-layout-keeps-the-screen-s-spacing
+  (with-coppice (compositor :width 1000 :height 600)
+    (let ((group (coppice:current-workspace compositor)))
+      (setf (coppice:workspace-layout group)
+            (coppice:make-layout :master (list :gaps 12 :margin 6)))
+      (let ((layout (coppice:set-layout :dwindle :compositor compositor)))
+        (ok (eq :dwindle (coppice:layout-name layout))
+            "the group now runs the policy it named")
+        (ok (eq layout (coppice:workspace-layout group))
+            "as the group's own rule")
+        (ok (= 12 (coppice:layout-gap layout)) "the gaps are the screen's")
+        (ok (= 6 (coppice:layout-margin layout)) "and so is the margin")))))
+
+(deftest an-unknown-layout-is-refused
+  (with-coppice (compositor)
+    (ok (signals (coppice:set-layout :nope :compositor compositor))
+        "a policy the image does not have is an error")))
+
+(deftest cycling-visits-each-policy-once
+  (with-coppice (compositor)
+    (coppice:set-layout :master :compositor compositor)
+    (ok (eq :monocle (coppice:layout-name
+                      (coppice:cycle-layout :compositor compositor)))
+        "a registry name that builds the same policy is not a step")
+    (coppice:set-layout :stacking :compositor compositor)
+    (ok (eq :dwindle (coppice:layout-name
+                      (coppice:cycle-layout :compositor compositor)))
+        "and the last one wraps to the first")))
+
 (deftest focus-window-cycles-through-the-current-workspace
   (with-coppice (compositor)
     (multiple-value-bind (first-surface) (fake-window compositor)
@@ -385,6 +519,60 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
                                                     :compositor compositor))
             "previous goes back")))))
 
+(deftest focusing-by-direction-reads-the-layout-s-geometry
+  ;; Three windows in a master-and-stack layout: the first is the master on the left,
+  ;; the second and third are the top and bottom of the stack.  What a direction key
+  ;; means is read from where the frames are, not from the order they were made in.
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (master) (fake-window compositor)
+      (multiple-value-bind (top-stack) (fake-window compositor)
+        (multiple-value-bind (bottom-stack) (fake-window compositor)
+          (ok (eq bottom-stack (coppice:workspace-focused
+                                (coppice:current-workspace compositor)))
+              "the newest stack window starts focused")
+          (ok (eq top-stack (coppice:focus-window :direction :up
+                                                  :compositor compositor))
+              "up goes to the window above it")
+          (ok (eq bottom-stack (coppice:focus-window :direction :down
+                                                     :compositor compositor))
+              "and down comes back")
+          (ok (eq master (coppice:focus-window :direction :left
+                                               :compositor compositor))
+              "left crosses to the master column")
+          (ok (eq top-stack (coppice:focus-window :direction :right
+                                                  :compositor compositor))
+              "and right returns to the nearer stack window")
+          (ok (eq master (coppice:focus-window :direction :left
+                                               :compositor compositor))
+              "left crosses back to the master")
+          (ok (null (coppice:focus-window :direction :left :compositor compositor))
+              "the master has nothing to its left")
+          (ok (null (coppice:focus-window :direction :up :compositor compositor))
+              "nothing above it")
+          (ok (null (coppice:focus-window :direction :down :compositor compositor))
+              "and nothing below it, because the stack is beside it, not under it"))))))
+
+(deftest moving-a-window-swaps-it-with-its-neighbour
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (master) (fake-window compositor)
+      (multiple-value-bind (stacked) (fake-window compositor)
+        (let ((region (coppice:current-region compositor)))
+          (ok (eq stacked (coppice:move-window :direction :left :compositor compositor))
+              "the focused stack window moves left")
+          (ok (= (coppice:region-x region) (first (node-position stacked)))
+              "and now starts at the region's left edge")
+          (ok (> (first (node-position master)) (coppice:region-x region))
+              "while the window it traded places with is on the other side")
+          (ok (eq stacked (coppice:workspace-focused
+                           (coppice:current-workspace compositor)))
+              "the keyboard stays with the window that moved")
+          (ok (eq stacked (coppice:move-window :direction :right
+                                               :compositor compositor))
+              "moving right puts it back")
+          (ok (> (first (node-position stacked)) (coppice:region-x region))
+              "and it is on the right once more")
+          (ok (null (coppice:move-window :direction :right :compositor compositor))
+              "a window at the edge has nothing to swap with"))))))
 (deftest a-new-window-goes-to-the-workspace-that-is-showing
   (with-coppice (compositor :workspace-count 3)
     (coppice:switch-workspace "2" :compositor compositor)

@@ -173,7 +173,7 @@ is not done is listed in §5.5.
 
 ### 5.1 The file is Lisp, the way init.el is
 
-**Which file.**  A session with no `--config` reads, in order: `$XDG_CONFIG_HOME/coppice/init.lisp` (usually `~/.config/coppice/init.lisp`); the first `coppice/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default); and then the configuration shipped in this tree, `coppice/config/init.lisp` (D190).  The last is a *typical* starting point, not a minimum: a terminal key, nine workspaces with layouts, gaps and rounded borders, window and layer rules, a bar and wallpaper at startup, and an idle policy that locks.  Copy it to `~/.config/coppice/init.lisp` and edit; the built-in defaults (Alt+Escape, Alt+j/k, Alt+1..9) remain underneath whatever the file says.
+**Which file.**  A session with no `--config` reads, in order: `$XDG_CONFIG_HOME/coppice/init.lisp` (usually `~/.config/coppice/init.lisp`); the first `coppice/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default); and then the configuration shipped in this tree, `coppice/config/init.lisp` (D190).  The last is a *typical* starting point, not a minimum: a full key map (focus and move by direction, groups by number and by step, making and deleting a group, the layout, the windows and the session), nine workspaces with layouts, gaps and rounded borders, window and layer rules, a bar and wallpaper at startup, and an idle policy that locks.  Copy it to `~/.config/coppice/init.lisp` and edit; the built-in defaults (Alt+Escape, Alt+j/k, Alt+1..9) remain underneath whatever the file says.
 
 `init.lisp` is read and evaluated.  That is the whole configuration model: whatever the
 image can do, the file can do -- define a function, redefine one, add a hook, advise a
@@ -234,13 +234,13 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 
 (idle :timeout 300 :blank 600 :lock-command ("swaylock" "-c" "101010"))
                               ; any ext-session-lock client: your tool, your flags
-(bind "Super+l" (lock))
+(bind "Super+Escape" (lock))
 
-(bind "Super+Return"  :spawn "kitty")
+(bind "Super+Return"  (spawn ("kitty")))
 (bind "Super+j"       (focus-window :direction :next))
 (bind "Super+s"       (split-region :direction :row :ratio 1/2))
-(bind "Super+Shift+1" (move-to-workspace "1"))
-(bind "XF86AudioRaiseVolume" :spawn "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+")
+(bind "Super+Shift+1" (move-window-to-workspace "1"))
+(bind "XF86AudioRaiseVolume" (spawn ("wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%+")))
 
 (device "keyboard" "*" :layout "us" :variant "colemak" :repeat '(25 600))
 (device "pointer"  "*" :accel 0.3 :natural-scroll t)
@@ -701,13 +701,31 @@ group and a step are how a key says where and how much: `(switch-workspace "code
 clamped to the range the layout accepts, and `(move-floating :left :step 24)` or
 `(resize-floating :right :snap nil)` nudge a floating window (D160).  The commands a binding may call are `quit`,
 `switch-workspace`, `focus-next-window`, `focus-previous-window`, `focus-window`,
-`rotate-frame`, `split-region`, `resize-column`, `adjust-master-ratio`, `consume-frame`,
-`expel-frame`, `end-grab`, `move-floating`, `resize-floating`, `overview-toggle`,
-`toggle-maximized`, `minimize`, `unminimize`, `close-window`, `kill-window`,
-`move-to-scratchpad` and `scratchpad-toggle`; each
+`move-window`, `move-window-to-workspace`, `create-workspace`, `delete-workspace`,
+`set-layout`, `cycle-layout`, `rotate-frame`, `split-region`, `resize-column`,
+`adjust-master-ratio`, `consume-frame`, `expel-frame`, `end-grab`, `move-floating`,
+`resize-floating`, `overview-toggle`, `toggle-maximized`, `minimize`, `unminimize`,
+`close-window`, `kill-window`, `move-to-scratchpad`, `scratchpad-toggle` and `spawn`; each
 declares the arguments
 and the keys it takes, and a
-region name is checked against the regions the file declares.  `(toggle-maximized)` fills
+region name is checked against the regions the file declares, as a group name is against
+the groups (a number is an index, and `:next` or `:previous` steps from the group shown).
+
+`(focus-window :direction :left)` focuses the window whose frame is nearest that way on
+screen -- the window above a stack, not the tall master beside it, because the neighbour
+has to overlap the focused window across the direction as well as lie beyond it -- and
+answers nothing when there is nothing there.  `(move-window :direction :left)` swaps the
+focused window's frame with that neighbour, so the window travels with its tabs and its
+maximized state and the keyboard stays on it; a floating frame has no slot in the tree and
+is moved by `move-floating` instead.  `(move-window-to-workspace "2")` files the focused
+window into group 2 and follows it, `:follow nil` leaves the screen where it was, and in a
+`:tags` region the command adds a tag rather than moving the window out of one.
+`(create-workspace)` adds a group -- named with the first free number unless `:name` says
+otherwise -- and shows it, `:select nil` makes one without stealing the screen, and
+`(delete-workspace)` removes an empty group and refuses one that still holds windows.
+`(set-layout :dwindle)` gives the group a policy and keeps the gaps and margin in force;
+`(cycle-layout)` steps through the registry and skips a name that builds the policy already
+running, so a key press always changes the geometry.  `(toggle-maximized)` fills
 the focused frame's group area with the window and hides the rest, `(minimize)` takes the
 focused window out of the arrangement without closing it, and `(unminimize)` puts the most
 recently minimized window of the group back -- a bar's activate does the same for the
@@ -716,10 +734,43 @@ window it names.  `(close-window)` asks the focused window's client to close and
 `(move-to-scratchpad)` keeps the focused window out of every arrangement and
 `(scratchpad-toggle)` shows it as a floating frame centred over the selected group, or
 hides it again.  Everything else in the image is still reachable from the
-REPL, which is the same call without the binding in front of it.  No floating-window key and no
-overview key is
-bound by default: the built-in set stays small, and these are for a file to pick, such as
-`(bind "Super+o" (overview-toggle))`.
+REPL, which is the same call without the binding in front of it.
+
+**The default key map.**  `coppice/config/init.lisp` is the fallback configuration, so its
+bindings are what a session has out of the box when no user file exists (D190, D191).  The
+built-in Alt map (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a group) stays underneath
+it, and a bind for the same key replaces the built-in one; the shipped file restates the
+Super commands it shares with the built-in set so that it reads as one map rather than
+half of one.
+
+| Keys | Command | What it does |
+|---|---|---|
+| `Super+Return` | `(launch "kitty")` | the terminal the file names |
+| `Super+q` / `Super+Shift+q` | `close-window` / `kill-window` | ask a client to close / end its connection |
+| `Super+Left` `Down` `Up` `Right`, `Super+h` `j` `k` `l` | `(focus-window :direction ...)` | focus the window that way on screen |
+| `Super+Tab` / `Super+Shift+Tab` | `focus-next-window` / `focus-previous-window` | walk the group's windows in layout order; on a frame's tabs, that cycles them |
+| `Super+Shift+Left` `Down` `Up` `Right`, `Super+Shift+h` `j` `k` `l` | `(move-window :direction ...)` | swap the focused window's frame with its neighbour that way |
+| `Super+1` ... `Super+9` | `(show-group "N")` | show workspace (or tag) N |
+| `Super+Shift+1` ... `Super+9` | `(move-to-group "N")` | file the focused window there; in a tag region it adds a tag |
+| `Super+bracketleft` / `Super+bracketright` | `(switch-workspace :previous)` / `:next` | step a group, wrapping |
+| `Super+Shift+bracketleft` / `bracketright` | `(move-window-to-workspace :previous)` / `:next` | take the focused window a group back or forward |
+| `Super+Shift+n` / `Super+Shift+c` | `create-workspace` / `delete-workspace` | a group in / an empty group out |
+| `Super+t` / `Super+Shift+t` / `Super+Shift+f` | `cycle-layout` / `(set-layout :master)` / `(set-layout :floating)` | the group's layout |
+| `Super+Ctrl+h` / `Super+Ctrl+l` | `(adjust-master-ratio -0.05)` / `0.05` | move the divider |
+| `Super+m` / `Super+n` / `Super+Shift+m` | `toggle-maximized` / `minimize` / `unminimize` | a frame fills the area / a window leaves it / comes back |
+| `Super+minus` / `Super+Shift+minus` | `scratchpad-toggle` / `move-to-scratchpad` | the scratchpad |
+| `Super+o` | `overview-toggle` | the grid of groups |
+| `Super+Escape` | `lock` | start the lock client now |
+| `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | the file's `volume` command | `wpctl` by one step |
+
+The digits are tolerant on purpose: the number of groups is a command-line choice
+(`--workspaces`), so the file's `show-group` and `move-to-group` look the group up and do
+nothing when the session has fewer.  A session that starts with fewer groups therefore
+starts -- a shipped file that refused to load because group 9 was missing would be a worse
+default than a key that does nothing.  `Super+Shift+n` also replaces the built-in
+unminimize binding, which the file moves to `Super+Shift+m`; a floating window is nudged
+with `move-floating` from a file's own binding, since eight keys already cover the tiled
+case.
 
 What exists today (D142-D162): the model, the commands and the configuration.  `(screens)`,
 `(workspaces)`, `(overview)`, `(overview-frames)`, `(split-region ...)`,
@@ -744,7 +795,8 @@ windows to the output that is left; a window maps on the output under the pointe
 What does not: a themed cursor or `cursor-shape-v1`, so
 a client cannot ask for an arrow of its own, a way to name a client or an overview entry, so
 the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), snapping to another
-window's edge or to a grid, a default key for moving a floating window or for the overview, a
+window's edge or to a grid, a default key for nudging a floating window (the shipped map
+is the tiled one), a
 tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame, an
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, `:reapply`,

@@ -1029,6 +1029,7 @@ rule wins, as window rules do."
 
 (defun layer-rule-output (compositor layer-surface)
   "The output LAYER-SURFACE is on, or NIL when its surface is gone."
+  (declare (ignore compositor))
   (let ((surface (srv:zwlr-layer-surface-v1-surface layer-surface)))
     (and surface (cf:surface-output surface))))
 
@@ -1147,9 +1148,9 @@ region always wraps, because its groups were decided when it was made.  Returns 
 (defun switch-workspace (target &key region (compositor *compositor*))
   "Show TARGET on REGION of COMPOSITOR and return the group.
 
-TARGET is a WORKSPACE, a name or a symbol naming one, or a zero-based index into the
-region's groups.  REGION is a region or the name of one and defaults to the focused
-region, so (switch-workspace \"code\" :region :left) is a binding that shows the group
+TARGET is a WORKSPACE, a name or a symbol naming one, a zero-based index into the
+region's groups, or :NEXT or :PREVIOUS to step from the group that is shown.  REGION is
+a region or the name of one and defaults to the focused region, so (switch-workspace \"code\" :region :left) is a binding that shows the group
 called code on the left of a split.  The clients of the group being left are hidden, the
 new ones are shown and laid out, and the new group's remembered window takes the
 keyboard; an empty group clears it.  Signals an error for a name or index that does not
@@ -1157,30 +1158,48 @@ exist, because a binding or a script that asks for group 12 on a nine-group regi
 made a mistake worth hearing about."
   (let* ((region (or (region-designator region compositor)
                      (current-region compositor)))
-         (old (region-selection region))
-         (new (typecase target
-                (workspace target)
-                (integer (or (and (<= 0 target (1- (length (region-groups region))))
-                                  (aref (region-groups region) target))
-                             (error "no group at index ~D in ~S" target region)))
-                (keyword (ecase target
-                           (:next (switch-group-by region 1))
-                           (:previous (switch-group-by region -1))))
-                (string (or (region-group region target)
-                            (error "no group named ~S in ~S" target region)))
-                (symbol (or (region-group region (string target))
-                            (error "no group named ~S in ~S" target region))))))
-    (unless (eq old new)
+         (group (region-target-group region target)))
+    (select-group region group compositor)))
+
+(defun region-target-group (region target)
+  "The group of REGION that TARGET names, and an error for one it does not have.
+
+TARGET is a WORKSPACE, a name or a symbol naming one, a zero-based index into the
+region's groups, or :NEXT or :PREVIOUS to step one group from the selected one, which
+wraps at either end (SWITCH-GROUP-BY).  This is the one place a command turns what a
+configuration wrote into a group, so switching to a group and moving a window into one
+resolve their arguments the same way.  Returns the WORKSPACE."
+  (typecase target
+    (workspace target)
+    (integer (or (and (<= 0 target (1- (length (region-groups region))))
+                      (aref (region-groups region) target))
+                 (error "no group at index ~D in ~S" target region)))
+    (keyword (ecase target
+               (:next (switch-group-by region 1))
+               (:previous (switch-group-by region -1))))
+    (string (or (region-group region target)
+                (error "no group named ~S in ~S" target region)))
+    (symbol (or (region-group region (string target))
+                (error "no group named ~S in ~S" target region)))))
+
+(defun select-group (region group &optional (compositor *compositor*))
+  "Show GROUP on REGION, lay it out, and give its remembered window the keyboard.
+
+The group that was shown is hidden first, so a switch is one arrangement of the screen
+rather than two; the state file is written when the session keeps one.  Naming the group
+already shown does nothing and is not an error.  Returns GROUP."
+  (let ((old (region-selection region)))
+    (unless (eq old group)
       (when old (show-workspace old nil))
-      (region-select region new)
-      (show-workspace new t)
+      (region-select region group)
+      (show-workspace group t)
       (apply-layout compositor)
-      (let ((focus (or (workspace-focused new)
-                       (first (remove nil (workspace-shown-windows new))))))
+      (let ((focus (or (workspace-focused group)
+                       (first (remove nil (workspace-shown-windows group))))))
         (cf:focus-surface compositor (and (live-window-p focus) focus)))
       (when (compositor-state-file compositor)
         (ignore-errors (save-state compositor))))
-    new))
+    group))
 
 (defun split-region (&key region (direction :row) (ratio 1/2) grouping layout groups
                           (compositor *compositor*))
@@ -1214,28 +1233,97 @@ focused output's region tree is replaced.  Returns the new tree."
     (and selection
          (remove-if-not #'live-window-p (workspace-windows selection)))))
 
-(defun focus-window (&key (direction :next) (compositor *compositor*))
-  "Focus the next or previous client of the current group and return it.
+(defun frame-in-direction (group frame direction &key tiled)
+  "The frame of GROUP nearest FRAME in DIRECTION, or NIL when nothing is that way.
 
-DIRECTION is :NEXT (the default) or :PREVIOUS and wraps at either end, so two keys
-visit every window without a separate first or last command.  A client that is a tab
-beside the focused one becomes the frame's shown tab, so this is also how tabs are
-cycled.  The window is raised with its popups, takes the keyboard, and a frame is
-requested.  Returns the focused window, or NIL when the group has none."
+DIRECTION is :LEFT, :RIGHT, :UP or :DOWN and the rectangles come from the group's own
+layout, so the answer follows what is on screen rather than the order the frames were
+made in.  Only a frame that lies beyond FRAME along that axis and overlaps it across it
+is a neighbour: the window above a stack is the one in the same column, not the tall
+master whose middle happens to be nearer.  Of those, the nearest along the axis wins and
+among equals the nearest across.  TILED true considers only the frames of the group's
+tree, which is what a swap needs: a floating frame has no slot to give.  Returns the
+frame, or NIL."
+  (let* ((area (workspace-region-rect group))
+         (rects (workspace-frame-rects group (first area) (second area)
+                                       (third area) (fourth area)))
+         (origin (find frame rects :key #'first :test #'eq)))
+    (when origin
+      (let* ((ox (second origin)) (oy (third origin))
+             (ow (fourth origin)) (oh (fifth origin))
+             (centre-x (+ ox (floor ow 2)))
+             (centre-y (+ oy (floor oh 2)))
+             (best nil) (best-along nil) (best-across nil))
+        (dolist (entry rects)
+          (unless (eq (first entry) frame)
+            (when (or (not tiled)
+                      (member (first entry) (workspace-tiled-frames group) :test #'eq))
+              (let* ((x (second entry)) (y (third entry))
+                     (width (fourth entry)) (height (fifth entry))
+                     (other-x (+ x (floor width 2)))
+                     (other-y (+ y (floor height 2)))
+                     (along (ecase direction
+                              (:left (- centre-x other-x))
+                              (:right (- other-x centre-x))
+                              (:up (- centre-y other-y))
+                              (:down (- other-y centre-y))))
+                     (across (if (member direction '(:left :right))
+                                 (abs (- centre-y other-y))
+                                 (abs (- centre-x other-x))))
+                     (overlaps
+                       (if (member direction '(:left :right))
+                           (> (min (+ oy oh) (+ y height)) (max oy y))
+                           (> (min (+ ox ow) (+ x width)) (max ox x)))))
+                (when (and (plusp along) overlaps
+                           (or (null best)
+                               (< along best-along)
+                               (and (= along best-along) (< across best-across))))
+                  (setf best (first entry)
+                        best-along along
+                        best-across across))))))
+        best))))
+
+(defun focus-client (group client compositor)
+  "Make CLIENT GROUP's shown tab and the keyboard's owner, and return it.
+
+Raises the client with its popups and redraws the chrome, because the active frame's
+colours follow the keyboard.  Nothing is laid out: the caller decides whether a layout
+is due."
+  (workspace-focus-window group client)
+  (let ((node (scene-node client)))
+    (when node (cf:raise-window-with-popups compositor node)))
+  (cf:focus-surface compositor client)
+  (sync-decorations compositor)
+  client)
+
+(defun focus-window (&key (direction :next) (compositor *compositor*))
+  "Focus a neighbouring client of the current group and return it.
+
+DIRECTION is :NEXT (the default) or :PREVIOUS, which walks the group's windows in
+layout order and wraps at either end, so two keys visit every window without a separate
+first or last command; or it is :LEFT, :RIGHT, :UP or :DOWN, which picks the window
+whose frame is nearest in that direction on screen, and answers NIL when there is
+nothing that way.  A client that is a tab beside the focused one becomes the frame's
+shown tab, so the order forms are also how tabs are cycled.  The window is raised with
+its popups, takes the keyboard, and a frame is requested.  Returns the focused window, or
+NIL when the group has none."
   (let* ((region (current-region compositor))
-         (workspace (and region (region-selection region)))
-         (windows (and workspace (region-window-list region))))
-    (when windows
-      (let* ((current (and workspace (workspace-focused workspace)))
-             (index (or (position current windows :test #'eq) 0))
-             (step (ecase direction (:next 1) (:previous -1)))
-             (target (nth (mod (+ index step) (length windows)) windows)))
-        (workspace-focus-window workspace target)
-        (let ((node (scene-node target)))
-          (when node (cf:raise-window-with-popups compositor node)))
-        (cf:focus-surface compositor target)
-        (sync-decorations compositor)
-        target))))
+         (workspace (and region (region-selection region))))
+    (when workspace
+      (if (member direction '(:left :right :up :down))
+          (let* ((current (workspace-focused workspace))
+                 (frame (and current (workspace-frame-of workspace current)))
+                 (other (and frame (frame-in-direction workspace frame direction)))
+                 (target (and other (or (frame-shown-client other)
+                                        (first (frame-stack other))))))
+            (and target (focus-client workspace target compositor)))
+          (let ((windows (region-window-list region)))
+            (when windows
+              (let* ((current (workspace-focused workspace))
+                     (index (or (position current windows :test #'eq) 0))
+                     (step (ecase direction (:next 1) (:previous -1)))
+                     (target (nth (mod (+ index step) (length windows)) windows)))
+                (focus-client workspace target compositor))))))))
 
 (defun focus-next-window (&optional (compositor *compositor*))
   "Focus the next window of the current group and return it.
@@ -1250,6 +1338,27 @@ same path as FOCUS-WINDOW with :DIRECTION :NEXT."
 COMPOSITOR defaults to *COMPOSITOR*.  This is the command a binding calls; it is the
 same path as FOCUS-WINDOW with :DIRECTION :PREVIOUS."
   (focus-window :direction :previous :compositor compositor))
+
+(defun move-window (&key (direction :left) (compositor *compositor*))
+  "Swap the focused window's frame with the neighbouring frame in DIRECTION; return it.
+
+DIRECTION is :LEFT, :RIGHT, :UP or :DOWN.  Only the tiled frames of the current group
+take part: a floating frame has no slot in the tree to exchange -- MOVE-FLOATING moves
+one by pixels -- and a window that is minimized or in the scratchpad is in no frame at
+all.  The two frames trade places, so tabs and a maximized state travel with the window,
+and the keyboard stays where it was, so pressing the key again moves the same window
+further.  Returns the window, or NIL when there was nothing that way to swap with."
+  (let* ((region (current-region compositor))
+         (group (and region (region-selection region)))
+         (window (and group (workspace-focused group)))
+         (frame (and window (workspace-frame-of group window))))
+    (when (and frame (member frame (workspace-tiled-frames group) :test #'eq))
+      (let ((other (frame-in-direction group frame direction :tiled t)))
+        (when other
+          (setf (workspace-frames group)
+                (container-swap-frames (workspace-frames group) frame other))
+          (apply-layout compositor)
+          window)))))
 
 (defun consume-frame (&key group (compositor *compositor*))
   "Move the focused frame into the column before it, in a scrolling group.
