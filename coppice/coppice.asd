@@ -38,6 +38,12 @@ and a control surface that is just the running Lisp image."
                ;; collects to the checker, and before SESSION, which loads with it.
                (:file "src/init")
                (:file "src/lock")
+               (:file "src/spawn")
                (:file "src/logind")
                (:file "src/session")
-               (:file "src/main")))
+               (:file "src/main")
+               ;; The configuration a session falls back on, and the example plugin a
+               ;; person copies; shipped with the system so a fresh install has a
+               ;; starting point rather than the bare built-in defaults.
+               (:static-file "config/init.lisp")
+               (:static-file "config/plugins/example.lisp")))

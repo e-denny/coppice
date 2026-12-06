@@ -574,8 +574,10 @@ because the sections are macros, and a config that defines a function or compute
 works too.  --check-config is the other path, CHECK-CONFIG-FILE, and it evaluates nothing."
   (cond
     ((eq path :default)
-     (let ((default (coppice:default-config-file)))
-       (when (probe-file default)
+     ;; The user's file, else the system's typical configuration, else the built-in
+     ;; defaults: a fresh session has a starting point without writing a file first.
+     (let ((default (coppice:config-file-for-start)))
+       (when default
          (load-config default :known-workspaces (coppice::workspace-names workspace-count)))))
     ((null path) nil)
     (t (load-config path :known-workspaces (coppice::workspace-names workspace-count)))))

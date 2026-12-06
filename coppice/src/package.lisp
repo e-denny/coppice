@@ -130,6 +130,9 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:cursor-image
    #:cursor-shape-for-edges
    #:default-config-file
+   #:system-config-file
+   #:config-file-for-start
+   #:*system-config-file*
    #:parse-config
    #:check-config-forms
    #:check-config
@@ -182,6 +185,11 @@ on a VT -- and START/STOP own the lifetime of both.")
    ;; commands a configuration may define, and the list of every command
    #:define-command
    #:commands
+   ;; starting programs in this session, for a startup hook or a binding
+   #:spawn
+   #:spawn-command
+   #:program-found-p
+   #:*spawner*
    ;; maximize and minimize: a frame that takes the group's area, a window that leaves
    ;; the arrangement and comes back
    #:maximize-window
@@ -507,12 +515,17 @@ forms it recorded.  Everything else here is what a configuration file may call."
    #:plugin-package
    #:plugin-package-name
    #:define-command
-   #:commands))
+   #:commands
+   ;; starting programs in this session, for a startup hook or a binding
+   #:spawn
+   #:spawn-command
+   #:program-found-p
+   #:*spawner*))
 
 (defpackage #:coppice-user
   (:use #:cl #:coppice.config)
   (:import-from #:coppice
-                #:define-command #:commands)
+                #:define-command #:commands #:spawn #:program-found-p)
   (:import-from #:coppice.init
                 #:record-section
                 #:add-hook #:remove-hook #:run-hooks

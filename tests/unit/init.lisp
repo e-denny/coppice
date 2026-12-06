@@ -637,3 +637,87 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
         (coppice:reload-config compositor)
         (ok (= 1 (length coppice.init:*startup-hook*))
             "and a reload replaces it rather than adding a second copy")))))
+
+;;; ---------------------------------------------------------------------------
+;;; The shipped default configuration, and checking a file that is code
+;;;
+
+(deftest the-shipped-configuration-is-valid-and-has-sections
+  (multiple-value-bind (valid config skipped)
+      (coppice:check-config (coppice:system-config-file))
+    (ok valid "the configuration coppice ships checks clean")
+    (ok (> (coppice:config-section-count config) 10)
+        "and it describes a desktop, not a token file")
+    (ok (plusp skipped)
+        "with the declarations and expressions --check-config cannot run counted")))
+
+(deftest check-config-accepts-code-and-checks-the-bindings-around-it
+  (with-test-directory (directory)
+    (let* ((path (write-file (merge-pathnames "init.lisp" directory)
+                             "(defvar *terminal* '(\"kitty\"))
+(define-command launch (&rest words)
+  (apply 'spawn words))
+(bind \"Super+Return\" (launch \"kitty\"))
+(layout :default :dwindle)"))
+           (valid (coppice:check-config path)))
+      (ok valid
+          "a command defined in the file is registered for the length of the check")
+      (multiple-value-bind (valid config skipped) (coppice:check-config path)
+        (ok valid)
+        (ok (= 2 (coppice:config-section-count config))
+            "the bind and the layout are the sections")
+        (ok (= 2 skipped) "the defvar and the define-command are code"))))
+  (with-test-directory (directory)
+    (let ((path (write-file (merge-pathnames "init.lisp" directory)
+                            "(layuot :default :master)")))
+      (multiple-value-bind (valid condition) (coppice:check-config path)
+        (ok (not valid) "a mistyped section is still refused in check mode")
+        (ok (search "LAYOUT" (or (coppice:config-error-hint condition) "")
+                    :test #'char-equal)
+            "with the section that was probably meant")))))
+
+(deftest the-user-file-wins-over-the-system-one
+  (with-test-directory (directory)
+    (let ((coppice:*system-config-file* (coppice:system-config-file)))
+      (ok (string= (namestring (coppice:system-config-file))
+                   (namestring (coppice:config-file-for-start :config-home directory)))
+          "with no user file the system default is the starting point")
+      (let ((user (write-file (merge-pathnames "coppice/init.lisp" directory)
+                              "(layout :default :master)")))
+        (ok (equal (pathname user)
+                   (coppice:config-file-for-start :config-home directory))
+            "and a user file replaces it")))))
+
+(deftest spawn-runs-a-program-through-the-session-s-environment
+  (let* ((recorded nil)
+         (coppice:*spawner* (lambda (&rest arguments)
+                              (setf recorded arguments)
+                              :fake-process)))
+    (ok (eq :fake-process (coppice:spawn "kitty" "-e" "htop"))
+        "spawn answers the launcher's process")
+    (ok (equal '("/usr/bin/env" "kitty" "-e" "htop")
+               (butlast recorded 6))
+        "and asks ENV for the program and its arguments")
+    (ok (equal '(:wait nil :output :interactive :error-output :interactive)
+               (nthcdr (- (length recorded) 6) recorded))
+        "with the detached, interactive settings")
+    (ok (eq :fake-process (coppice:spawn-command '("kitty" "-e" "htop")))
+        "the SPAWN command takes a list of words")))
+
+(deftest a-program-is-found-on-path
+  (ok (coppice:program-found-p "sh") "sh is on PATH")
+  (ok (coppice:program-found-p "/bin/sh") "and a path is probed as it is")
+  (ok (not (coppice:program-found-p "no-such-program-exists-here")))
+  (ok (not (coppice:program-found-p "/nonexistent/program"))))
+
+(deftest the-shipped-configuration-evaluates
+  ;; The hook is bound so the file's startup hook does not outlive the test: evaluating
+  ;; the default must not leave a session that would spawn a bar from the test image.
+  (let ((coppice.init:*startup-hook* nil))
+    (let ((config (coppice.init:load-config (coppice:system-config-file))))
+      (ok config "the shipped configuration evaluates")
+      (ok (find "Return" (coppice:config-bindings config)
+                :key #'coppice:config-binding-key :test #'string=)
+          "its terminal key is a checked binding to a command it defined")
+      (ok (eq :master (getf (coppice:config-default-layout config) :type))
+          "and it arranges groups the way a desktop usually does"))))

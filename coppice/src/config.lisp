@@ -386,6 +386,7 @@ does not matter; the last name in a key specification is the key itself.")
      :arguments () :keys ())
     ("MINIMIZE" :function coppice:minimize-focused-window :arguments () :keys ())
     ("UNMINIMIZE" :function coppice:unminimize-window :arguments () :keys ())
+    ("SPAWN" :function coppice:spawn-command :arguments (command-line) :keys ())
     ("CLOSE-WINDOW" :function coppice:close-window :arguments () :keys ())
     ("KILL-WINDOW" :function coppice:kill-window :arguments () :keys ())
     ("MOVE-TO-SCRATCHPAD" :function coppice:move-window-to-scratchpad
@@ -1543,8 +1544,30 @@ forms the file has at the top level and not for the ones inside them."
   "The sections ALIST holds for OUTPUT, in file order."
   (copy-list (cdr (assoc output alist :test #'equal))))
 
-(defun parse-config (path &key known-workspaces)
-  "Read and check the configuration at PATH as data and return a CONFIG.
+(defun section-form-p (form)
+  "Whether FORM is a section the schema knows, as a proper list with a section's head."
+  (and (config:proper-list-p form) (consp form) (symbolp (first form))
+       (find-section (symbol-name (first form)))))
+
+(defun define-command-form (form)
+  "FORM as (NAME LAMBDA-LIST DOC) when it is a DEFINE-COMMAND form, else NIL.
+
+The check path registers the declaration it can see so a binding later in the file may
+name the command, without evaluating the body: the arity is what a binding is checked
+against, and the body is code --check-config does not run."
+  (when (and (config:proper-list-p form) (consp form)
+             (symbolp (first form))
+             (string-equal (symbol-name (first form)) "DEFINE-COMMAND"))
+    (let ((name (second form))
+          (lambda-list (third form))
+          (body (nthcdr 3 form)))
+      (unless (and (symbolp name) (config:proper-list-p lambda-list))
+        (config-fail "DEFINE-COMMAND needs a name and a lambda list"
+                     :form form :expected "(define-command name (arguments...) ...)"))
+      (list name lambda-list (and body (stringp (first body)) (first body))))))
+
+(defun parse-config (path &key known-workspaces allow-code)
+  "Read and check the configuration at PATH as data and return a CONFIG and a count.
 
 KNOWN-WORKSPACES, when non-NIL, is the list of group names that will exist before the
 file is applied; a group named by the file must be one of them, or one the file declares
@@ -1552,13 +1575,47 @@ in a region or group section.  Nothing is applied.  Signals CONFIG-ERROR for a m
 file or any invalid form, including a region tree that does not place every region
 exactly once.
 
+ALLOW-CODE makes the check a Lisp configuration's check: a top-level form whose head is
+not a section is code, which this path cannot run or validate, so it is skipped and
+counted instead of refused; a DEFINE-COMMAND it sees is registered for the length of the
+check so a binding below may name it.  The second value is how many forms were skipped.
+Without ALLOW-CODE every form must be a section, which is what a data file promises.
+
 This is the safe path -- the reader, the schema and no evaluation -- and
 COPPICE.INIT:CHECK-CONFIG-FILE is what --check-config calls.  A session's own
 configuration goes through COPPICE.INIT:LOAD-CONFIG, which evaluates the file and hands
 the forms it recorded to CHECK-CONFIG-FORMS, below."
   (multiple-value-bind (forms lines) (config:read-config-file path)
-    (check-config-forms forms lines (namestring (pathname path))
-                        :known-workspaces known-workspaces)))
+    (let ((*user-commands* (copy-list *user-commands*))
+          (sections '())
+          (section-lines '())
+          (skipped 0))
+      (loop for form in forms
+            for line in lines
+            do (if (or (not allow-code) (section-form-p form))
+                   (progn (push form sections) (push line section-lines))
+                   (progn
+                     ;; A head that is one or two edits from a section name is a
+                     ;; mistyped section, not code; refusing it keeps --check-config
+                     ;; useful for a data file while still allowing Lisp.
+                     (let ((close (closest-name (symbol-name (first form))
+                                                (mapcar #'first *schema*))))
+                       (when close
+                         (config-fail
+                          (format nil "unknown configuration section ~S" (first form))
+                          :file (namestring (pathname path)) :line line :form form
+                          :expected (mapcar #'first *schema*)
+                          :hint (format nil "did you mean ~A?"
+                                        (string-downcase close)))))
+                     (let ((declaration (define-command-form form)))
+                       (when declaration
+                         (destructuring-bind (name lambda-list doc) declaration
+                           (register-command name lambda-list doc))))
+                     (incf skipped))))
+      (values (check-config-forms (nreverse sections) (nreverse section-lines)
+                                  (namestring (pathname path))
+                                  :known-workspaces known-workspaces)
+              skipped))))
 
 (defun check-config-forms (forms lines file &key known-workspaces)
   "Check FORMS -- a configuration's sections -- and return a CONFIG.
@@ -1744,12 +1801,48 @@ and the referential checks are therefore the same code in both cases."
   "The configuration file to use when none is named.
 
 CONFIG-HOME defaults to $XDG_CONFIG_HOME and falls back to ~/.config, as the XDG base
-directory specification says.  Returns a pathname."
+directory specification says.  Returns a pathname, whether or not it exists."
   (merge-pathnames
    "coppice/init.lisp"
    (uiop:ensure-directory-pathname
     (or (and config-home (plusp (length config-home)) config-home)
         (merge-pathnames ".config/" (user-homedir-pathname))))))
+
+(defparameter *system-config-file* nil
+  "The system-wide configuration to fall back on, or NIL to search for one.
+
+NIL means the search SYSTEM-CONFIG-FILE performs: the first coppice/init.lisp under
+$XDG_DATA_DIRS, then this tree's own config/init.lisp, which is what a checkout has
+before anything is installed.  A packaged build may set this to the file it installed.")
+
+(defun system-config-file (&key (data-dirs (uiop:getenv "XDG_DATA_DIRS")))
+  "The system-wide default configuration, or NIL when the tree has none.
+
+DATA-DIRS defaults to $XDG_DATA_DIRS, and to the specification's default when that is
+unset.  A directory that has coppice/init.lisp wins in order; with none, the file shipped
+in this checkout answers, so a session started from the source tree has the same starting
+point an installed one would."
+  (or *system-config-file*
+      (loop for directory in (uiop:split-string (or data-dirs "/usr/local/share:/usr/share")
+                                                :separator ":")
+            for path = (and (plusp (length directory))
+                            (merge-pathnames "coppice/init.lisp"
+                                             (uiop:ensure-directory-pathname directory)))
+            when (and path (probe-file path))
+              return path)
+      (ignore-errors (asdf:system-relative-pathname "coppice" "config/init.lisp"))))
+
+(defun config-file-for-start (&key (config-home (uiop:getenv "XDG_CONFIG_HOME")))
+  "The file a session with no --config reads: the user's, else the system one.
+
+Returns NIL only when neither exists -- a tree with no home configuration and no shipped
+default -- which means the built-in defaults.  This is the difference between the
+*bare* built-in behaviour and the *typical* configuration coppice ships: a fresh user gets
+keybindings, layouts, a decoration and an idle policy without writing a file first."
+  (let ((user (default-config-file :config-home config-home)))
+    (or (and (probe-file user) user)
+        (let ((system (system-config-file)))
+          (and system (probe-file system) system)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Applying
@@ -2112,13 +2205,17 @@ list is the source of truth for the documentation and for the checker."
 (defun check-config (path &key known-workspaces)
   "Check the configuration at PATH without applying it.
 
-Returns two values: true and the CONFIG when the file is valid, or NIL and the
-CONFIG-ERROR when it is not.  KNOWN-WORKSPACES has the same meaning as in
-PARSE-CONFIG."
+Returns three values: true, the CONFIG and how many top-level forms were code and so
+were not checked; or NIL, the CONFIG-ERROR and zero.  KNOWN-WORKSPACES has the same
+meaning as in PARSE-CONFIG.  A file that is all sections has nothing skipped, so the
+third value is 0 for a data configuration; a Lisp configuration reports the declarations
+and expressions it could not check without running."
   (handler-case
-      (values t (parse-config path :known-workspaces known-workspaces))
+      (multiple-value-bind (config skipped)
+          (parse-config path :known-workspaces known-workspaces :allow-code t)
+        (values t config skipped))
     (config-error (condition)
-      (values nil condition))))
+      (values nil condition 0))))
 
 (defun report-config-check (path)
   "Check PATH and write the verdict, returning 0 for valid and 1 for invalid.
@@ -2127,14 +2224,18 @@ A missing default file is not a failure: it means the built-in defaults apply.  
 explicitly named file that is missing is a failure, because a misspelled path should
 not read as a valid empty configuration."
   (let* ((default-p (null path))
-         (path (or path (default-config-file))))
-    (if (and default-p (not (probe-file path)))
+         (path (or path (config-file-for-start))))
+    (if (and default-p (or (null path) (not (probe-file path))))
         (progn
-          (format t "config: no file at ~A; the built-in defaults apply~%" path)
+          (format t "config: no file at ~A; the built-in defaults apply~%"
+                  (or path (default-config-file)))
           0)
-        (multiple-value-bind (valid result) (check-config path)
+        (multiple-value-bind (valid result skipped) (check-config path)
           (if valid
               (progn
+                (when (and skipped (plusp skipped))
+                  (format t "config: ~D top-level form~:P ~:[were~;was~] code and not checked~%"
+                          skipped (= skipped 1)))
                 (format t "config: ~A: ~D section~:P~%" path
                         (config-section-count result))
                 0)
