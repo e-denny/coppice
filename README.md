@@ -248,8 +248,10 @@ What exists:
   (D157) -- Alt+j and Alt+k walk the windows, Alt along with 1-9 switches group, a closed
   window's frame is given back, Super+m fills the focused frame's group area with its
   window and hides the neighbours behind it, Super+n takes the focused window out of the
-  arrangement without closing it and Super+Shift+n brings the newest one back (D186), and
-  the current group per output is written to
+  arrangement without closing it and Super+Shift+n brings the newest one back (D186),
+  Super+Shift+q asks the focused window's client to close while Super+Shift+x ends its
+  connection, and Super+minus shows or hides a scratchpad window kept out of every
+  arrangement (D187), and the current group per output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
   configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`) is *evaluated* Lisp, the way
   `init.el` is (D141, D183): the sections are macros that record their form, so a file may

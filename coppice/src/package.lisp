@@ -188,6 +188,14 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:unminimize-window
    #:window-context
    #:workspace-holding
+   ;; closing, killing and the scratchpad
+   #:focused-window
+   #:close-window
+   #:kill-window
+   #:move-window-to-scratchpad
+   #:scratchpad-toggle
+   #:scratchpad-shown-window
+   #:compositor-scratchpad
    ;; the lock client: the program that holds the session, and starting it
    #:lock-now
    #:supervise-lock-client

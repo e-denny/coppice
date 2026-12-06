@@ -381,7 +381,13 @@ does not matter; the last name in a key specification is the key itself.")
     ("TOGGLE-MAXIMIZED" :function coppice:toggle-maximized-window
      :arguments () :keys ())
     ("MINIMIZE" :function coppice:minimize-focused-window :arguments () :keys ())
-    ("UNMINIMIZE" :function coppice:unminimize-window :arguments () :keys ()))
+    ("UNMINIMIZE" :function coppice:unminimize-window :arguments () :keys ())
+    ("CLOSE-WINDOW" :function coppice:close-window :arguments () :keys ())
+    ("KILL-WINDOW" :function coppice:kill-window :arguments () :keys ())
+    ("MOVE-TO-SCRATCHPAD" :function coppice:move-window-to-scratchpad
+     :arguments () :keys ())
+    ("SCRATCHPAD-TOGGLE" :function coppice:scratchpad-toggle
+     :arguments () :keys ()))
   "The commands a binding action may call.
 
 An action is `(COMMAND ARGUMENT... :KEY VALUE ...)`: the positional arguments are what

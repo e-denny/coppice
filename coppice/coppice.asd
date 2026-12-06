@@ -31,6 +31,7 @@ and a control surface that is just the running Lisp image."
                (:file "src/drag")
                (:file "src/overview")
                (:file "src/maximize")
+               (:file "src/window-commands")
                (:file "src/config")
                ;; The evaluated configuration: COPPICE-USER, its section macros' recording,
                ;; hooks and advice (D141).  After CONFIG, because it hands the forms it

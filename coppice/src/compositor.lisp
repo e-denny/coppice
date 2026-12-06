@@ -131,6 +131,10 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; lie in the log; this is the difference between that and a client that failed.
    (lock-process-locked-p :initform nil
                           :accessor compositor-lock-process-locked-p)
+   ;; The scratchpad: windows kept out of every arrangement until a key asks for them.
+   ;; The list is the source of truth; whether a window is showing is whether it has a
+   ;; frame, so there is no second state to forget.
+   (scratchpad :initform nil :accessor compositor-scratchpad)
    ;; The logind subscription: sleep and lock signals from the session manager, or NIL
    ;; when this session has no system bus or no logind session (LOGIND.lisp).
    (logind-monitor :initform nil :accessor compositor-logind-monitor))
@@ -1287,6 +1291,24 @@ guess."
                      (lambda () (unminimize-window :compositor compositor))
                      :modifiers (logior input:+modifier-mod4+ input:+modifier-shift+)
                      :description "bring back the last minimized window")
+  ;; Closing asks and killing ends the connection; the second is on a chord of its own
+  ;; because it takes every window the client owns, not only the one that was focused.
+  (cf:add-keybinding compositor "q"
+                     (lambda () (close-window :compositor compositor))
+                     :modifiers (logior input:+modifier-mod4+ input:+modifier-shift+)
+                     :description "close the focused window")
+  (cf:add-keybinding compositor "x"
+                     (lambda () (kill-window :compositor compositor))
+                     :modifiers (logior input:+modifier-mod4+ input:+modifier-shift+)
+                     :description "kill the focused window's client")
+  (cf:add-keybinding compositor "minus"
+                     (lambda () (scratchpad-toggle compositor))
+                     :modifiers input:+modifier-mod4+
+                     :description "show or hide the scratchpad")
+  (cf:add-keybinding compositor "minus"
+                     (lambda () (move-window-to-scratchpad compositor))
+                     :modifiers (logior input:+modifier-mod4+ input:+modifier-shift+)
+                     :description "move the focused window to the scratchpad")
   (loop for index below (length (region-groups (current-region compositor)))
         for key = (format nil "~D" (1+ index))
         do (let ((index index))
@@ -1325,6 +1347,12 @@ removed."
                     removed t))))
         (when (plusp (region-prune-groups region))
           (setf removed t))))
+    ;; A scratchpad window is in no group, so the loop above never sees it; a closed one
+    ;; would otherwise stay on the list and be offered again.
+    (let ((alive (remove-if-not #'live-window-p (compositor-scratchpad compositor))))
+      (unless (= (length alive) (length (compositor-scratchpad compositor)))
+        (setf (compositor-scratchpad compositor) alive
+              removed t)))
     removed))
 
 ;;; ---------------------------------------------------------------------------

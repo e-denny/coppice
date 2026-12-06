@@ -545,6 +545,12 @@ When HINT is given, the condition's hint must contain it."
                     (or (coppice:config-error-hint condition) "") :test #'char-equal))
         "the refusal names the command whose option was wrong")))
 
+(deftest a-binding-may-close-kill-and-use-the-scratchpad
+  (ok (parse-text "(bind \"Super+Shift+q\" (close-window))"))
+  (ok (parse-text "(bind \"Super+Shift+x\" (kill-window))"))
+  (ok (parse-text "(bind \"Super+minus\" (scratchpad-toggle))"))
+  (ok (parse-text "(bind \"Super+Shift+minus\" (move-to-scratchpad))")))
+
 (deftest a-binding-may-show-the-overview
   (ok (parse-text "(bind \"Super+o\" (overview-toggle))")
       "the overview is a command with no argument and no option")

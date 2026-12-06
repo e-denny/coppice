@@ -664,7 +664,9 @@ Window management
       xdg state and a bar's state follow; a minimized window leaves the arrangement (its
       space goes back to the others, as a close does), keeps running, and comes back
       through a binding, a bar's activate or an activation token.  Fullscreen is D181's
-      per-output usable area.  *Not yet:* close/kill bindings and a scratchpad
+      per-output usable area.  Closing asks the client and killing ends its connection;
+      the scratchpad keeps a window out of every arrangement and shows it as a centred
+      floating frame over whichever group is selected (D187)
 
 Protocols (PLAN §6 "phase 6" rows)
 - [x] `wl_data_device_manager` v3 in `cl-wayland-server` (D64): the selection, offers, `accept`/`receive`
