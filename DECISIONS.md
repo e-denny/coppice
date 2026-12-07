@@ -12213,9 +12213,15 @@ a second screen has no plane of its own and the pointer is one frame behind ther
 moved by the card.  A screen's dmabuf formats are the first screen's (`make-coppice` gets one
 set).  And a second *physical* monitor is still untested: only HDMI-A-1 is connected on this
 machine, DP-1 has no EDID, so the live two-screen walk is deferred; the connector list, the
-screens, the layout and the per-output seam are covered by tests, and the one-screen VT path was
-not re-walked on a VT either (the seat is the Wayland session's while this was written -- see
-the handoff).
+screens, the layout and the per-output seam are covered by tests.
+
+**Live walk.**  The one-screen VT path was re-walked on the real card from a console: one screen,
+`3840x2160`, output `"HDMI-A-1"`, the card's connector list `("HDMI-A-1")`, the screen enabled and
+the compositor seam installed; the background pixel `#FF204060` before any client; then a real
+`weston-terminal` mapped and focused, frames and presentations advancing, the centre pixel
+`#FF000000` (no longer the background); four seconds of the connector poll with the screens still
+one and the hotplug count still one -- the one event is the kernel's re-probe after our own
+modeset, D92's known first-poll answer, not a change; a clean stop with the screen back.
 
 **Evidence.**  Eleven new tests: four framework (a second output's own preparer/presenter is
 asked and its target used; a blank switches every output's signal; a one-output backend's

@@ -698,7 +698,8 @@ Window management
       windows onto the first screen, and the rest are placed side by side again.  Still
       not there: a shared vblank across screens (each flip is waited for in turn), a
       hardware cursor plane on the second screen, a second physical monitor's live walk
-      (only HDMI-A-1 is connected here), and a key that moves a window to another output
+      (only HDMI-A-1 is connected here; the one-screen VT path was walked on the real
+      card), and a key that moves a window to another output
 
 Protocols (PLAN §6 "phase 6" rows)
 - [x] `wl_data_device_manager` v3 in `cl-wayland-server` (D64): the selection, offers, `accept`/`receive`
