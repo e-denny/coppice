@@ -1473,6 +1473,7 @@ the INJECT-* calls stand in for an input device.")
    #:frame-octets
    #:resize-compositor
    #:resize-output
+   #:set-output-scale
    #:add-output-global
    #:remove-output-global
    #:make-headless-output
@@ -1633,6 +1634,9 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-frame-count
    #:compositor-frame-preparer
    #:compositor-output-power
+   #:compositor-keymap
+   #:compositor-effective-keymap
+   #:install-keymap
    #:call-output-power
    #:compositor-frame-presenter
    #:compositor-dirty-p
@@ -1727,6 +1731,7 @@ the console.")
    #:vt-output-present
    ;; Hotplug, as a question rather than an event
    #:pump-vt-hotplug
+   #:set-vt-output-mode
    #:blank-vt-output
    ;; Resume, noticed from the two clocks
    #:pump-vt-resume
@@ -1902,6 +1907,10 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:frame-octets
                 #:resize-compositor
                 #:resize-output
+                #:set-output-scale
+                #:install-keymap
+                #:compositor-keymap
+                #:compositor-effective-keymap
                 #:add-output-global
                 #:remove-output-global
                 #:make-headless-output
@@ -2170,6 +2179,10 @@ defines it.")
    #:frame-octets
    #:resize-compositor
    #:resize-output
+   #:set-output-scale
+   #:install-keymap
+   #:compositor-keymap
+   #:compositor-effective-keymap
    #:add-output-global
    #:remove-output-global
    #:make-headless-output

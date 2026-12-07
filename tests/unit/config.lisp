@@ -925,6 +925,56 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
   (check-fails "(output \"eDP-1\" (region main)) (output \"eDP-1\" (region aux))"
                :hint "one (output ...) section per output"))
 
+(deftest an-output-block-may-name-a-mode-and-a-scale
+  (let* ((config (parse-text "(output \"eDP-1\" :mode \"1920x1080\" :scale 2
+  (region main :groups (\"1\" \"2\")))"))
+         (block (coppice:config-output config "eDP-1"))
+         (options (getf block :options)))
+    (ok (equal '(:width 1920 :height 1080) (getf options :mode))
+        "a string names the size")
+    (ok (= 2 (getf options :scale)))
+    (ok (equal '("main") (mapcar (lambda (region) (getf region :name))
+                                 (getf block :regions)))
+        "and the block still describes its tree"))
+  (let* ((config (parse-text "(output \"DP-1\" :mode (1280 720))"))
+         (options (getf (coppice:config-output config "DP-1") :options)))
+    (ok (equal '(:width 1280 :height 720) (getf options :mode))
+        "a settings-only block needs no region, and a list names the size too")))
+
+(deftest an-output-setting-must-have-its-type
+  (check-fails "(output \"eDP-1\" :mode \"big\" (region main))")
+  (check-fails "(output \"eDP-1\" :mode \"1920\" (region main))")
+  (check-fails "(output \"eDP-1\" :scale 0 (region main))")
+  (check-fails "(output \"eDP-1\" :bogus 1 (region main))"))
+
+(deftest a-keyboard-section-is-checked-and-kept
+  (let ((config (parse-text
+                 "(keyboard :layout \"de\" :variant \"nodeadkeys\"
+                           :options (\"compose:ralt\" \"caps:escape\")
+                           :repeat-rate 40 :repeat-delay 250)")))
+    (ok (equal "de" (getf (coppice:config-keyboard config) :layout)))
+    (ok (equal "nodeadkeys" (getf (coppice:config-keyboard config) :variant)))
+    (ok (equal "compose:ralt,caps:escape"
+               (getf (coppice:config-keyboard config) :options))
+        "a list of options becomes the comma-separated string XKB takes")
+    (ok (= 40 (getf (coppice:config-keyboard config) :repeat-rate)))
+    (ok (= 250 (getf (coppice:config-keyboard config) :repeat-delay))))
+  (ok (equal "caps:escape"
+             (getf (coppice:config-keyboard
+                    (parse-text "(keyboard :options \"caps:escape\")"))
+                   :options))
+      "a string of options is kept as it is"))
+
+(deftest a-keyboard-value-must-have-its-type
+  (check-fails "(keyboard :layout 5)")
+  (check-fails "(keyboard :model 5)")
+  (check-fails "(keyboard :options 5)")
+  (check-fails "(keyboard :repeat-rate 0)")
+  (check-fails "(keyboard :bogus 1)"))
+
+(deftest the-keyboard-section-appears-once
+  (check-fails "(keyboard :layout \"us\") (keyboard :layout \"de\")"))
+
 (deftest an-output-block-holds-sections-and-not-session-options
   (check-fails "(output \"eDP-1\" (rule :app-id \"mpv\"))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (layout :default :master-count 2))" :hint "session-wide")

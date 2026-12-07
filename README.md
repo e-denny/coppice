@@ -272,8 +272,8 @@ What exists:
   reloads it, and an edit on disk is noticed by a one-second poll -- a reload reapplies
   only the sections that changed, while `--check-config` still reads the file as data with
   every `#` reader macro disabled and checks it without evaluating anything.  `layout`,
-  `workspace-layout`, `region`, `split`, `group`, `decoration`, `rule` and `bind`
-  sections are supported
+  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `decoration`, `rule` and
+  `bind` sections are supported, and an `(output ...)` block may name its mode and scale
   today --
   a region describes a leaf, a split joins two of them into the screen's tree and a group
   gives one group its own layout, with the tree checked as a whole (D149), an `(output ...)`

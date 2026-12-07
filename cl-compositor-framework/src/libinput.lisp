@@ -574,7 +574,10 @@ kind only counts as ignored."
     (case kind
       (:keyboard-key
        (incf (input-driver-key-count driver))
-       (let ((name (input:key-name-for-code (raw-event-key raw))))
+       (let ((name (input:key-name-for-code
+                    (raw-event-key raw)
+                    (cf:compositor-effective-keymap
+                     (input-driver-compositor driver)))))
          (if name
              (deliver driver :key (list :name name
                                         :code (raw-event-key raw)
@@ -867,7 +870,8 @@ before the focused client."
   (lambda (kind payload)
     (macrolet ((field (key) `(getf payload ,key)))
       (case kind
-        (:key (cf:inject-key compositor (field :name) (field :state)))
+        (:key (cf:inject-key compositor (field :name) (field :state)
+                            :code (field :code)))
         (:motion (cf:inject-pointer-motion compositor (field :x) (field :y)))
         (:button (cf:inject-pointer-button compositor (field :button) (field :state)))
         (:axis (cf:inject-pointer-axis compositor (field :axis) (field :value)))

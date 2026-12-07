@@ -17,6 +17,7 @@
   (:import-from #:wayland.protocol #:resolve-interface)
   (:local-nicknames (#:srv #:wayland.server)
                     (#:cf #:cf)
+                    (#:input #:cf.input)
                     (#:scene #:cf.scene)
                     (#:text #:cf.text)
                     (#:xdg #:xdg-shell)
@@ -2543,6 +2544,56 @@ the groups its region starts with."
       (coppice:sync-screen-cursor-plane session)
       (ok (functionp (cf:compositor-cursor-mover compositor))
           "and the plane comes back when one screen is left"))))
+
+;;; ---------------------------------------------------------------------------
+;;; Session settings: an output's mode and scale, and the keyboard
+;;;
+;;; Both are session-wide facts a file may name: the screen's size and the layout the
+;;; keyboard produces.  A headless session is the test's screen, so a mode is a resize
+;;; and a scale is a bigger target; the card's half is the VT backend's own tests.
+
+(deftest applying-an-output-setting-resizes-the-screen
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(output \"output-1\" :mode \"640x480\")")
+    (let ((output (first (coppice:compositor-outputs compositor))))
+      (ok (= 640 (coppice:output-width output)))
+      (ok (= 480 (coppice:output-height output)))
+      (ok (= 640 (cf:output-width (coppice:output-headless output)))
+          "the framework output is the same size")
+      (ok (= 640 (coppice:region-width (coppice:output-primary-region output)))
+          "and the region tree fits the new screen"))))
+
+(deftest applying-a-scale-makes-the-target-bigger
+  (with-coppice (compositor :width 400 :height 300)
+    (apply-rule-config compositor "(output \"output-1\" :scale 2)")
+    (let ((output (first (coppice:compositor-outputs compositor))))
+      (ok (= 2 (coppice:output-scale output)))
+      (ok (= 2 (cf:output-scale (coppice:output-headless output))))
+      (ok (= 400 (coppice:output-width output))
+          "the layout size is unchanged")
+      (ok (= 800 (cf.render:target-width
+                  (cf:output-target (coppice:output-headless output))))
+          "while the target is twice as many device pixels"))))
+
+(deftest applying-a-keyboard-section-installs-the-layout
+  (with-coppice (compositor :width 400 :height 300)
+    (ok (eq (cf:compositor-keymap compositor) (input:default-keymap))
+        "a session with no keyboard section reads the environment's layout")
+    (apply-rule-config compositor "(keyboard :layout \"de\")")
+    (let ((keymap (cf:compositor-keymap compositor)))
+      (ok (equal "de" (input:keymap-layout keymap)))
+      (ok (string= (input:keymap-text keymap)
+                   (srv:seat-keymap (cf:compositor-seat compositor)))
+          "clients are handed the keymap the compositor reads")
+      (ok (equal "z" (input:key-name-for-code 21 keymap))
+          "and a key is named by this layout: evdev 21 is z on a German keyboard"))))
+
+(deftest a-layout-that-does-not-compile-leaves-the-keyboard-alone
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((before (cf:compositor-keymap compositor)))
+      (apply-rule-config compositor "(keyboard :layout \"zz\")")
+      (ok (eq before (cf:compositor-keymap compositor))
+          "a typo in a layout is logged, and the working keymap stays"))))
 
 (deftest a-plugged-in-output-gets-the-tree-the-file-describes-for-it
   (with-coppice (compositor :width 800 :height 600)

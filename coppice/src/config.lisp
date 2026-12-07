@@ -289,13 +289,23 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
      :keys ((:layout . layout-form) ,@*layout-keys*))
     (:output
      :positional ((:name . output-name))
-     :keys ())
+     :keys ((:mode . output-mode)
+            (:scale . positive-integer)))
     (:decoration
      :positional ()
      :keys ,*decoration-keys*)
     (:idle
      :positional ()
      :keys ,*idle-keys*)
+    (:keyboard
+     :positional ()
+     :keys ((:rules . xkb-name)
+            (:model . xkb-name)
+            (:layout . xkb-name)
+            (:variant . xkb-name)
+            (:options . xkb-options)
+            (:repeat-rate . positive-integer)
+            (:repeat-delay . non-negative-integer)))
     (:rule
      :positional ()
      :keys ((:app-id . app-id)
@@ -674,6 +684,37 @@ was found, and FILE and LINE locate it for the report."
          (unless (and name (plusp (length name)))
            (wrong "a region name such as :left"))
          (string-downcase name)))
+      (output-mode
+       (let ((size (if (stringp value)
+                       (let* ((text (string-trim " " value))
+                              (at (position #\x text)))
+                         (and at
+                              (list (parse-integer text :end at :junk-allowed t)
+                                    (parse-integer text :start (1+ at) :junk-allowed t))))
+                       (and (config:proper-list-p value) (= 2 (length value))
+                            (copy-list value)))))
+         (unless (and size
+                      (every (lambda (dimension) (and (integerp dimension) (plusp dimension)))
+                             size))
+           (config-fail (format nil "~A ~A must be a size such as \"1920x1080\" or (1920 1080), not ~S"
+                                key section value)
+                        :file file :line line
+                        :expected "a size such as \"1920x1080\"" :got value))
+         (list :width (first size) :height (second size))))
+      (xkb-name
+       (let ((name (name-string value)))
+         (unless name
+           (wrong "a keyboard name such as \"us\" or \"pc105\""))
+         (string-trim " " name)))
+      (xkb-options
+       (cond
+         ((stringp value)
+          (string-trim " " value))
+         ((and (config:proper-list-p value)
+               (every (lambda (item) (and (stringp item) (plusp (length item)))) value))
+          (format nil "~{~A~^,~}" value))
+         (t
+          (wrong "a string such as \"compose:ralt,caps:escape\" or a list of options"))))
       (output-name
        (let ((name (name-string value)))
          (unless (and name (plusp (length name)))
@@ -1220,6 +1261,8 @@ for anything the schema does not allow."
                  :decoration (decoration-options options)))
           (:idle
            (list :kind :idle :line line :idle options))
+          (:keyboard
+           (list :kind :keyboard :line line :keys options))
           (:rule
            (let ((app-id (getf options :app-id))
                  (title (getf options :title))
@@ -1455,6 +1498,9 @@ named a layout."
    (layer-rules :initarg :layer-rules :initform nil :reader config-layer-rules)
    (decoration :initarg :decoration :initform nil :reader config-decoration)
    (idle :initarg :idle :initform nil :reader config-idle)
+   ;; The (keyboard ...) section's checked plist, or NIL: the XKB names to compile the
+   ;; session's keymap from, and the repeat settings.
+   (keyboard :initarg :keyboard :initform nil :reader config-keyboard)
    (bindings :initarg :bindings :initform nil :reader config-bindings)
    (section-count :initarg :section-count :initform 0 :reader config-section-count))
   (:documentation
@@ -1478,6 +1524,9 @@ exists.  LAYER-RULES is the list of layer rules in file order, each a plist of
 output, when the rule names one) matches is drawn in that layer, its exclusive zone is
 honoured or ignored, and it is hidden while a fullscreen window is on its output when
 :HIDE says so.
+KEYBOARD is the (keyboard ...) section's checked plist, or NIL for the session's own
+layout: :RULES, :MODEL, :LAYOUT, :VARIANT and :OPTIONS are XKB names, and
+:REPEAT-RATE and :REPEAT-DELAY are the keyboard's repeat settings.
 DECORATION is the (decoration ...) section's checked plist, or NIL for the
 built-in plain default.  BINDINGS is a list of checked binding objects, in file
 order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
@@ -1532,12 +1581,29 @@ forms the file has at the top level and not for the ones inside them."
                      (config-fail (format nil "the output ~S is described twice" name)
                                   :file file :line line :form form
                                   :hint "one (output ...) section per output"))
-                   (let ((body (cddr form)))
-                     (unless body
-                       (config-fail (format nil "the (output ~S ...) block describes nothing" name)
-                                    :file file :line line :form form
-                                    :expected "region, split and group sections"))
-                     (dolist (inner body)
+                   (let* ((tail (cddr form))
+                          (settings '())
+                          (body tail))
+                     ;; The block's own settings are the keyword/value pairs before the
+                     ;; sections: a mode and a scale for the screen, and then its tree.
+                     (loop while (and body (keywordp (first body)))
+                           do (unless (rest body)
+                                (config-fail
+                                 (format nil "the (output ~S ...) block has a key with no value" name)
+                                 :file file :line line :form form
+                                 :expected "keyword/value pairs such as :mode \"1920x1080\""))
+                              (push (first body) settings)
+                              (push (second body) settings)
+                              (setf body (cddr body)))
+                     (let ((options (check-options (nreverse settings)
+                                                   (find-section "output")
+                                                   file line
+                                                   (format nil "the (output ~S ...) block" name))))
+                       (unless (or body options)
+                         (config-fail (format nil "the (output ~S ...) block describes nothing" name)
+                                      :file file :line line :form form
+                                      :expected "region, split and group sections, or a setting"))
+                       (dolist (inner body)
                        (when (output-block-p inner)
                          (config-fail "(output ...) blocks do not nest"
                                       :file file :line line :form inner
@@ -1553,8 +1619,9 @@ forms the file has at the top level and not for the ones inside them."
                           :file file :line line :form inner
                           :expected "region, split and group sections"
                           :hint "it is session-wide, so write it at the top level"))
-                       (push (list inner line name) sections)))
-                   (push (list :name name :line line) blocks))))
+                         (push (list inner line name) sections))
+                       (push (list :name name :line line :options options
+                                   :body-p (and body t)) blocks))))))
     (values (nreverse sections) (nreverse blocks))))
 
 (defun add-section (alist output section)
@@ -1669,6 +1736,8 @@ and the referential checks are therefore the same code in both cases."
            (decoration-seen nil)
            (idle nil)
            (idle-seen nil)
+           (keyboard nil)
+           (keyboard-seen nil)
            (region-references '())
            (bindings '())
            (count 0))
@@ -1712,6 +1781,12 @@ and the referential checks are therefore the same code in both cases."
                                    :file file :line line :form form))
                     (setf idle-seen t
                           idle (getf section :idle)))
+                   (:keyboard
+                    (when keyboard-seen
+                      (config-fail "the keyboard is configured more than once"
+                                   :file file :line line :form form))
+                    (setf keyboard-seen t
+                          keyboard (getf section :keys)))
                    (:layer-rule
                     (when (find-if (lambda (rule)
                                      (equal (getf section :namespace)
@@ -1765,13 +1840,13 @@ and the referential checks are therefore the same code in both cases."
         (let ((global (or (first (sections-of regions nil))
                           (first (sections-of splits nil))
                           (first (sections-of group-sections nil)))))
-          (when (and blocks global)
+          (when (and global (find-if (lambda (block) (getf block :body-p)) blocks))
             (config-fail
              "a file describes every output with region sections, or each output with (output ...) blocks, not both"
              :file file :line (getf global :line)
              :expected "one description for all outputs, or one block per output"
              :hint (format nil "move the top-level sections inside an (output ~S ...) block"
-                           (getf (first blocks) :name)))))
+                           (getf (find-if (lambda (block) (getf block :body-p)) blocks) :name)))))
         (let ((output-descriptions
                 (loop for block in blocks
                       for name = (getf block :name)
@@ -1780,7 +1855,7 @@ and the referential checks are therefore the same code in both cases."
                                                       (sections-of splits name)
                                                       (sections-of group-sections name)
                                                       file name)
-                                (unless tree
+                                (unless (or tree (getf block :options))
                                   (config-fail
                                    (format nil "the (output ~S ...) block describes no region" name)
                                    :file file :line (getf block :line)
@@ -1788,6 +1863,7 @@ and the referential checks are therefore the same code in both cases."
                                 (list :name name :line (getf block :line)
                                       :regions (sections-of regions name)
                                       :tree tree
+                                      :options (getf block :options)
                                       :group-layouts layouts)))))
           (multiple-value-bind (tree group-layouts)
               (check-region-forms (sections-of regions nil) (sections-of splits nil)
@@ -1818,6 +1894,7 @@ and the referential checks are therefore the same code in both cases."
                            :layer-rules layer-rules
                            :decoration decoration
                            :idle idle
+                           :keyboard keyboard
                            :bindings (nreverse bindings)
                            :section-count count))))))
 
@@ -1992,7 +2069,8 @@ describes every output; and NIL NIL, which INSTALL-REGION-TREE fills with the de
 one-region tree, for an output the file does not name."
   (let ((description (and config (config-output config (output-name output)))))
     (cond
-      (description (values (getf description :tree) (getf description :regions)))
+      ((and description (getf description :tree))
+       (values (getf description :tree) (getf description :regions)))
       ((and config (config-region-tree config))
        (values (config-region-tree config) (config-regions config)))
       (t (values nil nil)))))
@@ -2072,6 +2150,80 @@ chrome behaves as it did before there was any.  Returns a DECORATION."
 (defun config-binding-signatures (config)
   "CONFIG's bindings as the forms that made them, for an unchanged-file comparison."
   (and config (mapcar #'config-binding-source (config-bindings config))))
+
+(defun config-output-settings (config)
+  "CONFIG's per-output settings, as an alist of (name . options), for a reload comparison.
+
+Only blocks that name a mode or a scale appear: a block that only describes a tree has no
+settings to apply, and a reload that edited its regions does not re-program the screen."
+  (and config
+       (loop for description in (config-outputs config)
+             for options = (getf description :options)
+             when options
+               collect (cons (getf description :name) options))))
+
+(defun apply-output-settings (compositor config)
+  "Give each output the mode and scale CONFIG names for it; return true when one changed.
+
+A block names its output the way the connector does, and only an output this session has
+is touched: a configuration written for a docked machine names ports a laptop does not
+have, and that is a wish rather than a mistake.  :MODE is the output's size in layout
+coordinates and :SCALE is how many device pixels each of them is, so a 4K panel at scale 2
+asks for the 1920x1080 layout on the panel's own 3840x2160 mode.  A VT screen is
+programmed through its connector; a headless or nested output is simply resized.  A mode
+the card does not offer is logged and left alone.  The caller lays out again when this
+answers true, because a screen that changed size has regions to re-fit."
+  (let ((changed nil))
+    (dolist (description (and config (config-outputs config)))
+      (let* ((name (getf description :name))
+             (options (getf description :options))
+             (output (and name (output-named name compositor))))
+        (when (and output options)
+          (let ((scale (getf options :scale))
+                (mode (getf options :mode)))
+            (when (and scale (/= scale (output-scale output)))
+              (set-output-scale output scale)
+              (setf changed t))
+            (when (and mode
+                       (not (set-output-mode output (getf mode :width)
+                                             (getf mode :height))))
+              (srv:log-message
+               :warn "config: ~A offers no ~Dx~D mode; the screen keeps the one it has"
+               (output-name output) (getf mode :width) (getf mode :height)))
+            (when mode
+              (setf changed t))))))
+    (when changed
+      (sync-output-size compositor)
+      (relayout-outputs compositor))
+    changed))
+
+(defun apply-keyboard (compositor config)
+  "Give COMPOSITOR the keyboard CONFIG names, and return true when it did.
+
+A (keyboard ...) section names the XKB rules, model, layout, variant and options the
+session's keymap is compiled from, and the repeat settings the seat announces.  The same
+keymap is what a key is named by and what a client is handed, so a German layout is one
+setting rather than two.  A section that is absent leaves the session's own keymap -- the
+one XKB_DEFAULT_* names -- in force.  A layout the library refuses is logged and leaves
+the previous keymap working, because a typo in a layout should not cost the keyboard.
+Returns true when a keymap was installed."
+  (let ((options (and config (config-keyboard config))))
+    (if (null options)
+        nil
+        (handler-case
+            (let ((keymap (input:compile-keymap
+                           :rules (getf options :rules)
+                           :model (getf options :model)
+                           :layout (getf options :layout)
+                           :variant (getf options :variant)
+                           :options (getf options :options))))
+              (cf:install-keymap compositor keymap
+                                 :repeat-rate (getf options :repeat-rate)
+                                 :repeat-delay (getf options :repeat-delay))
+              t)
+          (input:keymap-error (condition)
+            (srv:log-message :warn "config: the keyboard was not installed: ~A" condition)
+            nil)))))
 
 (defun config-tree-signature (config)
   "CONFIG's region-tree inputs: the regions, the tree and each output's block."
@@ -2159,11 +2311,24 @@ them."
                            (config-layer-rules previous)))))
         (idle-changed
           (not (and config previous
-                    (equal (config-idle config) (config-idle previous))))))
+                    (equal (config-idle config) (config-idle previous)))))
+        (outputs-changed
+          (not (and config previous
+                    (equal (config-output-settings config)
+                           (config-output-settings previous)))))
+        (keyboard-changed
+          (not (and config previous
+                    (equal (config-keyboard config) (config-keyboard previous))))))
     ;; A decoration's font may have changed, and the shaped-text cache is keyed by
     ;; font, so this is memory rather than correctness: the old font's rasters are
     ;; no longer reachable by any title.
     (text:clear-cache)
+    ;; Outputs and the keyboard first: a screen that changes size and a layout that
+    ;; changes names are what the tree, the bindings and the rules are then read against.
+    (when (and config outputs-changed)
+      (apply-output-settings compositor config))
+    (when (or (null previous) keyboard-changed)
+      (apply-keyboard compositor config))
     (when bindings-changed
       (dolist (binding (compositor-config-bindings compositor))
         (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))

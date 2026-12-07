@@ -274,7 +274,8 @@ scanout buffers and its own flip."
                   :workspace-count (region-group-count primary)
                   :grouping (region-grouping primary)
                   :lifecycle (region-lifecycle primary)
-                  :minimum (region-minimum primary)))
+                  :minimum (region-minimum primary)
+                  :screen vt-output))
          (screen (make-vt-screen :vt-output vt-output :output output)))
     (vt:install-vt-frame-hooks compositor vt-output
                                :state (output-headless output))
@@ -540,7 +541,8 @@ is missing, the seat is refused, or the screen cannot be programmed."
                  (setf (session-screens session)
                        (list (make-vt-screen
                               :vt-output output
-                              :output (first (compositor-outputs compositor)))))
+                              :output (first (compositor-outputs compositor))))
+                       (output-screen (first (compositor-outputs compositor))) output)
                  ;; Every other connected connector becomes a screen of its own.  A
                  ;; connector that refuses is a monitior that stays dark, not a session
                  ;; that refuses to start.

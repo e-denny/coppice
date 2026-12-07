@@ -9,8 +9,8 @@
 ;;;; example to copy: cp it to ~/.config/coppice/init.lisp and edit.
 ;;;;
 ;;;; It is Lisp (D141, D183): the section forms -- bind, layout, decoration, rule,
-;;;; layer-rule, idle -- are macros that record the form they were written as and hand it
-;;;; to the checker, and everything else is ordinary code.  The commands below show the
+;;;; layer-rule, idle, keyboard and output -- are macros that record the form they were
+;;;; written as and hand it to the checker, and everything else is ordinary code.  The commands below show the
 ;;;; ways a file adds one -- LAUNCH takes any number of words, VOLUME one step, and
 ;;;; SHOW-GROUP and MOVE-TO-GROUP call the compositor's own commands -- and each is
 ;;;; checked when a binding names it.
@@ -18,6 +18,14 @@
 ;;;; Nothing here is required.  The compositor's built-in defaults are smaller still
 ;;;; (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a workspace); this file is what
 ;;;; makes a fresh session feel like a desktop.
+
+;;; The screen and the keyboard.  Both are commented out because the defaults are the
+;;; machine's own: the card's preferred mode, and the layout XKB_DEFAULT_LAYOUT names.
+;;; :mode is the size in layout coordinates and :scale is how many device pixels each
+;;; of them is, so a 4K panel at scale 2 wants the 1920x1080 layout on its 3840x2160 mode.
+;;
+;; (output "eDP-1" :mode "1920x1200" :scale 1)
+;; (keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 
 ;;; What to start.  Each entry is a program and its arguments; change them to what the
 ;;; machine has.  SPAWN looks the program up on PATH and logs, without failing the rest

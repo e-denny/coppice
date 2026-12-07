@@ -283,6 +283,11 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; There is no input device: a backend or a test injects what a device would
    ;; have reported, which is why the seat is reachable from the compositor.
    (seat :initarg :seat :initform nil :accessor compositor-seat)
+   ;; The keyboard layout this session reads and hands to clients.  One keymap, one
+   ;; answer for both sides: the name a key produces and the keymap a client parses
+   ;; come from the same object, which is what makes a configured layout one setting
+   ;; rather than two that can disagree.  NIL means the session's own default.
+   (keymap :initform nil :accessor compositor-keymap)
    (modifiers :initform (input:make-modifiers) :accessor compositor-modifiers)
    ;; The windows, most recently focused first.  *History*, not draw order: it answers
    ;; who gets the keys when the focused window goes away, and what Alt+Tab visits.
@@ -977,7 +982,9 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; privilege separation yet, so the global is offered to every client.
     (srv:add-primary-selection-manager-global display)
     (srv:add-data-control-manager-global display)
-    (srv:set-seat-keymap seat (input:make-keymap) :repeat-rate 25 :repeat-delay 600)
+    (setf (compositor-keymap compositor) (input:default-keymap))
+    (srv:set-seat-keymap seat (input:keymap-text (compositor-keymap compositor))
+                         :repeat-rate 25 :repeat-delay 600)
     ;; Three default bindings, installed here because this compositor is the
     ;; tinywl-shaped default.  A compositor removes them or adds its own.
     (setf (compositor-keybindings compositor) (kb:make-keybinding-table))
@@ -2143,7 +2150,36 @@ it asks nothing."
         (when (typep toplevel 'srv:xdg-toplevel)
           (srv:request-toplevel-size toplevel width height))))))
 
-(defun handle-key (compositor name state)
+(defun install-keymap (compositor keymap &key repeat-rate repeat-delay)
+  "Give COMPOSITOR KEYMAP, the layout its seat and its pointer path read; returns COMPOSITOR.
+
+KEYMAP is a CF.INPUT keymap, which is what COMPILE-KEYMAP answers.  The seat's keymap
+text goes to every keyboard now present and to every keyboard a client binds later, and
+the compositor's own key handling uses the same object, so a binding and the key a client
+sees cannot disagree about the layout.  REPEAT-RATE and REPEAT-DELAY are keys per second
+and the milliseconds before the first repeat; either may be NIL, which leaves the seat's
+current value.  A keymap the compositor installed before is freed unless it is the
+session's shared default, which is still in use everywhere else."
+  (let ((previous (compositor-keymap compositor)))
+    (setf (compositor-keymap compositor) keymap)
+    (when (and previous (not (eq previous keymap)) (not (eq previous (input:default-keymap))))
+      (ignore-errors (input:unref-keymap previous))))
+  (let ((seat (compositor-seat compositor)))
+    (when (and seat keymap)
+      (srv:set-seat-keymap seat (input:keymap-text keymap)
+                           :repeat-rate repeat-rate :repeat-delay repeat-delay)))
+  (setf (compositor-dirty-p compositor) t)
+  compositor)
+
+(defun compositor-effective-keymap (compositor)
+  "The keymap COMPOSITOR reads keys with: its own, or the session's default.
+
+NIL, a driver that has no compositor yet and a compositor made without a display all
+answer the default keymap, so a decoder never has to ask whether there is a session."
+  (or (and compositor (compositor-keymap compositor))
+      (input:default-keymap)))
+
+(defun handle-key (compositor name state &key code)
   "Press or release the key called NAME, in STATE.
 
 NAME is a key name as CF.INPUT spells it and STATE is :pressed or :released.  The
@@ -2152,10 +2188,13 @@ this press produced; after that the order is a switcher, a grab, a binding, and 
 the focused client.  Returns true when the key was consumed, in which case nothing is
 sent to a client; otherwise returns the result of sending the key event.
 
-A locked session short-circuits that order: the key goes to the lock client and nowhere
-else.  A switcher, a grab or a binding that ran behind a lock would let a lock be ended,
-a window moved or the compositor quit by whoever is at the keyboard, which is the one
-thing the lock exists to prevent."
+CODE, when given, is the evdev code the device reported.  It is what a client is sent,
+because a keysym can sit on more than one key and a layout is the client's too; without
+it the code is looked up by name in the session's keymap, which is what an injected key
+has to do.  A lock short-circuits the order below: the key goes to the lock client and
+nowhere else.  A switcher, a grab or a binding that ran behind a lock would let a lock be
+ended, a window moved or the compositor quit by whoever is at the keyboard, which is the
+one thing the lock exists to prevent."
   (let* ((seat (compositor-seat compositor))
          (modifiers (compositor-modifiers compositor))
          (pressed-p (eq state :pressed))
@@ -2163,7 +2202,7 @@ thing the lock exists to prevent."
     (input:update-modifiers modifiers name pressed-p)
     (cond
       ((compositor-locked-p compositor)
-       (srv:send-key-event seat (input:keycode name) state
+       (srv:send-key-event seat (or code (input:keycode name (compositor-effective-keymap compositor))) state
                            :mods-depressed (input:modifiers-depressed modifiers)
                            :mods-latched (input:modifiers-latched modifiers)
                            :mods-locked (input:modifiers-locked modifiers)
@@ -2201,16 +2240,21 @@ thing the lock exists to prevent."
              (remove name (compositor-consumed-keys compositor) :test #'string-equal))
        t)
       (t
-       (srv:send-key-event seat (input:keycode name) state
+       (srv:send-key-event seat (or code (input:keycode name (compositor-effective-keymap compositor)))
+                           state
                            :mods-depressed (input:modifiers-depressed modifiers)
                            :mods-latched (input:modifiers-latched modifiers)
                            :mods-locked (input:modifiers-locked modifiers)
                            :group (input:modifiers-group modifiers))))))
 
-(defun inject-key (compositor name state)
-  "Inject a key press or release: NAME in STATE, the same path a real device takes."
+(defun inject-key (compositor name state &key code)
+  "Inject a key press or release: NAME in STATE, the same path a real device takes.
+
+CODE, when given, is the evdev code the device reported; a caller that has one passes it
+so a client is sent the key the person pressed rather than the first key that carries
+that keysym in the session's layout."
   (note-input-activity compositor)
-  (handle-key compositor name state))
+  (handle-key compositor name state :code code))
 
 (defun clamp-pointer (compositor x y)
   "A grab's copy of the pointer position, clamped into the outputs; two values.
@@ -2951,6 +2995,37 @@ belongs to the backend's buffers and a new one would be a target nobody presents
     (or (output-frame-preparer output)
         (and (eq output (compositor-primary-output compositor))
              (compositor-frame-preparer compositor)))))
+
+(defun set-output-scale (output scale)
+  "Give OUTPUT SCALE device pixels per layout coordinate; returns OUTPUT.
+
+A screen whose scale changed keeps its layout size and draws into a larger target (or,
+when a backend prepares the frames, into whatever the backend prepares next).  The
+target is rebuilt only when the framework owns it, the output's history is forgotten
+because the new target holds nothing, the wl_output scale goes out, and the next frame
+is a full repaint."
+  (unless (and (integerp scale) (plusp scale))
+    (error "SCALE must be a positive integer, not ~S" scale))
+  (unless (= scale (output-scale output))
+    (let ((compositor (output-compositor output)))
+      (setf (output-scale output) scale)
+      (unless (output-prepared-p output)
+        (let ((target (output-target output)))
+          (when target
+            (render:destroy-target target))
+          (setf (output-target output)
+                (render:make-render-target
+                 (or (compositor-renderer compositor) (render:reference-renderer))
+                 (output-device-width output)
+                 (output-device-height output)))
+          (render:fill-target (output-target output)
+                              (compositor-background compositor))))
+      (setf (output-frame-history-p output) nil
+            (output-last-items output) nil)
+      (update-output-events compositor)
+      (setf (compositor-dirty-p compositor) t)
+      (request-frame compositor)))
+  output)
 
 (defun resize-output (output width height)
   "Make OUTPUT WIDTH by HEIGHT layout coordinates, and announce it; return OUTPUT.

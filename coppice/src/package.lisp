@@ -160,6 +160,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:add-output
    #:remove-output
    #:relayout-outputs
+   #:set-output-mode
+   #:set-output-scale
+   #:output-scale
+   #:output-screen
    #:output-name
    #:output-named
    #:output-x
@@ -279,6 +283,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:prune-workspaces
    #:sync-output-size
    #:install-output-region-tree
+   #:apply-output-settings
+   #:config-output-settings
+   #:apply-keyboard
+   #:config-keyboard
    #:assign-client
    #:move-client
    #:detach-client

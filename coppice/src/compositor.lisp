@@ -36,6 +36,9 @@ that is running rather than naming it on every call.")
    (y :initarg :y :initform 0 :accessor output-y)
    (width :initarg :width :initform 1280 :accessor output-width)
    (height :initarg :height :initform 800 :accessor output-height)
+   ;; Device pixels per layout coordinate, as the framework output draws it.  Kept here
+   ;; too because a mode is chosen in layout terms and a card's mode is in device pixels.
+   (scale :initarg :scale :initform 1 :accessor output-scale)
    (regions :initarg :regions :initform nil :accessor output-regions)
    ;; The rectangle the layer shells' exclusive zones last left, as (X Y WIDTH HEIGHT),
    ;; or NIL before the first sync.  The region tree's root is this rectangle, so a
@@ -44,7 +47,11 @@ that is running rather than naming it on every call.")
    ;; The framework output this model describes: its target, its scale and its
    ;; exclusive zones.  NIL for an output this compositor only models, which a test
    ;; that wants a second screen without a backend uses.
-   (headless :initarg :headless :initform nil :accessor output-headless))
+   (headless :initarg :headless :initform nil :accessor output-headless)
+   ;; The card's screen behind it, when a VT session drives this output: the object whose
+   ;; connector is programmed and whose mode a configuration may change.  NIL for a
+   ;; headless or nested output, which has no connector.
+   (screen :initform nil :accessor output-screen))
   (:documentation
    "One output of the compositor and the regions it shows.
 
@@ -57,8 +64,8 @@ which is where a window goes when nothing else is asked for.  HEADLESS is the fr
 output behind it, or NIL for one only this model knows."))
 
 (defun make-coppice-output (&key (name "output-1") (x 0) (y 0) (width 1280) (height 800)
-                                 (workspace-count 9) (grouping :desktops)
-                                 (lifecycle :fixed) (minimum 1) layout headless)
+                                 (scale 1) (workspace-count 9) (grouping :desktops)
+                                 (lifecycle :fixed) (minimum 1) layout headless screen)
   "An output named NAME at X, Y, WIDTH by HEIGHT, with WORKSPACE-COUNT groups.
 
 X and Y place the output in the compositor's layout space and default to the origin, so
@@ -83,9 +90,11 @@ WORKSPACE-COUNT must be positive.  Returns the output."
                              :workspace-count workspace-count)))
     (let ((output (make-instance 'coppice-output
                                  :name name :x x :y y :width width :height height
+                                 :scale scale
                                  :headless headless
                                  :regions (list region))))
-      (setf (region-output region) output)
+      (setf (region-output region) output
+            (output-screen output) screen)
       output)))
 
 (defclass coppice-compositor (cf:headless-compositor)
@@ -174,6 +183,7 @@ returns it."
                                 :y (cf:output-y headless)
                                 :width (cf:output-width headless)
                                 :height (cf:output-height headless)
+                                :scale (cf:output-scale headless)
                                 :workspace-count workspace-count
                                 :grouping grouping
                                 :lifecycle lifecycle
@@ -530,7 +540,7 @@ the WORKSPACE, or NIL when no group of that region has this name."
 
 (defun add-output (&key (compositor *compositor*) (name nil) (x nil) (y nil)
                         (width nil) (height nil) (scale 1) (description nil)
-                        (target t)
+                        (target t) screen
                         (workspace-count 9) (grouping :desktops)
                         (lifecycle :fixed) (minimum 1))
   "Give COMPOSITOR another output, with regions and groups of its own; return it.
@@ -574,7 +584,8 @@ single call, which is what a hotplug announcement will do."
                   :grouping grouping
                   :lifecycle lifecycle
                   :minimum minimum
-                  :headless headless)))
+                  :headless headless
+                  :screen screen)))
     (setf (compositor-outputs compositor)
           (append (compositor-outputs compositor) (list output)))
     (sync-usable-area compositor)
@@ -997,11 +1008,13 @@ anything changed, so the caller can lay the outputs out again."
           (unless (and (= (cf:output-width headless) (output-width output))
                        (= (cf:output-height headless) (output-height output))
                        (= (cf:output-x headless) (output-x output))
-                       (= (cf:output-y headless) (output-y output)))
+                       (= (cf:output-y headless) (output-y output))
+                       (= (cf:output-scale headless) (output-scale output)))
             (setf (output-width output) (cf:output-width headless)
                   (output-height output) (cf:output-height headless)
                   (output-x output) (cf:output-x headless)
-                  (output-y output) (cf:output-y headless))
+                  (output-y output) (cf:output-y headless)
+                  (output-scale output) (cf:output-scale headless))
             (setf changed t)))))
     (when changed
       ;; The usable area is computed from the output's size, so growing an output
@@ -1030,6 +1043,56 @@ caller has to lay out again; an unchanged area costs one comparison."
               (region-resize region x y width height))
             (setf changed t)))))
     changed))
+
+(defun set-output-mode (output width height)
+  "Make OUTPUT WIDTH by HEIGHT layout coordinates, and the card's mode that size times its
+scale; return true when the screen is that size now.
+
+WIDTH and HEIGHT are layout coordinates, which is the space a configuration speaks.  A VT
+output asks its connector for exactly (WIDTH x SCALE) by (HEIGHT x SCALE) device pixels and
+keeps the size only if the monitor offers that mode: a mode the card does not have leaves
+the screen as it was and answers NIL, because naming a mode a monitor cannot show is a
+mistake to report rather than a reason to refuse the session.  A headless or nested output
+has no connector, so the size is simply the output's.  The model's size, its framework
+output and -- through SYNC-OUTPUT-SIZE at the caller -- its region tree follow."
+  (let* ((screen (output-screen output))
+         (scale (output-scale output))
+         (device-width (* width scale))
+         (device-height (* height scale)))
+    (when (and screen
+               (not (vt:set-vt-output-mode screen device-width device-height)))
+      (return-from set-output-mode nil))
+    (setf (output-width output) width
+          (output-height output) height)
+    (let ((headless (output-headless output)))
+      (when headless
+        (cf:resize-output headless width height)))
+    t))
+
+(defun set-output-scale (output scale)
+  "Give OUTPUT SCALE device pixels per layout coordinate; return OUTPUT.
+
+A card's mode is in device pixels, so with a new scale the layout size of a VT output is
+its mode over the scale, and that is the size the model and the framework output take.  A
+headless or nested output keeps its layout size and draws into a larger or smaller target.
+A caller that has also named a mode applies the scale first, so the mode decides the final
+size."
+  (unless (and (integerp scale) (plusp scale))
+    (error "SCALE must be a positive integer, not ~S" scale))
+  (unless (= scale (output-scale output))
+    (let ((screen (output-screen output))
+          (headless (output-headless output)))
+      (setf (output-scale output) scale)
+      (when headless
+        (cf:set-output-scale headless scale))
+      (when screen
+        (let ((layout-width (max 1 (floor (vt:vt-output-width screen) scale)))
+              (layout-height (max 1 (floor (vt:vt-output-height screen) scale))))
+          (setf (output-width output) layout-width
+                (output-height output) layout-height)
+          (when headless
+            (cf:resize-output headless layout-width layout-height))))))
+  output)
 
 (defun relayout-outputs (&optional (compositor *compositor*))
   "Place COMPOSITOR's outputs left to right in draw order, and re-fit them; return it.

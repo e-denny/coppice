@@ -501,6 +501,38 @@ apply and are forgotten with it."
             (vt-output-crtc-id output) nil
             (vt-output-mode output) nil))))
 
+(defun set-vt-output-mode (output width height)
+  "Program OUTPUT's connector at exactly WIDTH x HEIGHT, and return true when it did.
+
+The mode is one the connector offers, matched by its size; a size the monitor does not
+have leaves the screen as it is and answers NIL, because a configuration that names a
+mode this monitor does not offer is a mistake to report rather than a reason to refuse the
+session.  The screen is given back and programmed again -- the path a different monitor
+takes -- so the CRTC, the buffers and the frame history all follow the new mode, and the
+descriptor stays open.  An output with no card answers NIL."
+  (let* ((device (vt-output-device output))
+         (name (vt-output-connector-name output))
+         (inventory (and device (drm:drm-inventory device)))
+         (connector (and inventory name (drm:drm-inventory-connector inventory name)))
+         (mode (and connector
+                     (find-if (lambda (mode)
+                                (and (= width (drm:drm-mode-hdisplay mode))
+                                     (= height (drm:drm-mode-vdisplay mode))))
+                              (drm:drm-connector-modes connector)))))
+    (cond
+      ((null mode) nil)
+      ((and (vt-output-mode output)
+            (drm:drm-mode-name mode)
+            (string= (drm:drm-mode-name mode)
+                     (drm:drm-mode-name (vt-output-mode output)))
+            (vt-output-screen-p output))
+       t)
+      (t
+       (setf (vt-output-mode output) mode)
+       (blank-vt-output output)
+       (enable-vt-output output)
+       (and (vt-output-screen-p output) t)))))
+
 (defun pump-vt-hotplug (output)
   "Ask the card about OUTPUT's connector, and put the screen right if it changed.
 

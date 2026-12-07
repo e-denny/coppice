@@ -242,8 +242,10 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (bind "Super+Shift+1" (move-window-to-workspace "1"))
 (bind "XF86AudioRaiseVolume" (spawn ("wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%+")))
 
-(device "keyboard" "*" :layout "us" :variant "colemak" :repeat '(25 600))
-(device "pointer"  "*" :accel 0.3 :natural-scroll t)
+(keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
+
+(output "eDP-1" :mode "1920x1200" :scale 1)      ; a panel's size, if not its preferred
+(output "HDMI-A-1" :mode "1920x1080" :scale 1 (region main :groups ("1" "2")))
 
 (rule :app-id "firefox" :workspace "2" :layout :master)
 (rule :title "Picture-in-Picture" :workspace "media" :float t)
@@ -278,14 +280,16 @@ the same code path.
 **Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
 macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
 on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
-`decoration`, `rule`, `layer-rule`, `idle`, `bind` and `record-section`, with suggestions for
+`keyboard`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and `record-section`, with
+suggestions for
 unknown sections and keys and referential checks against the session's workspace names and
 the regions and groups the file itself declares; binding actions are checked command forms,
 including the ones a file defines with `define-command`.  Evaluation, hooks, advice,
 plugins, reload, `(current-config)`, `(config-schema)` and `(commands)` all exist.  What is
 not implemented is the four sections this list never had: `device`, `startup`, `env` and
 `control` -- a startup program is an `add-hook *startup-hook*` with `spawn`, which the
-shipped file shows (D190).
+shipped file shows (D190), and the keyboard is the `(keyboard ...)` section rather than a
+`(device ...)` entry.
 
 ### 5.3 Applying and reloading
 
@@ -522,8 +526,17 @@ same rule a whole file obeys:
 (output "HDMI-A-1" (region main :groups ("1" "2") :layout :scrolling))
 ```
 
+A block may also name the screen itself before its tree: `:mode` is the output's size in
+layout coordinates and `:scale` is how many device pixels each of them is, so `:mode
+"1920x1080" :scale 2` asks a 4K panel for its own 3840x2160 mode and lays it out as 1920 by
+1080.  A block with settings and no sections names only that, which is how one file can set
+a laptop panel's mode without also writing its tree.  The mode is programmed when the file
+is applied, which for a panel means one more modeset after the session's first; a mode the
+monitor does not offer is logged and the screen keeps the one it has.
+
 With no `(output ...)` block the top-level regions are one tree that describes every output,
-as before; a file may not do both, because this dialect has one answer per output.  An output
+as before; a file may not describe trees both ways, because this dialect has one answer per
+output, though a settings-only block may sit beside the one tree.  An output
 the file does not name keeps a one-region screen with the groups it already had, so a file
 written for a docked machine still starts on a laptop.  A rule may name an output, and its
 region then means that output's region:
