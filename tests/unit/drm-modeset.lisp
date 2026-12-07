@@ -2,7 +2,7 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; The screen half of the DRM backend: taking master, programming a CRTC,
-;;;; flipping between two frames, and giving the card back (D55).
+;;;; flipping between two frames, and giving the card back.
 ;;;;
 ;;;; No card is opened here, and that is the point: the kernel calls are generic
 ;;;; functions, so a recording device answers them and these tests assert the
@@ -11,7 +11,7 @@
 ;;;; event's sequence numbers do -- is scripts/drm-modeset-gate.lisp's business,
 ;;;; and that runs against a virtual card.
 ;;;;
-;;;; Three levels again, because three things go wrong independently:
+;;;; Three levels, because three things go wrong independently:
 ;;;;
 ;;;;   * the two directions of a mode: what READ-MODE read, WRITE-MODE-INFO has
 ;;;;     to write back, field for field, into the ABI struct SETCRTC takes;
@@ -34,7 +34,7 @@
                     (#:srv #:wayland.server)
                     (#:ffi #:wayland.ffi))
   (:documentation "Tests for the DRM screen path: modes written back, events
-parsed, a scanout's order (D55), and the screen a seat hands out (4d-3)."))
+parsed, a scanout's order, and the screen a seat hands out."))
 
 (in-package #:wayland.test.drm-modeset)
 
@@ -54,9 +54,10 @@ parsed, a scanout's order (D55), and the screen a seat hands out (4d-3)."))
 
 (defun make-connector (&key (name "Virtual-1") (id 7) (status :connected)
                             modes (encoders '(5)) (encoder-id 5))
-  "A connector attached to ENCODER-ID by default: a connector with no encoder is
-not lit on any CRTC, and restoring a CRTC's mode needs the connector that was
-lighting it."
+  "Returns a connector attached to ENCODER-ID.
+
+A connector with no encoder is not lit on any CRTC, and restoring a CRTC's mode
+needs the connector that was lighting it."
   (drm::%make-drm-connector :id id :name name :type 0 :type-id 1
                             :status status :mm-width 0 :mm-height 0
                             :encoder-id encoder-id :modes modes :encoders encoders))
@@ -73,8 +74,10 @@ lighting it."
                           :possible-crtcs possible-crtcs :possible-clones 0))
 
 (defun make-inventory (&key connector crtcs encoder (framebuffers '(55 77 99)))
-  "A recording card.  FRAMEBUFFERS is what the card has, because a restore may only
-name one of them: an id that is not there is memory a dead process freed (D83)."
+  "Returns a recording card built from CONNECTOR, CRTCS, ENCODER and FRAMEBUFFERS.
+
+FRAMEBUFFERS is what the card has, because a restore may only name one of them: an
+id that is not there is memory a dead process freed."
   (drm::%make-drm-inventory
    :driver-name "vkms" :driver-version "1.0.0"
    :connectors (list (or connector (make-connector :modes (list (make-mode)))))
@@ -98,7 +101,7 @@ name one of them: an id that is not there is memory a dead process freed (D83)."
   ((calls :initform '() :accessor recording-calls)
    (inventory :initarg :inventory :initform nil :accessor recording-inventory)
    ;; The PROBE argument the last DRM-INVENTORY asked with: the hotplug poll must ask
-   ;; for the current state, not a monitor re-read (D131).
+   ;; for the current state, not for a monitor re-read.
    (inventory-probe :initform nil :accessor recording-inventory-probe)
    (master :initform nil :accessor recording-master)
    (master-error :initarg :master-error :initform nil :accessor recording-master-error)
@@ -106,21 +109,21 @@ name one of them: an id that is not there is memory a dead process freed (D83)."
    (flip-error :initarg :flip-error :initform nil :accessor recording-flip-error)
    ;; The errno a refused flip carries.  EINVAL is a request the kernel could not
    ;; parse and EACCES is this descriptor not being the master -- two different
-   ;; answers, and the difference is what D84 is about.
+   ;; answers, and the difference decides whether a lost frame is the card's or a bug.
    (flip-error-errno :initarg :flip-error-errno :initform 22
                      :accessor recording-flip-error-errno)
    ;; How many times the kernel was asked for an object's property table: a cache that
-   ;; misses every time is a syscall per query, and D85's soak found exactly that.
+   ;; misses every time is a syscall per query, and a soak found exactly that.
    (property-reads :initform 0 :accessor recording-property-reads)
    (fail-add-on :initarg :fail-add-on :initform nil :accessor recording-fail-add-on)
    (program-error :initarg :program-error :initform nil :accessor recording-program-error)
-   ;; The errno a refused programming call carries: EACCES is a card that is not ours
-   ;; any more, EBADF is a descriptor the seat already closed (D86, D90).
+   ;; The errno a refused programming call carries: EACCES is a card this descriptor is
+   ;; not master of, EBADF is a descriptor the seat already closed.
    (program-error-errno :initarg :program-error-errno :initform 13
                         :accessor recording-program-error-errno)
    ;; Whether the descriptor is still open.  The seat closes the devices it handed
    ;; out before the compositor's disable hook runs, so a teardown at a VT switch
-   ;; starts against a closed descriptor and nothing tells the DRM object (D90).
+   ;; starts against a closed descriptor and nothing tells the DRM object.
    (descriptor-open :initarg :descriptor-open :initform t
                     :accessor recording-descriptor-open)
    (add-count :initform 0 :accessor recording-add-count)
@@ -134,10 +137,11 @@ fails: EBUSY.  EVENTS are what the next read answers.  FAIL-ADD-ON makes the Nth
 ADDFB fail, which is how a half-built scanout is exercised."))
 
 (defun new-screen-device (&rest initargs)
-  "A recording device with a fake descriptor, so DRM-DEVICE-OPEN-P is true.
+  "Returns a recording device with a fake descriptor, so DRM-DEVICE-OPEN-P is true.
 
-The descriptor number is never used: every method that would touch it is one of
-the recorded ones."
+INITARGS are passed to the device, with an empty inventory supplied when the caller
+names none.  The descriptor number is never used: every method that would touch it is
+one of the recorded ones."
   (apply #'make-instance 'recording-screen-device
          :fd 5 :path "fake" :driver-name "vkms"
          (if (getf initargs :inventory)
@@ -145,15 +149,15 @@ the recorded ones."
              (append initargs (list :inventory (make-inventory))))))
 
 (defun recorded (device)
-  "The calls DEVICE recorded, oldest first."
+  "Returns the calls DEVICE recorded, oldest first."
   (reverse (recording-calls device)))
 
 (defmethod drm:drm-descriptor-open-p ((device recording-screen-device))
   (recording-descriptor-open device))
 
 (defmethod drm:drm-import-dmabuf ((device recording-screen-device) descriptor)
-  "A handle of our own: a client's descriptor is another process's memory, so this is
-never the handle a scanout buffer already holds (D95)."
+  "A freshly minted handle: a client's descriptor is another process's memory, so this
+is never the handle a scanout buffer already holds."
   (push (list :import-dmabuf descriptor) (recording-calls device))
   (incf (recording-handle device)))
 
@@ -171,7 +175,7 @@ never the handle a scanout buffer already holds (D95)."
 (defmethod drm:drm-plane-in-formats ((device recording-screen-device) plane-id)
   "A plane that takes XRGB8888 and ARGB8888, linear only: the table a test can reason
 about without a driver's own list, and enough to tell a supported layout from a tiled
-one the table never mentions (D96)."
+one the table never mentions."
   (declare (ignore plane-id))
   (values (list #x34325258 #x34325241)
           (list (cons 0 (list #x34325258 #x34325241)))))
@@ -194,7 +198,7 @@ one the table never mentions (D96)."
 
 (defmethod drm:drm-object-properties ((device recording-screen-device)
                                        object-id object-type)
-  "A fixed property set, counted: what a cache test needs is the number of asks."
+  "Returns a fixed property set, counted: what a cache test needs is the number of asks."
   (declare (ignore object-id object-type))
   (incf (recording-property-reads device))
   (list (cons 1 60) (cons 2 7)))
@@ -264,15 +268,18 @@ one the table never mentions (D96)."
   (values))
 
 (defun find-call (device kind)
-  "The first recorded call of KIND, or NIL; the chronological order, not the stack."
+  "Returns the first recorded call of KIND, or NIL.
+
+The calls are searched in the order the card saw them, not in the order the recording
+stack holds them."
   (find-if (lambda (call) (and (consp call) (eq kind (first call)))) (recorded device)))
 
 (defun find-calls (device kind)
-  "Every recorded call of KIND, oldest first."
+  "Returns every recorded call of KIND, oldest first."
   (remove-if-not (lambda (call) (and (consp call) (eq kind (first call)))) (recorded device)))
 
 (defun call-kinds (device)
-  "Just the head of each recorded call, oldest first: the shape of the order."
+  "Returns just the head of each recorded call, oldest first: the shape of the order."
   (mapcar (lambda (call) (if (consp call) (first call) call))
           (recorded device)))
 
@@ -282,7 +289,7 @@ one the table never mentions (D96)."
 
 (deftest a-mode-written-and-read-back-is-the-same-mode
   ;; SETCRTC takes a timing, not a name: every field has to survive the C round
-  ;; trip, or the kernel is asked to program something we did not choose.
+  ;; trip, or the kernel is asked to program something nobody chose.
   (let ((mode (make-mode :name "1920x1080" :clock 148500 :width 1920 :height 1080
                          :htotal 2200 :vtotal 1125 :vrefresh 60
                          :flags #x5 :type #x9)))
@@ -321,8 +328,11 @@ one the table never mentions (D96)."
 ;;; ---------------------------------------------------------------------------
 
 (defun put-event (octets offset type length &key (signature 1) (sequence 7) (crtc-id 33))
-  "Write one drm_event record at OFFSET in OCTETS.  A length of 8 writes only the
-header, which is how an unknown event looks."
+  "Writes one drm_event record at OFFSET in OCTETS, and returns OCTETS.
+
+A LENGTH of 8 writes only the header, which is how an unknown event looks.  TYPE is
+the raw event type, SEQUENCE and CRTC-ID fill the body of a flip or vblank event,
+and SIGNATURE is the user-data the kernel echoes back."
   (labels ((put32 (at value) (setf (aref octets at) (logand value #xFF)
                                 (aref octets (+ at 1)) (logand (ash value -8) #xFF)
                                 (aref octets (+ at 2)) (logand (ash value -16) #xFF)
@@ -422,7 +432,7 @@ header, which is how an unknown event looks."
   ;; A connector's encoder names the CRTC driving it, so that CRTC is *this* screen and
   ;; taking it is not a theft.  Programming a different one instead strands the first,
   ;; and the kernel refuses a modeset that moves a connector away while its old CRTC
-  ;; stays active -- measured on card1 as EINVAL, which is why this rule exists (D104).
+  ;; stays active -- measured on card1 as EINVAL, which is why this rule exists.
   (let* ((inventory (make-inventory :crtcs (list (make-crtc :id 33 :buffer-id 44)
                                                   (make-crtc :id 40))
                                     :encoder (make-encoder :possible-crtcs #b11
@@ -477,7 +487,7 @@ header, which is how an unknown event looks."
   ;; capability that asks "do you commit atomically" is refused -- which is exactly
   ;; what a driver without atomic modesetting does.  The scanout must then be
   ;; programmed the legacy way *and say so*: a fallback nobody can read is a bug with
-  ;; a workaround (D83).
+  ;; a workaround.
   (let* ((device (new-screen-device))
          (scanout (drm:drm-open-scanout device)))
     (unwind-protect
@@ -578,7 +588,7 @@ header, which is how an unknown event looks."
   ;; The question "did the screen go back" has to be asked while this process still
   ;; holds the card: on a card with kernel fbdev emulation the console re-programs the
   ;; screen asynchronously the moment the last master goes, so a GETCRTC afterwards is
-  ;; about the console's frame and not about the restore (D83).
+  ;; about the console's frame and not about the restore.
   (let* ((inventory (make-inventory :crtcs (list (make-crtc :id 33 :buffer-id 77
                                                             :mode (make-mode)))))
          (device (new-screen-device :inventory inventory))
@@ -594,7 +604,7 @@ header, which is how an unknown event looks."
   ;; A session that was killed leaves its framebuffer id on the CRTC and nothing
   ;; behind it: the kernel freed the memory with the descriptor.  Putting that state
   ;; back is SETCRTC with a dead id, which is EINVAL -- so the nearest legal state is
-  ;; used, and the next session does not fail on the wreckage of the last one (D83).
+  ;; used, and the next session does not fail on the wreckage of the last one.
   (let* ((mode (make-mode :name "640x480" :width 640 :height 480))
          (inventory (make-inventory
                      :crtcs (list (make-crtc :id 33 :buffer-id 99 :mode mode))
@@ -650,7 +660,7 @@ header, which is how an unknown event looks."
            (ok (= 12 (getf event :sequence)))
            (ok (= 1 (drm:drm-scanout-frames scanout)))
            (ok (= 1 (drm:drm-scanout-front scanout)))
-           ;; The flip names the second framebuffer, the one we presented.
+           ;; The flip names the second framebuffer, the one that was presented.
            (ok (= 2 (third (find-call device :flip)))))
       (drm:drm-close-scanout scanout))))
 
@@ -662,9 +672,8 @@ header, which is how an unknown event looks."
     (unwind-protect
          (progn
            ;; OPEN-SCANOUT programmed the CRTC with buffer 0, so buffer 0 is on the
-           ;; screen and the first frame belongs in buffer 1.  This test used to
-           ;; assert the opposite -- that the first frame went into the buffer the
-           ;; display was reading -- which is the tear D64's walk found on the VT.
+           ;; screen and the first frame belongs in buffer 1.  Drawing into the
+           ;; buffer the display is reading is the tear measured on the VT.
            (ok (= 0 (drm:drm-scanout-front scanout)))
            (ok (eq (drm:drm-scanout-buffer scanout 1)
                    (drm:drm-scanout-next-buffer scanout)))
@@ -794,7 +803,7 @@ header, which is how an unknown event looks."
       (ok (not (drm:drm-scanout-open-p scanout))))))
 
 (deftest a-card-whose-master-cannot-be-taken-is-programmed-anyway
-  ;; Measured on a VT (D59): logind hands over a descriptor but not the right, so SET
+  ;; Measured on a VT: logind hands over a descriptor but not the right, so SET
   ;; MASTER answers EACCES even on a card nobody is using, and wlroots carries on.
   ;; So does this: the CRTC programming is where the kernel says no, and the scanout
   ;; records that it does not hold master, which is what closing it needs to know.
@@ -854,14 +863,14 @@ header, which is how an unknown event looks."
     (ok (not (drm:drm-device-master-p device)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The screen a seat hands out (4d-3)
+;;; The screen a seat hands out
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The same recording card, now opened through a seat instead of by path.  This is
-;; the join the first four slices of phase 4 each proved one half of: a seat
-;; callback opens the card *through* the seat, the screen is programmed, and a
-;; disable puts the screen back before the descriptor goes back.  The descriptor is
-;; a real memfd, so "given back" is a real close(2) and not a number compared.
+;; The same recording card, opened through a seat instead of by path.  This is the
+;; join between the two halves: a seat callback opens the card *through* the seat,
+;; the screen is programmed, and a disable puts the screen back before the descriptor
+;; goes back.  The descriptor is a real memfd, so "given back" is a real close(2) and
+;; not a number compared.
 
 (defclass fake-session (session:session)
   ((calls :initform '() :accessor fake-calls)
@@ -920,7 +929,10 @@ are real files, so closing them is observable."))
 (defmethod session:%seat-fd ((session fake-session)) -1)
 
 (defun make-seat (&key (enabled t) (card-class 'recording-screen-device))
-  "A seat that is already enabled, the way logind hands one over."
+  "Returns a seat that is already enabled, the way logind hands one over.
+
+CARD-CLASS is the recording card the seat hands out, and ENABLED NIL leaves the seat
+waiting for a switch."
   (let ((session (session:open-session :class 'fake-session :name "seat0"
                                        :initargs (list :card-class card-class))))
     (when enabled
@@ -928,7 +940,7 @@ are real files, so closing them is observable."))
     session))
 
 (defun seat-calls (session)
-  "What the provider was asked, oldest first."
+  "Returns what the provider was asked, oldest first."
   (reverse (fake-calls session)))
 
 (defmethod vt:open-vt-device ((output vt:vt-output) (session fake-session) path)
@@ -1007,7 +1019,7 @@ are real files, so closing them is observable."))
           "and the same mode, not whatever the card prefers now"))))
 
 (deftest an-enable-that-cannot-program-the-screen-gives-the-descriptor-back
-  ;; Master is best effort now (D59), so the failure that still has to be tidy is the
+  ;; Master is best effort, so the failure that still has to be tidy is the
   ;; CRTC's: the seat's descriptor goes back and no hook is left behind.
   (let ((session (make-seat)))
     (setf (fake-card-error session) t)
@@ -1050,15 +1062,14 @@ are real files, so closing them is observable."))
     (ok (not (vt:vt-output-enabled-p output)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; What each buffer may still be trusted to hold (D61)
+;;; What each buffer may still be trusted to hold
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The arithmetic is the nested backend's (D50); this is the card's version of it,
-;; and the input to it is the difference.  Two levels again: the age arithmetic on
-;; its own -- a buffer nobody has painted, one that missed a frame, one that missed
-;; a wholesale repaint -- and then a real frame through the compositor's own seam,
-;; into real memory with a padded pitch, where what was claimed is also what the
-;; pixels say.
+;; The arithmetic is the nested backend's; this is the card's version of it, and the
+;; input to it is the difference.  Two levels: the age arithmetic on its own -- a
+;; buffer nobody has painted, one that missed a frame, one that missed a wholesale
+;; repaint -- and then a real frame through the compositor's own seam, into real
+;; memory with a padded pitch, where what was claimed is also what the pixels say.
 
 (defclass pixel-screen-device (recording-screen-device)
   ((mappings :initform (make-hash-table :test #'eql) :accessor pixel-mappings)
@@ -1066,7 +1077,7 @@ are real files, so closing them is observable."))
    (flips :initform 0 :accessor pixel-flips)
    ;; The user-data of the flip just queued.  The kernel echoes it on the completion
    ;; and DRM-AWAIT-FLIP matches on it, so a card that answered with a constant
-   ;; would leave every wait after the first unsatisfied (D66).
+   ;; would leave every wait after the first unsatisfied.
    (last-flip-user-data :initform nil :accessor pixel-last-flip-user-data))
   (:documentation
    "A recording card whose dumb buffers are real memory, with a padded pitch.
@@ -1074,7 +1085,7 @@ are real files, so closing them is observable."))
 A renderer reads the pitch and every write goes through it, so the card these tests
 draw into cannot answer with a fake pointer: a frame here lands in a memfd this
 process owns, and the padding is the driver's freedom made visible -- this card
-always pads, so a target built from width x 4 would shear (D58)."))
+always pads, so a target built from width x 4 would shear."))
 
 (defmethod drm:drm-claim-dumb ((device pixel-screen-device) width height bits-per-pixel)
   (push (list :create-dumb width height bits-per-pixel) (recording-calls device))
@@ -1120,11 +1131,11 @@ always pads, so a target built from width x 4 would shear (D58)."))
 ;;; The age arithmetic, without a card, a compositor or a frame.
 
 (defun make-damage-output ()
-  "A VT output with nothing behind it: the history functions read only its slots."
+  "Returns a VT output with nothing behind it: the history functions read only its slots."
   (make-instance 'vt:vt-output :session nil :path "nowhere"))
 
 (defun make-damage-buffer (output name frame)
-  "NAME, known to OUTPUT as a buffer whose pixels were brought up to FRAME."
+  "Returns NAME, known to OUTPUT as a buffer whose pixels were brought up to FRAME."
   (setf (gethash name (vt::vt-output-buffer-frames output)) frame)
   name)
 
@@ -1151,11 +1162,10 @@ always pads, so a target built from width x 4 would shear (D58)."))
         "and answering it clears the debt: the frame that takes it paints it")))
 
 (deftest an-empty-frame-adds-nothing-to-a-debt
-  ;; The measurement this replaces (D133): a frame that changed nothing -- a pointer the
-  ;; plane draws, say -- still took a frame number, and under a two-frame history it also
-  ;; evicted an entry, so the buffer that missed a real change three frames ago was
-  ;; painted whole.  With an accumulated debt an empty frame contributes nothing and
-  ;; forgets nothing.
+  ;; A frame that changed nothing -- a pointer the plane draws, say -- still took a
+  ;; frame number, and under a two-frame history it also evicted an entry, so the
+  ;; buffer that missed a real change three frames ago was painted whole.  With an
+  ;; accumulated debt an empty frame contributes nothing and forgets nothing.
   (let* ((output (make-damage-output))
          (change (render:make-region))
          (empty (render:make-region)))
@@ -1254,7 +1264,9 @@ always pads, so a target built from width x 4 would shear (D58)."))
                           &body body)
   "A seat-enabled VT output on padded real memory, and a compositor wired to it.
 
-The out-of-body unwind order is the real one (D59): the compositor first, because it
+OUTPUT and COMPOSITOR are bound around BODY.  WIDTH and HEIGHT are the compositor's
+size, BACKGROUND its clear colour, and DEVICE-CLASS the recording card the seat hands
+out.  The out-of-body unwind order is the real one: the compositor first, because it
 holds no card of its own, then the output, which gives the screen and the seat's
 descriptor back."
   (let ((directory (gensym "DIRECTORY"))
@@ -1290,9 +1302,9 @@ descriptor back."
       (ok (null (headless:compositor-frame-copy compositor))
           "and no buffer holds a frame to copy from")
       ;; The other buffer has never been painted.  Repainting it whole would read every
-      ;; client's buffer a second time; since D74 it is copied from the buffer the
-      ;; first frame went into, which holds exactly the frame it missed -- so the
-      ;; pixels must match, which is the claim, and the paint must be empty.
+      ;; client's buffer a second time; it is copied from the buffer the first frame
+      ;; went into instead, which holds exactly the frame it missed -- so the pixels
+      ;; must match, which is the claim, and the paint must be empty.
       (let ((second-buffer (next-buffer output)))
         (cf:render-frame compositor)
         (ok (not (null (headless:compositor-frame-copy compositor)))
@@ -1320,16 +1332,16 @@ descriptor back."
         "all three frames were presented")))
 
 (defun count-colour (buffer x y width height colour)
-  "How many pixels in the box hold COLOUR -- a claim the pixels make, not the code."
+  "Returns how many pixels in the box hold COLOUR -- a claim the pixels make, not the code."
   (loop for py from y below (+ y height)
         sum (loop for px from x below (+ x width)
                   count (= colour (drm:dumb-buffer-pixel buffer px py)))))
 
 (deftest a-debt-that-is-a-region-is-copied-and-the-frame-paints-nothing
-  ;; The half of D74 the first two frames do not reach: a debt of a few rectangles
-  ;; rather than a whole buffer.  The pointer band is the smallest change this
-  ;; compositor can make, and paying it must be a copy from the other buffer -- not a
-  ;; composite of whatever happened to be under the pointer.
+  ;; The half of the repair the first two frames do not reach: a debt of a few
+  ;; rectangles rather than a whole buffer.  The pointer band is the smallest change
+  ;; this compositor can make, and paying it must be a copy from the other buffer --
+  ;; not a composite of whatever happened to be under the pointer.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let ((buffer-a (next-buffer output)))
       (cf:render-frame compositor)              ; 1: full, into A
@@ -1356,7 +1368,7 @@ descriptor back."
               "and the copied pixels are the pixels the other buffer held"))))))
 
 (deftest a-skipped-flip-does-not-make-the-other-buffer-whole
-  ;; The frame-log signature this replaces (D133, from /tmp/cursor-scale2h.log):
+  ;; The frame-log signature of the problem (/tmp/cursor-scale2h.log):
   ;;
   ;;   f=577 buf=0 ... chg=356,180,1612,1126 req=empty px=1815112 flip=ud=...
   ;;   f=578 buf=1 ... chg=empty          req=full  px=full     flip=ud=...
@@ -1394,8 +1406,8 @@ descriptor back."
 
 (deftest a-frame-line-says-what-it-copied-instead-of-painting
   ;; A debt repaired by copying the other scanout buffer is work the frame did
-  ;; without reading a client (D74), so the line names it apart from PX: a run of
-  ;; frames with px=empty and cpy carrying the debt is the fix's signature on screen.
+  ;; without reading a client, so the line names it apart from PX: a run of frames
+  ;; with px=empty and cpy carrying the debt is how a repaired frame reads.
   (let ((line (vt:format-vt-frame-line
                :frame 4 :sequence 4 :buffer 0 :front-before 1 :front-after 0
                :damage nil :change nil :client nil :required '(20 20 216 216)
@@ -1412,7 +1424,7 @@ descriptor back."
         (format nil "a frame that copied nothing says empty, not zero: ~A" line))))
 
 (deftest a-frame-line-names-the-card-s-cost-when-it-knows-it
-  ;; D136: the CPU cost of a frame is DRAW= and the card's is GPU=.  The number is the most
+  ;; The CPU cost of a frame is DRAW= and the card's is GPU=.  The number is the most
   ;; recently *completed* measurement (a query waited for would stall what it measures), so
   ;; the field is printed when the renderer has one and left out when it has not -- a run
   ;; without a timer query must not read as a run with a free frame.
@@ -1438,8 +1450,8 @@ descriptor back."
   0.004)
 
 (deftest a-frame-that-drew-nothing-reports-no-card-time
-  ;; D136: a frame that draws nothing opens no query, so the number still in hand belongs
-  ;; to a frame several lines back.  Printing it beside `px=empty' would read as "the card
+  ;; A frame that draws nothing opens no query, so the number still in hand belongs to a
+  ;; frame several lines back.  Printing it beside `px=empty' would read as "the card
   ;; took 4 ms to do nothing" -- the kind of field a person trusts more than the comment
   ;; next to it.  A shared-memory window, because the frame has to be *drawn* by the
   ;; reference renderer for either line to exist.
@@ -1461,10 +1473,11 @@ descriptor back."
             (format nil "a frame that drew nothing reports none: ~A" empty))))))
 
 (deftest the-repair-is-the-debt-minus-what-the-frame-paints
-  ;; D74 repaired the buffer's whole debt by copying it.  D75 subtracts what the frame is
-  ;; about to paint, because on a steady animation those are the same pixels: copying them
-  ;; first is a second write of the same box.  The arithmetic is a pure function so that
-  ;; the subtraction can be asked about directly, without a card or a frame.
+  ;; Copying a buffer's whole debt is the first half of the rule; this is the second,
+  ;; which subtracts what the frame is about to paint, because on a steady animation
+  ;; those are the same pixels: copying them first is a second write of the same box.
+  ;; The arithmetic is a pure function so that the subtraction can be asked about
+  ;; directly, without a card or a frame.
   (with-vt-frames (output compositor :width 200 :height 150)
     (declare (ignore compositor))
     (let ((debt (render:make-region))
@@ -1496,9 +1509,10 @@ descriptor back."
         (render:destroy-region damage)))))
 
 (deftest a-debt-the-frame-itself-paints-is-not-copied
-  ;; The other half of D75, through the hooks: moving the pointer back to where it was
-  ;; makes this frame's change the same band as the previous frame's, which is the debt.
-  ;; The frame paints it, so nothing is copied -- the case that was 51% of frames5's lines.
+  ;; The other half of the subtraction, through the hooks: moving the pointer back to
+  ;; where it was makes this frame's change the same band as the previous frame's, which
+  ;; is the debt.  The frame paints it, so nothing is copied -- the case that was 51% of
+  ;; frames5's lines.
   (with-vt-frames (output compositor :width 200 :height 150)
     (cf:render-frame compositor)                  ; 1: full, into buffer A
     (cf:render-frame compositor)                  ; 2: copy of A, into B
@@ -1539,7 +1553,7 @@ descriptor back."
   ;; A flip costs a vblank's wait and paints no pixels, so a frame whose damage is
   ;; empty presents nothing -- but it is still a frame: it takes a number, and it adds
   ;; nothing to any buffer's debt, which is exactly why a debt is accumulated rather
-  ;; than read out of a two-frame history (D50, D133).
+  ;; than read out of a two-frame history.
   (with-vt-frames (output compositor :width 200 :height 150)
     (cf:render-frame compositor)
     (cf:render-frame compositor)
@@ -1568,11 +1582,11 @@ descriptor back."
         "the sequence starts again with the new scanout")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Hotplug: the cable as a question (D62)
+;;; Hotplug: the cable as a question
 ;;; ---------------------------------------------------------------------------
 
 (defun two-connectors (first second)
-  "An inventory with two connectors, FIRST before SECOND, on one CRTC and encoder."
+  "Returns an inventory with two connectors, FIRST before SECOND, on one CRTC and encoder."
   (let ((inventory (make-inventory :connector first)))
     (setf (drm::drm-inventory-connectors inventory) (list first second))
     inventory))
@@ -1642,8 +1656,8 @@ descriptor back."
 
 (deftest a-reprogram-on-a-live-screen-tears-the-old-scanout-down
   ;; On the card, every switch back logs one cable change and reprograms the screen:
-  ;; the kernel re-probes the connector after our own modeset, so the key the poll
-  ;; compares against is not the one it stored (D92's walk: cables= +1 per switch).
+  ;; the kernel re-probes the connector after the compositor's own modeset, so the key
+  ;; the poll compares against is not the one it stored (cables= +1 per switch).
   ;; That makes "enable an output that already has a screen" the ordinary path at a
   ;; switch back, and a scanout replaced without being closed is a CRTC's saved state
   ;; and a set of framebuffers nobody will ever destroy.
@@ -1681,7 +1695,7 @@ descriptor back."
 
 (deftest an-automatic-connector-follows-the-card
   ;; Opened with no connector named, so the card chose; when that socket goes and
-  ;; another is connected, the output goes where the picture is (D62).
+  ;; another is connected, the output goes where the picture is.
   (let* ((hdmi (make-connector :name "Virtual-1" :id 7 :modes (list (make-mode))))
          (display-port (make-connector :name "DP-1" :id 8 :modes
                                        (list (make-mode :name "1280x720" :clock 74250
@@ -1709,7 +1723,7 @@ descriptor back."
 (deftest a-named-connector-is-waited-for
   ;; Named explicitly, so the compositor was asked for that socket and no other; when
   ;; it goes, the screen stays off until it returns, even if something else is plugged
-  ;; in (D62).
+  ;; in.
   (let* ((hdmi (make-connector :name "Virtual-1" :id 7 :modes (list (make-mode))))
          (display-port (make-connector :name "DP-1" :id 8 :modes (list (make-mode))))
          (session (make-seat))
@@ -1740,7 +1754,7 @@ descriptor back."
         "a VT switch closes the card, so there is nothing to poll until the seat comes back")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Resume: the sleep the clocks remember (D63)
+;;; Resume: the sleep the clocks remember
 ;;; ---------------------------------------------------------------------------
 
 (deftest the-resume-gap-is-the-time-the-machine-was-asleep
@@ -1790,8 +1804,8 @@ descriptor back."
           (ok (eq :full (cf:output-damage-bounds compositor))
               "and the frame after a resume is full, not whatever changed")
           ;; The count is read as a delta: an earlier frame of this test repaired a
-          ;; fresh buffer by copying it (D74), which is partial work too, and what
-          ;; this assertion is about is *this* frame.
+          ;; fresh buffer by copying it, which is partial work too, and what this
+          ;; assertion is about is *this* frame.
           (ok (= partials (cf:compositor-partial-frame-count compositor))
               "counted as a full frame"))))))
 
@@ -1800,8 +1814,9 @@ descriptor back."
     (let ((device (vt:vt-output-device output)))
       (cf:render-frame compositor)
       (vt:pump-vt-resume output :boottime 100 :monotonic 50)
-      ;; The CRTC still says framebuffer 0: the kernel restored something that is not
-      ;; ours, which is what a resume on a card without modeset restore looks like.
+      ;; The CRTC still says framebuffer 0: the kernel restored something this compositor
+      ;; does not own, which is what a resume on a card without modeset restore looks
+      ;; like.
       (setf (drm:drm-crtc-buffer-id
              (drm:drm-inventory-crtc (recording-inventory device) 33))
             0)
@@ -1826,7 +1841,7 @@ descriptor back."
         "a VT switch closed the descriptor: nothing to check until the seat comes back")))
 
 ;;; ---------------------------------------------------------------------------
-;;; A client that double-buffers, which is what GTK does (D64's walk)
+;;; A client that double-buffers, which is what GTK does
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; The frames above move the *pointer*, and the cursor is one item with a known
@@ -1837,7 +1852,7 @@ descriptor back."
 ;; the buffer that was just flipped to, after every frame.
 
 (defun make-mapped-pool (width height)
-  "A shm pool over a memfd, mapped, big enough for one WIDTH x HEIGHT buffer."
+  "Returns a shm pool over a memfd, mapped, big enough for one WIDTH x HEIGHT buffer."
   (let* ((size (* width height 4))
          (fd (ffi:memfd-create "cl-wayland-client-buffer")))
     (ffi:set-file-size fd size)
@@ -1848,7 +1863,7 @@ descriptor back."
       pool)))
 
 (defun fill-client-buffer (buffer colour x y width height)
-  "Paint a rectangle of BUFFER's memory, the way a client's cairo surface does."
+  "Paints a rectangle of BUFFER's memory, the way a client's cairo surface does."
   (let ((mapping (srv:shm-pool-mapping (srv::shm-buffer-pool buffer))))
     (loop for py from y below (+ y height)
           do (loop for px from x below (+ x width)
@@ -1858,7 +1873,7 @@ descriptor back."
                             colour)))))
 
 (defun make-client-buffer (width height colour)
-  "A shm buffer with its OWN pool, filled with COLOUR (0xAARRGGBB).
+  "Returns a shm buffer with its OWN pool, filled with COLOUR (0xAARRGGBB).
 
 Its own pool because two buffers in one pool at offset 0 are the same memory, and
 a test whose two buffers alias cannot tell a stale frame from a fresh one."
@@ -1870,7 +1885,7 @@ a test whose two buffers alias cannot tell a stale frame from a fresh one."
     buffer))
 
 (defun client-surface (compositor buffer &key (x 0) (y 0))
-  "A mapped compositor surface whose current buffer is BUFFER, at (X, Y)."
+  "Returns a mapped compositor surface whose current buffer is BUFFER, at (X, Y)."
   (let* ((display (headless:compositor-display compositor))
          (client (make-instance 'srv:client :id 77 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface
@@ -1886,11 +1901,12 @@ a test whose two buffers alias cannot tell a stale frame from a fresh one."
     surface))
 
 (defun render-and-read (compositor output x y)
-  "Render one frame and return (values pixel presented-buffer front-index).
+  "Renders one frame and returns (values PIXEL DRAWN FRONT-INDEX).
 
-NEXT-BUFFER is read *before* the frame, because that is the buffer the frame draws
-into and flips; asking afterwards names the one still to come.  FRONT-INDEX is the
-scanout's own answer to `what is the display reading now', and it is the only
+PIXEL is the pixel at X, Y in the buffer the frame drew into, and DRAWN is that
+buffer.  NEXT-BUFFER is read *before* the frame, because that is the buffer the frame
+draws into and flips; asking afterwards names the one still to come.  FRONT-INDEX is
+the scanout's own answer to `what is the display reading now', and it is the only
 check that a frame drawn into one buffer was not flipped over another."
   (let ((drawn (next-buffer output)))
     (cf:render-frame compositor)
@@ -1919,12 +1935,11 @@ check that a frame drawn into one buffer was not flipped over another."
           "and the flip goes to the buffer that was drawn"))))
 
 (deftest an-empty-frame-still-hands-the-client-its-frame-callback
-  ;; The property D86's stall needs to hold and D91 makes visible: a frame with
-  ;; nothing to show still releases every mapped surface's buffer and fires its
-  ;; callback, because a client waiting for one does not draw again.  A compositor
-  ;; that then keeps preparing empty frames looks exactly like an idle desktop --
-  ;; same zero damage, same flat descriptors -- while the screen is stale, which is
-  ;; why the callbacks are counted separately from the frames.
+  ;; A frame with nothing to show still releases every mapped surface's buffer and
+  ;; fires its callback, because a client waiting for one does not draw again.  A
+  ;; compositor that then keeps preparing empty frames looks exactly like an idle
+  ;; desktop -- same zero damage, same flat descriptors -- while the screen is stale,
+  ;; which is why the callbacks are counted separately from the frames.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((buffer (make-client-buffer 60 40 #xFF202020))
            (scanout (vt:vt-output-scanout output)))
@@ -1941,9 +1956,8 @@ check that a frame drawn into one buffer was not flipped over another."
             "and still fires the callback, which is what unsticks a waiting client")))))
 
 (deftest a-double-buffered-client-never-shows-a-stale-highlight
-  ;; The window sits at (40,30), clear of the cursor's 16x16 arrow at the origin:
-  ;; the first version of this test read pixels under the pointer and could not tell
-  ;; a stale frame from an arrow.
+  ;; The window sits at (40,30), clear of the cursor's 16x16 arrow at the origin: a
+  ;; pixel read under the pointer cannot tell a stale frame from an arrow.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((grey #xFF202020)
            (hot #xFF00FF00)
@@ -1984,8 +1998,8 @@ check that a frame drawn into one buffer was not flipped over another."
 ;;; One line per frame (TINYWL_FRAME_LOG)
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The flicker D64's walk reported cannot be reproduced from a test: it needs a
-;; screen, a pointer and a person.  What *can* be pinned is the instrument -- four
+;; The flicker seen on a real desktop cannot be reproduced from a test: it needs a
+;; screen, a pointer and a person.  What *can* be pinned is the instrument -- the
 ;; numbers per frame that separate the causes -- so that ten seconds of hovering
 ;; answers a question instead of producing a paragraph.  If the line loses a field
 ;; silently, the diagnosis loses a question silently.
@@ -2007,7 +2021,7 @@ check that a frame drawn into one buffer was not flipped over another."
         (format nil "and the flip's own numbers: ~A" line))))
 
 (deftest a-frame-line-says-whether-a-plane-drew-the-pointer
-  ;; A pointer on a cursor plane is not in the frame at all (D83), so the two kinds of
+  ;; A pointer on a cursor plane is not in the frame at all, so the two kinds of
   ;; session look different in exactly the fields a flicker is read with: pixels and
   ;; the pointer.  The line names which one this frame was.
   (let ((on-plane (vt:format-vt-frame-line
@@ -2032,7 +2046,7 @@ check that a frame drawn into one buffer was not flipped over another."
 (deftest a-frame-line-says-how-many-pixels-it-painted
   ;; The boxes are bounds, and bounds cannot tell one 3000x1800 repaint from two
   ;; cursors in opposite corners -- so the line carries the area and the rectangle
-  ;; count, and a flash can be read against them (D72's follow-up).
+  ;; count, and a flash can be read against them.
   (let ((line (vt:format-vt-frame-line
                :frame 1 :sequence 1 :buffer 0 :front-before 1 :front-after 0
                :damage '(10 10 100 100) :change '(10 10 100 100)
@@ -2078,7 +2092,7 @@ check that a frame drawn into one buffer was not flipped over another."
             (format nil "the completion was this flip's own:~%~A" (first lines)))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The pointer is painted into the scanout frame, and only on a VT (D66)
+;;; The pointer is painted into the scanout frame, and only on a VT
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; This is the one thing the VT path draws that a nested session does not: a nested
@@ -2094,7 +2108,7 @@ check that a frame drawn into one buffer was not flipped over another."
 (defparameter +cursor-probe-y+ 4 "and row 4 is inside the solid part.")
 
 (defun cursor-pixel-p (pixel)
-  "Is PIXEL one of the arrow's two colours?"
+  "True when PIXEL is one of the arrow's two colours."
   (declare (ignore pixel))
   t)
 
@@ -2161,15 +2175,15 @@ check that a frame drawn into one buffer was not flipped over another."
               (format nil "nor on the next buffer (~8,'0X)" pixel)))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The background is a bottom layer, not a first pass (D68)
+;;; The background is a bottom layer, not a first pass
 ;;; ---------------------------------------------------------------------------
 ;;
-;; Every frame used to fill the whole damage with the background and then composite
-;; the client's pixels over it.  A window that says it is opaque covers its own
-;; rectangle completely, so that fill was work whose only result was to be
-;; overwritten -- at 3840x2160 with a 1630x1631 client, half of every whole-window
-;; frame.  The bounds are recorded for the same reason the damage is: a test can read
-;; "nothing was painted" instead of believing a comment.
+;; Filling the whole damage with the background and then compositing the client's
+;; pixels over it is work whose only result is to be overwritten, wherever a window
+;; says it is opaque: it covers its own rectangle completely -- at 3840x2160 with a
+;; 1630x1631 client, half of every whole-window frame.  So the background is a bottom
+;; layer instead.  The bounds are recorded for the same reason the damage is: a test
+;; can read "nothing was painted" instead of believing a comment.
 
 (deftest a-frame-covered-entirely-by-an-opaque-window-paints-no-background
   (with-vt-frames (output compositor :width 200 :height 150)
@@ -2243,16 +2257,16 @@ check that a frame drawn into one buffer was not flipped over another."
             (format nil "the hole shows the background, not the window (~8,'0X)" pixel))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The card can be taken away between the draw and the flip (D84)
+;;; The card can be taken away between the draw and the flip
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; A VT switch drops DRM master *in the kernel*, and logind's pause reaches this
 ;; process afterwards -- so there is a window, milliseconds wide, in which the screen
-;; is somebody else's and the compositor has not been told.  The first soak that ran
-;; with a 60 fps client on a VT died there, four seconds in: a flip answered EACCES,
-;; the error reached main, and the process exited 2 without giving the screen back
-;; (measured 2026-11-29, card1 at 3840x2160, and the desktop's own log shows it taking
-;; the card again in the same second).  These tests pin both ends of that window.
+;; is somebody else's and the compositor has not been told.  A soak that ran with a 60
+;; fps client on a VT died there, four seconds in: a flip answered EACCES, the error
+;; reached main, and the process exited 2 without giving the screen back (measured
+;; 2026-11-29, card1 at 3840x2160, and the desktop's own log shows it taking the card
+;; again in the same second).  These tests pin both ends of that window.
 
 (deftest permission-denied-on-a-commit-means-the-card-is-not-ours
   (let ((refused (make-condition 'drm:drm-error :operation :mode-atomic-commit
@@ -2335,11 +2349,11 @@ check that a frame drawn into one buffer was not flipped over another."
     (ok (not (drm:drm-device-master-p device)) "master is still given up")))
 
 (deftest a-teardown-whose-descriptor-the-seat-closed-does-nothing-at-all
-  ;; D86 put the close(2) in the seat's disable path, and NULL-SEAT-DISABLED runs that
+  ;; The close(2) lives in the seat's disable path, and NULL-SEAT-DISABLED runs that
   ;; path *before* this compositor's disable hook -- so at a VT switch the scanout is
   ;; torn down against a descriptor that is already closed, and every ioctl it would
-  ;; make answers EBADF, which D84's not-master tolerance does not cover.  D90 asks the
-  ;; descriptor first: nothing left to put back, nothing to fail about.
+  ;; make answers EBADF, which the not-master tolerance does not cover.  Asking the
+  ;; descriptor first leaves nothing to put back and nothing to fail about.
   (let* ((device (new-screen-device))
          (scanout (drm:drm-open-scanout device)))
     (ok (drm:drm-scanout-master-p scanout) "the scanout took the card")
@@ -2361,10 +2375,10 @@ check that a frame drawn into one buffer was not flipped over another."
           "and neither does the device"))))
 
 (deftest a-disable-that-finds-the-descriptor-closed-is-counted
-  ;; The ordinary path at a VT switch, end to end: D86's close(2) runs before the
-  ;; hook, so the output's own teardown meets a closed descriptor every time (D90).
-  ;; A walk log whose SEATCLOSED trails its SWITCHES is a walk where that was not so,
-  ;; which is worth knowing before the frame numbers are read.
+  ;; The ordinary path at a VT switch, end to end: the seat's close(2) runs before the
+  ;; hook, so the output's own teardown meets a closed descriptor every time.  A walk
+  ;; log whose SEATCLOSED trails its SWITCHES is a walk where that was not so, which is
+  ;; worth knowing before the frame numbers are read.
   (let* ((session (make-seat))
          (output (vt:open-vt-output session :path "/dev/dri/card0"))
          (device (vt:vt-output-device output)))
@@ -2381,11 +2395,11 @@ check that a frame drawn into one buffer was not flipped over another."
       (vt:close-vt-output output))))
 
 (deftest a-switch-back-after-a-lost-flip-still-presents
-  ;; The composition no walk has produced yet: D84's race (the card is taken between
-  ;; the draw and the flip, so the frame is *lost* and the buffer history is
-  ;; forgotten) followed by D86's scenario (a client committing while the screen is
-  ;; away).  The two meet in one place -- the buffer the lost frame went into holds
-  ;; pixels nobody saw, and the very next thing that happens is the switch.
+  ;; The composition no walk has produced yet: the race above (the card is taken
+  ;; between the draw and the flip, so the frame is *lost* and the buffer history is
+  ;; forgotten) followed by the seat closing the descriptor (a client committing while
+  ;; the screen is away).  The two meet in one place -- the buffer the lost frame went
+  ;; into holds pixels nobody saw, and the very next thing that happens is the switch.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((grey #xFF202020)
            (hot #xFF00FF00)
@@ -2425,12 +2439,12 @@ check that a frame drawn into one buffer was not flipped over another."
             "and what the screen shows is what the client committed")))))
 
 (deftest a-switch-back-presents-what-a-client-committed-while-the-screen-was-away
-  ;; D86's open defect, as close as a fake card can come to it: the screen is taken
-  ;; away with a client's frame callback pending, the client commits during the
-  ;; window, and the switch back has to present what it committed.  A compositor that
-  ;; prepares frames with nothing to show while the screen holds an older frame is
-  ;; the stall -- and nothing in the accounting distinguishes it from an idle desktop
-  ;; unless the callbacks are counted (D91).
+  ;; The stall, as close as a fake card can come to it: the screen is taken away with
+  ;; a client's frame callback pending, the client commits during the window, and the
+  ;; switch back has to present what it committed.  A compositor that prepares frames
+  ;; with nothing to show while the screen holds an older frame is the stall -- and
+  ;; nothing in the accounting distinguishes it from an idle desktop unless the
+  ;; callbacks are counted.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((grey #xFF202020)
            (hot #xFF00FF00)
@@ -2472,7 +2486,7 @@ check that a frame drawn into one buffer was not flipped over another."
   ;; The same fact arriving late: the descriptor was still open when the teardown
   ;; asked, and closed by the seat before the restore reached the kernel.  One EBADF
   ;; is not a reason to abandon a screen that still has a CRTC to put back, and it is
-  ;; not a failure either -- it is the switch, seen through a second window (D90).
+  ;; not a failure either -- it is the switch, seen through a second window.
   (let* ((device (new-screen-device))
          (scanout (drm:drm-open-scanout device)))
     (ok (drm:drm-scanout-master-p scanout) "the scanout took the card")
@@ -2487,9 +2501,9 @@ check that a frame drawn into one buffer was not flipped over another."
         "nothing was refused in a way this teardown could not explain")))
 
 (deftest a-restore-refused-on-a-card-this-session-never-held-is-still-reported
-  ;; D55's rule stands: master is best effort (wlroots carries on), so a restore
-  ;; refused on a card that never granted it is a real failure -- nothing here
-  ;; explains it.  D84 explains refusals on a screen this session *had*.
+  ;; Master is best effort (wlroots carries on), so a restore refused on a card that
+  ;; never granted it is a real failure -- nothing here explains it.  A refusal on a
+  ;; screen this session *had* is the card being taken away.
   (let* ((device (new-screen-device :master-error t))
          (scanout (drm:drm-open-scanout device)))
     (ok (not (drm:drm-scanout-master-p scanout))
@@ -2513,10 +2527,12 @@ check that a frame drawn into one buffer was not flipped over another."
         "and there is no completion for it to name")))
 
 (defun in-formats-blob (formats modifiers)
-  "An IN_FORMATS blob built by hand: FORMATS is a list of fourcc, MODIFIERS a list of
-(modifier mask-offset bits), where BITS is the set of indexes into FORMATS the
-modifier covers, measured from MASK-OFFSET -- the offset existing so a driver with more
-than 64 formats can describe itself."
+  "Returns an IN_FORMATS blob built by hand.
+
+FORMATS is a list of fourcc, MODIFIERS a list of (modifier mask-offset bits), where
+BITS is the set of indexes into FORMATS the modifier covers, measured from
+MASK-OFFSET -- the offset existing so a driver with more than 64 formats can
+describe itself."
   (let* ((header 24)
          (formats-offset header)
          (modifiers-offset (+ header (* 4 (length formats))))
@@ -2552,8 +2568,11 @@ than 64 formats can describe itself."
 (defun dmabuf-client-surface (compositor width height
                                      &key (fourcc #x34325258) (modifier 0)
                                        (opaque-p t) (x 0) (y 0))
-  "A mapped client surface whose buffer is a dma-buf, which is the only kind that can
-be scanned directly.  The import is a placeholder: nothing here draws it."
+  "Returns a mapped client surface whose buffer is a dma-buf, the only kind that can
+be scanned directly.
+
+WIDTH, HEIGHT, FOURCC, MODIFIER and OPAQUE-P describe the buffer, and X and Y place
+the surface.  The import is a placeholder: nothing here draws it."
   (let ((buffer (make-instance 'render:dmabuf-buffer
                                :width width :height height :fourcc fourcc
                                :modifier modifier :opaque-p opaque-p)))
@@ -2565,14 +2584,16 @@ be scanned directly.  The import is a placeholder: nothing here draws it."
     (client-surface compositor buffer :x x :y y)))
 
 (defun direct-scanout-scene (output compositor)
-  "OUTPUT set up so the only thing standing between a buffer and the plane is the
-buffer: an atomic scanout with the recording device's format table, and a pointer the
-plane is drawing (D83), which is the state a fullscreen client leaves the desktop in."
+  "Returns OUTPUT set up so the only thing standing between a buffer and the plane is
+the buffer: an atomic scanout with the recording device's format table, and a pointer
+the plane is drawing, which is the state a fullscreen client leaves the desktop in.
+
+COMPOSITOR supplies the scene, and its size replaces the fake card's mode."
   (let ((scanout (vt:vt-output-scanout output))
         (scene (headless:compositor-scene compositor)))
     ;; The fake card opens on the legacy path, so the table a real atomic open would
     ;; have read from the primary plane is filled in here from the same fake device --
-    ;; which is also what exercises the recording device's answer (D96).
+    ;; which is also what exercises the recording device's answer.
     (multiple-value-bind (formats modifiers)
         (drm:drm-plane-in-formats (vt:vt-output-device output) 60)
       (setf (drm:drm-scanout-in-formats scanout) formats
@@ -2656,9 +2677,9 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
   (setf (recording-flip-error device) nil))
 
 (deftest an-on-screen-framebuffer-is-released-only-after-a-flip-replaces-it
-  ;; D125: releasing the framebuffer the plane is scanning makes the kernel clear the
-  ;; plane, and then every later flip is EINVAL until a modeset -- measured on card1 as
-  ;; four refusals, the cursor plane's among them.
+  ;; Releasing the framebuffer the plane is scanning makes the kernel clear the plane,
+  ;; and then every later flip is EINVAL until a modeset -- measured on card1 as four
+  ;; refusals, the cursor plane's among them.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((scene (direct-scanout-scene output compositor))
            (surface (dmabuf-client-surface compositor 200 150))
@@ -2699,9 +2720,10 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
               "nothing is left retired"))))))
 
 (deftest a-refused-flip-is-repaired-with-a-modeset
-  ;; D122: after the first direct frame, card1 refused every later commit -- the
-  ;; compositor's own and the cursor plane's -- and the screen froze on the client's buffer.
-  ;; SETCRTC is the same picture by a call allowed to reprogram the timing, so it repairs it.
+  ;; After the first direct frame, card1 refused every later commit -- the
+  ;; compositor's own and the cursor plane's -- and the screen froze on the client's
+  ;; buffer.  SETCRTC is the same picture by a call allowed to reprogram the timing, so
+  ;; it repairs it.
   (with-vt-frames (output compositor :width 200 :height 150
                                    :device-class 'modeset-repairs-screen-device)
     (let* ((scene (direct-scanout-scene output compositor))
@@ -2756,9 +2778,9 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
             (format nil "the loss is said once, with the card's words: ~S" lines))))))
 
 (deftest a-refused-direct-commit-is-a-lost-frame-not-a-dead-session
-  ;; D121: the direct flip is the one call that carries a client's framebuffer to the
-  ;; plane.  A card that refuses it must not end the session, and the same refused
-  ;; commit must not be tried thirty times a second afterwards.
+  ;; The direct flip is the one call that carries a client's framebuffer to the plane.
+  ;; A card that refuses it must not end the session, and the same refused commit must
+  ;; not be tried thirty times a second afterwards.
   (with-vt-frames (output compositor :width 200 :height 150
                                    :device-class 'refusing-flip-screen-device)
     (let* ((scene (direct-scanout-scene output compositor))
@@ -2785,7 +2807,7 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
           "said once, as a kind"))))
 
 (deftest a-plane-that-refuses-the-import-composites-instead-of-dying
-  ;; D119: the first covering dma-buf client ended the session with
+  ;; The first covering dma-buf client ended the session with
   ;; `drmPrimeFDToHandle: Bad file descriptor' raised out of the presenter.  A card that
   ;; will not name a client's memory is a composited frame and one logged reason.
   (with-vt-frames (output compositor :width 200 :height 150
@@ -2810,9 +2832,9 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
           "and said once, as a kind"))))
 
 (deftest every-refused-buffer-is-remembered-not-just-the-last-one
-  ;; D124: a client hands us two or three buffers in rotation.  Remembering only the last
-  ;; refusal means the next frame retries the other one for ever -- measured on card1: 1982
-  ;; refusals, no composite, a frozen screen.
+  ;; A client hands the compositor two or three buffers in rotation.  Remembering only
+  ;; the last refusal means the next frame retries the other one for ever -- measured on
+  ;; card1: 1982 refusals, no composite, a frozen screen.
   (with-vt-frames (output compositor :width 200 :height 150
                                    :device-class 'refusing-flip-screen-device)
     (let* ((scene (direct-scanout-scene output compositor))
@@ -2844,11 +2866,12 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
             "a buffer whose commit was refused is composited on its return")))))
 
 (deftest a-refused-buffer-the-client-destroyed-is-forgotten
-  ;; D121's memory is about *memory*: the plane will not scan that buffer's framebuffer.  A
-  ;; wl_buffer the client destroyed is not a verdict about anything, and holding the object
-  ;; for the rest of the session is a retained reference nobody can use.  The list is pruned
-  ;; on the question -- the next buffer that asks -- rather than by a registry of outputs,
-  ;; so a client that destroys a refused buffer and commits another forgets it at once.
+  ;; The memory of refused buffers is about *memory*: the plane will not scan that
+  ;; buffer's framebuffer.  A wl_buffer the client destroyed is not a verdict about
+  ;; anything, and holding the object for the rest of the session is a retained
+  ;; reference nobody can use.  The list is pruned on the question -- the next buffer
+  ;; that asks -- rather than by a registry of outputs, so a client that destroys a
+  ;; refused buffer and commits another forgets it at once.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((surface (dmabuf-client-surface compositor 200 150))
            (first (srv:surface-current-buffer surface))
@@ -2873,11 +2896,11 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
           "and the destroyed buffer's entry is gone, not kept for the session"))))
 
 (deftest a-flip-refused-for-room-is-not-a-buffer's-fault
-  ;; D134's third card run: the first two engage flips of a 4K Vulkan client were refused
-  ;; with ENOSPC -- the driver had no VRAM or IOMMU space to pin the framebuffer for that
-  ;; flip -- and the frames after them went straight to the plane.  A verdict about room
-  ;; is not a verdict about the layout, which is what D121's memory is for, so this frame
-  ;; is lost and the same buffer is asked again.
+  ;; The first two engage flips of a 4K Vulkan client were refused with ENOSPC -- the
+  ;; driver had no VRAM or IOMMU space to pin the framebuffer for that flip -- and the
+  ;; frames after them went straight to the plane.  A verdict about room is not a
+  ;; verdict about the layout, which is what the memory of refused buffers is for, so
+  ;; this frame is lost and the same buffer is asked again.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((scene (direct-scanout-scene output compositor))
            (surface (dmabuf-client-surface compositor 200 150))
@@ -2907,8 +2930,8 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
         (ok direct-p "the same buffer goes to the plane once the card has room")))))
 
 (deftest the-scannable-format-table-is-the-plane-s-own
-  ;; D118: the dmabuf global offers the intersection of this table with what the renderer
-  ;; can import, so what a client allocates is what the plane can show.
+  ;; The dmabuf global offers the intersection of this table with what the renderer can
+  ;; import, so what a client allocates is what the plane can show.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let ((scene (direct-scanout-scene output compositor)))
       (declare (ignore scene))
@@ -2926,9 +2949,8 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
           "no plane is NIL -- `nobody described one', not `scans nothing'"))))
 
 (deftest direct-scanout-names-the-clause-that-refused
-  ;; D97's refusal list was a list with no voice: a card run with `direct=' at zero said
-  ;; nothing about which clause refused, which is the state the first fullscreen run on
-  ;; card1 left us in (D116).  Every clause now answers with a reason and a line.
+  ;; A refusal list with no voice left a card run with `direct=' at zero saying nothing
+  ;; about which clause refused.  Every clause answers with a reason and a line.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let ((scene (direct-scanout-scene output compositor)))
       (multiple-value-bind (candidate item reason detail)
@@ -2969,9 +2991,9 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
         (ok (eq :items (reason)) "a second window is named")))))
 
 (deftest a-shared-memory-client-is-refused-as-a-shared-memory-client
-  ;; The clause that matters most for the phase-5 gate: an EGL client in this image can
-  ;; be handed wl_shm buffers (Mesa's swrast Wayland path), and nothing can scan those.
-  ;; The line has to say so, or the next reader looks at the plane's format table first.
+  ;; The clause that matters most for a desktop in this image: an EGL client here can be
+  ;; handed wl_shm buffers (Mesa's swrast Wayland path), and nothing can scan those.  The
+  ;; line has to say so, or the next reader looks at the plane's format table first.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((scene (direct-scanout-scene output compositor))
            (buffer (make-instance 'srv:shm-buffer :pool nil :offset 0
@@ -3020,12 +3042,14 @@ plane is drawing (D83), which is the state a fullscreen client leaves the deskto
         (ok (search "(offset)" (second lines)) "and in the second")))))
 
 (defun menu-over-window (compositor window-surface &key (x 20) (y 20) (width 60) (height 40))
-  "A mapped menu hanging off WINDOW-SURFACE's window; returns (values NODE POPUP SHELL SURFACE).
+  "Returns a mapped menu hanging off WINDOW-SURFACE's window, as (values NODE POPUP
+SHELL SURFACE).
 
 The whole of what the scene needs from a popup, without the protocol state machine: the
-parent's shell role, the configure's geometry, and CF:ON-NEW-POPUP -- the same entry point
-a real xdg_popup takes when it maps (D44).  This file is asking what a frame does when a
-second thing is on screen, not how the menu came to be there."
+parent's shell role, the configure's geometry, and CF:ON-NEW-POPUP -- the same entry
+point a real xdg_popup takes when it maps.  X, Y, WIDTH and HEIGHT are the popup's
+geometry.  This file is asking what a frame does when a second thing is on screen, not
+how the menu came to be there."
   (let* ((window-shell (or (srv:surface-shell-surface window-surface)
                            (let ((shell (make-instance 'srv:xdg-surface
                                                        :client nil :id 20
@@ -3069,14 +3093,14 @@ second thing is on screen, not how the menu came to be there."
             popup popup-shell popup-surface)))
 
 (deftest a-menu-over-a-directly-scanned-window-takes-the-screen-back
-  ;; Phase 5's second sentence -- "...and disengages on popup" -- as far as a recording
-  ;; card can carry it.  D126 measured the engaging half on card1; the disengaging half
-  ;; needed a client that could hold both a fullscreen dma-buf toplevel and a menu, which
-  ;; is tests/c-client/wayland-dmabuf-popup-client.c and is measured by the card run this
-  ;; slice ends with.  What is asked here is the decision and the transition it causes.
+  ;; Direct scanout engages on a fullscreen client and disengages on a popup, as far as
+  ;; a recording card can carry it.  The engaging half was measured on card1; the
+  ;; disengaging half needs a client that can hold both a fullscreen dma-buf toplevel and
+  ;; a menu, which is tests/c-client/wayland-dmabuf-popup-client.c and is measured by a
+  ;; card run.  What is asked here is the decision and the transition it causes.
   ;;
-  ;; The frames are *prepared* and presented, not drawn: a pixman target cannot composite a
-  ;; client's dma-buf (D72), which is why such a session never advertises one.  Preparing is
+  ;; The frames are *prepared* and presented, not drawn: a pixman target cannot composite
+  ;; a client's dma-buf, which is why such a session never advertises one.  Preparing is
   ;; where a buffer's frame number is recorded, and presenting is where the decision is
   ;; asked, so the two calls are the whole of what this claim needs.
   (with-vt-frames (output compositor :width 200 :height 150)
@@ -3086,9 +3110,9 @@ second thing is on screen, not how the menu came to be there."
            (device (vt:vt-output-device output))
            (preparer (headless:compositor-frame-preparer compositor)))
       (direct-scanout-scene output compositor)
-      ;; The screen with no client on it yet: its own kind of refusal, said once.  This
-      ;; is the frame that made D135's card run unreadable when it shared `:items' with
-      ;; the menu -- a reason is reported once per kind, so the menu's was silent.
+      ;; The screen with no client on it yet: its own kind of refusal, said once.  A
+      ;; startup frame that shares `:items' with the menu makes a card run unreadable -- a
+      ;; reason is reported once per kind, so the menu's would be silent.
       (funcall preparer compositor)
       (vt:vt-output-present-frame output compositor)
       (ok (eq :empty (vt:vt-output-direct-refusal output))
@@ -3169,8 +3193,11 @@ showing it"))
                 "and the second the menu, which is news after it (D135)"))))))))
 
 (defun cursor-image-surface (compositor buffer &key (scale 1) (hotspot-x 3) (hotspot-y 4))
-  "A client's pointer image: a surface with BUFFER and nothing else, installed as the
-scene's cursor.  No toplevel, because a cursor image is not a window."
+  "Returns a client's pointer image: a surface with BUFFER and nothing else, installed
+as the scene's cursor.
+
+SCALE is the buffer scale of BUFFER, and HOTSPOT-X and HOTSPOT-Y are where the pointer
+points inside the image.  No toplevel, because a cursor image is not a window."
   (let* ((display (headless:compositor-display compositor))
          (client (make-instance 'srv:client :id 78 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface
@@ -3185,7 +3212,11 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
     surface))
 
 (defun dmabuf-buffer (width height &key (fourcc #x34325241) (modifier 0) (opaque-p t))
-  "A client's dma-buf buffer with its plane: what a pointer or a screenful arrives as."
+  "Returns a client's dma-buf buffer with its plane: what a pointer or a screenful
+arrives as.
+
+WIDTH and HEIGHT are the buffer's size, FOURCC and MODIFIER its layout, and OPAQUE-P
+says whether it covers what is behind it."
   (let ((buffer (make-instance 'render:dmabuf-buffer
                                :width width :height height :fourcc fourcc
                                :modifier modifier :opaque-p opaque-p)))
@@ -3195,9 +3226,9 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
     buffer))
 
 (deftest a-gpu-client-s-pointer-image-is-reported-as-a-dma-buf
-  ;; D83 refused this shape because there was no way to name a client's memory to a
-  ;; plane; D95 and D96 built it, so the pointer can now be sampled rather than
-  ;; copied -- and the answer says which of the three shapes it is (D99).
+  ;; This shape needs a way to name a client's memory to a plane; the import calls
+  ;; provide it, so the pointer can be sampled rather than copied -- and the answer says
+  ;; which of the three shapes it is.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let* ((buffer (dmabuf-buffer 24 24))
            (surface (cursor-image-surface compositor buffer :scale 2
@@ -3214,7 +3245,7 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 
 (deftest a-compositors-own-pointer-image-is-reported-with-its-hotspot
   ;; A resize arrow is centred on the pointer, while the arrow points with its corner, so
-  ;; the plane must be told where the image's hotspot is rather than assuming 0,0 (D159).
+  ;; the plane must be told where the image's hotspot is rather than assuming 0,0.
   (with-vt-frames (output compositor :width 200 :height 150)
     (declare (ignore output))
     (let* ((scene (headless:compositor-scene compositor))
@@ -3282,8 +3313,8 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 
 (deftest a-direct-frame-flips-the-client-s-own-framebuffer
   ;; The frame itself: the client's memory is imported, named to the CRTC, and flipped
-  ;; to -- instead of our next scanout buffer, which is the whole point (D98).  And the
-  ;; frame after the screen goes back to the compositor paints whole, because our
+  ;; to -- instead of the next scanout buffer, which is the whole point.  And the frame
+  ;; after the screen goes back to the compositor paints whole, because the compositor's
   ;; buffers stopped describing the screen the moment the plane showed someone else's.
   (with-vt-frames (output compositor :width 200 :height 150)
     (let ((device (vt:vt-output-device output))
@@ -3291,10 +3322,10 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
       (direct-scanout-scene output compositor)
       (dmabuf-client-surface compositor 200 150)
       ;; Presented rather than rendered: this session's renderer is pixman, which by
-      ;; design cannot draw a client's dma-buf (a session that cannot composite one
-      ;; must not advertise the protocol either, D72).  The decision and the flip are
-      ;; what this test is about, and they do not need a composite.
-      (vt:vt-output-present output)             ; the screen is ours, once
+      ;; design cannot draw a client's dma-buf (a session that cannot composite one must
+      ;; not advertise the protocol either).  The decision and the flip are what this
+      ;; test is about, and they do not need a composite.
+      (vt:vt-output-present output)             ; the screen is this session's, once
       (ok (not (vt:vt-output-direct-p output)) "the first frame composed")
       (multiple-value-bind (event direct-p)
           (vt:vt-output-present-frame output compositor)
@@ -3380,7 +3411,7 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 
 (deftest an-atomic-refusal-can-say-what-it-asked-for
   ;; EINVAL names no property and no value, so the request is the evidence -- and a
-  ;; request is its list of triples.  Recorded only while something is watching (D103).
+  ;; request is its list of triples.  Recorded only while something is watching.
   (let ((cf.backend.drm:*atomic-commit-watching* t)
         (cf.backend.drm:*atomic-commit-trail* '()))
     (cf.backend.drm:note-atomic-property 60 :plane "FB_ID" 163)
@@ -3400,8 +3431,8 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 
 (deftest a-cursor-refusal-is-bisected-into-its-two-halves
   ;; EINVAL names no property, so the refusal is asked again in two shapes with
-  ;; TEST_ONLY, which validates and programs nothing (D106).  The line has to say
-  ;; which shape was accepted, because that is the whole answer.
+  ;; TEST_ONLY, which validates and programs nothing.  The line has to say which shape
+  ;; was accepted, because that is the whole answer.
   (let ((accepted-and-refused
          (cf.backend.drm:format-cursor-bisection 103 161 nil 22)))
     (ok (search "plane 103" accepted-and-refused) "the plane is named")
@@ -3423,8 +3454,8 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 
 (deftest a-cursor-refusal-is-narrowed-to-plane-crop-or-framebuffer
   ;; The refused request differs from a commit this run accepts in three ways at once:
-  ;; the plane, the crop and the framebuffer.  Two more TEST_ONLY probes separate
-  ;; them, and the line has to name which one the sweep cleared (D107).
+  ;; the plane, the crop and the framebuffer.  Two more TEST_ONLY probes separate them,
+  ;; and the line has to name which one the sweep cleared.
   (let ((cropped (cf.backend.drm:format-cursor-sweep 103 nil 22)))
     (ok (search "the framebuffer whole accepted" cropped)
         (format nil "a whole picture the plane takes is called accepted: ~A" cropped))
@@ -3445,10 +3476,9 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
         (format nil "a probe that could not ask must not read as an answer: ~A" unasked))))
 
 (deftest a-size-sweep-names-the-smallest-whole-picture-a-plane-takes
-  ;; D108 showed the pointer's own size is refused too, so the rule is the size.  The
-  ;; table has to say which sizes were asked, which answered, and which is the smallest
-  ;; the plane takes -- and a size the card would not be asked must not read as one it
-  ;; refused (D109).
+  ;; The pointer's own size is refused too, so the rule is the size.  The table has to
+  ;; say which sizes were asked, which answered, and which is the smallest the plane
+  ;; takes -- and a size the card would not be asked must not read as one it refused.
   (let ((line (cf.backend.drm:format-cursor-size-sweep
                103 '((16 16 22) (32 32 22) (64 64 nil) (128 128 nil) (256 256 nil)))))
     (ok (search "16x16 refused(22)" line)
@@ -3469,7 +3499,7 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
 (deftest a-scaled-pointer-is-a-different-question-from-a-sized-one
   ;; The one thing a per-size fix cannot answer: a scale-2 output sends a destination that
   ;; is not its source's size, whatever the buffer is.  The line has to say which answer
-  ;; the run got, because "refused" means scaled pointers stay composited (D109).
+  ;; the run got, because "refused" means scaled pointers stay composited.
   (let ((scaled (cf.backend.drm:format-cursor-scale-probe 103 256 256 128 128 nil)))
     (ok (search "a 256x256 picture shown at 128x128 accepted" scaled)
         (format nil "an accepted scale says accepted: ~A" scaled))
@@ -3486,7 +3516,7 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
   ;; The blob's one awkward idea: a modifier's format mask is 64 bits wide but the
   ;; table may be longer, so each entry says where into the table its mask starts.
   ;; A parser that ignored the offset reads a tiled format as supported in whatever
-  ;; fourcc sits at index 0 -- and nothing on screen would say so (D96).
+  ;; fourcc sits at index 0 -- and nothing on screen would say so.
   (let* ((xrgb #x34325258)
          (argb #x34325241)
          (nv12 #x3231564E)
@@ -3527,15 +3557,15 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
     (ok (not (funcall supported 42424242 0)) "a format the plane never listed is out")))
 
 ;;; ---------------------------------------------------------------------------
-;;; The property cache caches (D85)
+;;; The property cache caches
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; Every atomic commit names properties, and every name is an id that has to be read
-;; from the kernel once per object.  The cache that exists to make that "once" was keyed
-;; by a cons in a hash table with EQL -- and a fresh cons is never EQL to a stored one,
-;; so it missed every time, grew an entry (and a property table) per query, and asked
-;; the kernel again as well.  Six queries a frame on a VT: that was 20 KB a frame and
-;; the reason the first four-hour soak ran out of heap in ten minutes.
+;; from the kernel once per object.  A cache keyed by a cons in a hash table with EQL
+;; does not make that "once": a fresh cons is never EQL to a stored one, so every query
+;; misses, grows an entry (and a property table) per lookup, and asks the kernel again as
+;; well.  Six queries a frame on a VT is 20 KB a frame, and ten minutes of it exhausts
+;; the heap.
 
 (deftest a-property-table-is-read-once-per-object-and-kind
   (let ((device (new-screen-device)))
@@ -3562,7 +3592,7 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
           "ten more frames' worth of asks, and still one read")
       (ok (= 1 (hash-table-count (drm::drm-device-property-cache device)))
           "and one entry: a cache that grows per lookup is a leak with a syscall in it"))
-    ;; D83's lesson, kept: the id space is shared, so the key carries the kind.
+    ;; The id space is shared, so the key carries the kind.
     (drm:drm-property-table device 60 :object-type drm::+drm-mode-object-plane+)
     (ok (= 2 (recording-property-reads device))
         "the same id asked about as a plane is a different object")
@@ -3570,19 +3600,18 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
         "and its own entry")))
 
 ;;; ---------------------------------------------------------------------------
-;;; The cursor plane's decisions, with the kernel calls recorded (D111)
+;;; The cursor plane's decisions, with the kernel calls recorded
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The gap this closes has been open since D83: DRM-SCANOUT-COMMIT-CURSOR makes raw
-;; atomic ioctls, so no recording device could answer it and the VT cursor path was
-;; never executed by a test -- D99 found the same hole for the dma-buf cursor.  The
-;; five calls that touch the plane are generic functions now, so a scanout that records
-;; them can be put in a VT output's place and the *decisions* asserted: which shape the
-;; pointer took, where the plane was told to put it, when the pointer is composited
-;; instead, and what a refusal costs.
+;; DRM-SCANOUT-COMMIT-CURSOR makes raw atomic ioctls, so no recording device can answer
+;; it and nothing else exercises the VT cursor path.  The five calls that touch the
+;; plane are generic functions, so a scanout that records them can be put in a VT
+;; output's place and the *decisions* asserted: which shape the pointer took, where the
+;; plane was told to put it, when the pointer is composited instead, and what a refusal
+;; costs.
 ;;
 ;; What is still a card's answer: whether the atomic request is accepted, and what the
-;; plane's IN_FORMATS and picture sizes are -- that is D95-D110's business.
+;; plane's IN_FORMATS and picture sizes are.
 
 (defclass recording-cursor-scanout (drm:drm-scanout)
   ((plane-calls :initform '() :accessor cursor-plane-calls)
@@ -3593,18 +3622,17 @@ scene's cursor.  No toplevel, because a cursor image is not a window."
   (:documentation
    "A scanout with a cursor plane whose *kernel* calls are recorded instead of made.
 
-The commit itself is the real one (DRM-SCANOUT-COMMIT-CURSOR), because D127's first
-card run showed what happens when a recording scanout replaces the method under test:
-the lines between its arguments and its ioctls were never executed by any test.  So
-what is recorded here is the three things it may reach for -- the two legacy ioctls,
-the atomic fallback, and the atomic hide -- and the *choice* between them is what the
-tests assert (D129).
+The commit itself is the real one (DRM-SCANOUT-COMMIT-CURSOR): a recording scanout in
+place of the method under test would leave the lines between its arguments and its
+ioctls unexecuted.  So what is recorded here is the three things it may reach for --
+the two legacy ioctls, the atomic fallback, and the atomic hide -- and the *choice*
+between them is what the tests assert.
 
 COMMIT-ERROR refuses every one of them (a card with a rule this framework does not
 know, EINVAL and nothing named); LEGACY-ERROR refuses only the asynchronous pair, which
 is the card that falls back; ATOMIC-ERROR refuses only the fallback.  PICTURE is the
 buffer size the pointer has been given, the way a real scanout remembers its dumb
-buffer (D127)."))
+buffer."))
 
 (defmethod drm:drm-scanout-upload-cursor-rows ((scanout recording-cursor-scanout)
                                                pointer stride width height)
@@ -3675,31 +3703,35 @@ buffer (D127)."))
   (values))
 
 (defun reset-cursor-plane-calls (scanout)
-  "Forget the plane calls recorded so far: a count is only a claim about what the call
-under test did, not about what the pointer's motion did before it."
+  "Forgets the plane calls recorded so far.
+
+A count is only a claim about what the call under test did, not about what the
+pointer's motion did before it."
   (setf (cursor-plane-calls scanout) '()))
 
 (defun cursor-plane-call-kind (call)
-  "The kind of a recorded plane call: a bare keyword for a call with no arguments.
+  "Returns the kind of a recorded plane call: a bare keyword when it takes no arguments.
 
 A hide is one word and a commit is a list, so asking `(first call)' would find no
 hide at all -- which is the shape of a test that passes while the code does nothing."
   (if (consp call) (first call) call))
 
 (defun count-cursor-plane-calls (scanout kind)
-  "How many plane calls of KIND were recorded."
+  "Returns how many plane calls of KIND were recorded."
   (count kind (cursor-plane-calls scanout) :key #'cursor-plane-call-kind))
 
 (defun cursor-plane-call (scanout kind)
-  "The most recent recorded plane call of KIND, or NIL."
+  "Returns the most recent recorded plane call of KIND, or NIL."
   (find kind (cursor-plane-calls scanout) :key #'cursor-plane-call-kind))
 
 (defmacro with-cursor-plane ((output scanout &key commit-error legacy-error atomic-error)
                             &body body)
   "OUTPUT with a scanout whose CRTC has a cursor plane, recording what it is told.
 
-The real scanout is put back before the body's unwind, so the output is closed the way
-it was opened -- a fake teardown would be a test that never closes a card."
+SCANOUT is bound to the recording scanout around BODY, and COMMIT-ERROR, LEGACY-ERROR
+and ATOMIC-ERROR choose which kernel path refuses.  The real scanout is put back
+before the body's unwind, so the output is closed the way it was opened -- a fake
+teardown would be a test that never closes a card."
   (let ((real (gensym "REAL")))
     `(let* ((,real (vt:vt-output-scanout ,output))
             (,scanout (make-instance 'recording-cursor-scanout
@@ -3722,12 +3754,11 @@ it was opened -- a fake teardown would be a test that never closes a card."
          (setf (vt:vt-output-scanout ,output) ,real)))))
 
 (deftest the-built-in-arrow-reaches-the-cursor-plane
-  ;; The path D83 wrote and never ran: the scene's own arrow is octets, so it is
-  ;; uploaded and the plane is placed where the hotspot says -- not at the pointer's
-  ;; corner, which is the difference a person sees as a pointer that does not point.
-  ;; The picture is the *smallest whole one this plane takes* (D127): the 16x16 arrow
-  ;; sits in a 64x64 transparent picture, so the plane shows a legal size and the
-  ;; pointer appears at its own.
+  ;; The scene's own arrow is octets, so it is uploaded and the plane is placed where
+  ;; the hotspot says -- not at the pointer's corner, which is the difference a person
+  ;; sees as a pointer that does not point.  The picture is the *smallest whole one this
+  ;; plane takes*: the 16x16 arrow sits in a 64x64 transparent picture, so the plane
+  ;; shows a legal size and the pointer appears at its own.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
       (setf (drm:drm-scanout-cursor-picture-max scanout) 256)
@@ -3751,7 +3782,7 @@ it was opened -- a fake teardown would be a test that never closes a card."
             "the picture is the smallest whole one the plane takes -- not the 256x256
 maximum and not the 16x16 image (D127)")
         ;; The show is the asynchronous pair, not a commit: one `set` names the picture,
-        ;; one `move` puts it under the pointer (D129).
+        ;; one `move` puts it under the pointer.
         (let ((set (cursor-plane-call scanout :set)))
           (ok (not (null set)) "the plane was told which picture to scan")
           (when set
@@ -3776,10 +3807,10 @@ maximum and not the 16x16 image (D127)")
         (ok (drm:drm-scanout-cursor-uploads scanout) "the upload was counted, not just done")))))
 
 (deftest a-pointer-whose-image-is-larger-than-the-screen-is-composited
-  ;; D83's refusal, made testable: an image bigger than the output is not a plane
-  ;; pointer, because a plane nobody can see is worse than a painted one.  The answer
-  ;; has to be :SCENE *before* anything is uploaded -- an upload that happens and is
-  ;; then contradicted is a copy per frame for nothing.
+  ;; An image bigger than the output is not a plane pointer, because a plane nobody can
+  ;; see is worse than a painted one.  The answer has to be :SCENE *before* anything is
+  ;; uploaded -- an upload that happens and is then contradicted is a copy per frame for
+  ;; nothing.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
       ;; The plane's screen is the CRTC's mode (1024x768 here), not the compositor's
@@ -3798,12 +3829,12 @@ maximum and not the 16x16 image (D127)")
 
 (deftest a-hidden-pointer-is-the-plane-s-answer-and-not-the-frame-s
   ;; Hiding is :PLANE, not :SCENE: the plane shows nothing and the frame underneath is
-  ;; the frame that was already there (D83).  The bug this guards is the one that looks
-  ;; like a pointer stuck on screen -- the plane hidden but the scene painting one.
+  ;; the frame that was already there.  The bug this guards is the one that looks like a
+  ;; pointer stuck on screen -- the plane hidden but the scene painting one.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
       ;; Shown first, because a plane that never came on has nothing to turn off: the
-      ;; hide is a commit and D83 makes it a no-op when the plane is already off.
+      ;; hide is a commit and it is a no-op when the plane is already off.
       (cf:inject-pointer-motion compositor 50 40)
       (reset-cursor-plane-calls scanout)
       (ok (eq :plane (vt::vt-output-sync-cursor output compositor)) "the pointer is shown")
@@ -3826,7 +3857,7 @@ maximum and not the 16x16 image (D127)")
           "a pointer already off is not hidden again")
       ;; And a *client's* pointer image is hidden by the same flag.  A plane that
       ;; respected visibility only for the built-in arrow would leave a client's hidden
-      ;; pointer on the screen while the frame painted none (D111).
+      ;; pointer on the screen while the frame painted none.
       (cursor-image-surface compositor (make-client-buffer 16 16 #xFF202020)
                             :hotspot-x 0 :hotspot-y 0)
       (reset-cursor-plane-calls scanout)
@@ -3838,11 +3869,10 @@ maximum and not the 16x16 image (D127)")
           "which is how a client's hidden pointer stays hidden")))) 
 
 (deftest a-refused-cursor-commit-costs-a-counter-and-not-the-frame
-  ;; D102's rule, now measured: a card that refuses both cursor paths must leave the
-  ;; session painting the pointer, count the refusal, keep the plane off, and never
-  ;; signal into the frame path.  The bisection D106-D110 added runs here too -- on a
-  ;; scanout whose device answers no ioctl it must be swallowed, because the frame
-  ;; comes first.
+  ;; A card that refuses both cursor paths must leave the session painting the pointer,
+  ;; count the refusal, keep the plane off, and never signal into the frame path.  The
+  ;; bisection runs here too -- on a scanout whose device answers no ioctl it must be
+  ;; swallowed, because the frame comes first.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout :commit-error t)
       (reset-cursor-plane-calls scanout)
@@ -3862,12 +3892,12 @@ once per frame: ~S" (cursor-plane-calls scanout)))
           "and a plane that never came on is not turned off"))))
 
 (deftest a-dma-buf-pointer-is-named-to-the-plane-and-not-copied
-  ;; D99's gap: the :PLANE path for a client's pointer had never been executed.  What
-  ;; it must show is what that decision was about -- no upload, the client's framebuffer
-  ;; id, and both rectangles the size the pointer appears at.
+  ;; The :PLANE path for a client's pointer is the one that has to be executed.  What it
+  ;; must show is what that decision was about -- no upload, the client's framebuffer id,
+  ;; and both rectangles the size the pointer appears at.
   ;;
-  ;; The image is 64x64 because that is the smallest picture this plane takes (D110): a
-  ;; dma-buf picture is not ours to pad, so a GPU pointer smaller than the floor has
+  ;; The image is 64x64 because that is the smallest picture this plane takes: a dma-buf
+  ;; picture is not the compositor's to pad, so a GPU pointer smaller than the floor has
   ;; nowhere legal to go and the frame paints it (the last case below).
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
@@ -3900,9 +3930,9 @@ once per frame: ~S" (cursor-plane-calls scanout)))
               (format nil "the descriptor was imported once, not once a frame: ~S"
                       (find-calls device :import-dmabuf))))
         ;; A client whose cursor is buffer-scale 2 sends an image twice the size it
-        ;; should appear at: 128x128 appearing at 64x64.  The plane scales, and D110
-        ;; measured exactly that shape accepted, so the pointer stays on the plane
-        ;; instead of being painted (D127).
+        ;; should appear at: 128x128 appearing at 64x64.  The plane scales, and that
+        ;; shape was measured accepted, so the pointer stays on the plane instead of
+        ;; being painted.
         (reset-cursor-plane-calls scanout)
         (cursor-image-surface compositor (dmabuf-buffer 128 128 :fourcc #x34325241)
                               :scale 2 :hotspot-x 3 :hotspot-y 4)
@@ -3917,10 +3947,10 @@ once per frame: ~S" (cursor-plane-calls scanout)))
               (ok (= 64 width) "at the 64x64 it should appear at")
               (ok (= 128 src-width) "sampled from its own 128x128")
               (ok (= 128 src-height) "in both axes"))))
-        ;; A GPU pointer image below the plane's floor: the picture is not ours to pad
-        ;; and the plane refuses a picture that small (D110), so the frame paints the
-        ;; pointer -- and the run says why, once, without counting a refusal that never
-        ;; happened.
+        ;; A GPU pointer image below the plane's floor: the picture is not the
+        ;; compositor's to pad and the plane refuses a picture that small, so the frame
+        ;; paints the pointer -- and the run says why, once, without counting a refusal
+        ;; that never happened.
         (reset-cursor-plane-calls scanout)
         (cursor-image-surface compositor (dmabuf-buffer 24 24) :scale 1
                               :hotspot-x 0 :hotspot-y 0)
@@ -3933,9 +3963,9 @@ once per frame: ~S" (cursor-plane-calls scanout)))
             "and it is not counted as a refusal: nothing was refused")))))
 
 (deftest a-picture-that-shrinks-does-not-leave-its-tail-on-the-screen
-  ;; The plane shows the whole buffer (D112), so a smaller pointer written over a larger
-  ;; one would be scanned out with the old one's tail around it.  The buffer is cleared
-  ;; when the picture shrinks, and only then -- growing overwrites what it covered.
+  ;; The plane shows the whole buffer, so a smaller pointer written over a larger one
+  ;; would be scanned out with the old one's tail around it.  The buffer is cleared when
+  ;; the picture shrinks, and only then -- growing overwrites what it covered.
   (let ((scanout (make-instance 'recording-cursor-scanout
                                 :device nil :crtc-id 0 :connector nil :mode nil
                                 :buffers (vector))))
@@ -3957,10 +3987,10 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "the same image again is not another clear: nothing was left uncovered")))
 
 (deftest the-picture-a-pointer-is-put-in-is-the-smallest-one-the-plane-takes
-  ;; D110 measured the rule -- 64x64 accepted, 32x32 and 16x16 refused -- and D127 turns
-  ;; it into a ladder: a pointer is padded into 64, 128 or 256, whichever is the first
-  ;; that holds the size it appears at.  Those three are the sizes that were measured;
-  ;; a driver that accepts something in between is a measurement nobody has made.
+  ;; The rule is measured -- 64x64 accepted, 32x32 and 16x16 refused -- and it becomes a
+  ;; ladder: a pointer is padded into 64, 128 or 256, whichever is the first that holds
+  ;; the size it appears at.  Those three are the sizes that were measured; a driver that
+  ;; accepts something in between is a measurement nobody has made.
   (let ((scanout (make-instance 'recording-cursor-scanout
                                 :device nil :crtc-id 0 :connector nil :mode nil
                                 :buffers (vector))))
@@ -3983,10 +4013,10 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "and a pointer needing more has nowhere to go")))
 
 (deftest a-pointer-that-has-to-be-scaled-is-scaled-into-its-picture
-  ;; D112's other half: a pointer whose device size is not its image's size used to be
-  ;; painted, because the plane shows a picture whole.  Now the image is scaled into the
-  ;; picture, so the commit stays one buffer pixel to one device pixel and the plane
-  ;; keeps the pointer (D127).
+  ;; The other half of the shrink rule: a pointer whose device size is not its image's
+  ;; size would be painted, because the plane shows a picture whole.  The image is scaled
+  ;; into the picture instead, so the commit stays one buffer pixel to one device pixel
+  ;; and the plane keeps the pointer.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
       (setf (drm:drm-scanout-cursor-picture-max scanout) 256)
@@ -4053,7 +4083,10 @@ once per frame: ~S" (cursor-plane-calls scanout)))
 ;;; ---------------------------------------------------------------------------
 
 (defun make-power-output (compositor-device &key (atomic-p t))
-  "A VT output with a screen on it and a scanout that may or may not be atomic."
+  "Returns a VT output with a screen on it and a scanout that may or may not be atomic.
+
+COMPOSITOR-DEVICE is the card behind the scanout, and ATOMIC-P says whether that
+scanout programs the CRTC atomically."
   (let* ((connector (drm::%make-drm-connector :id 57 :name "HDMI-A-1"))
          (scanout (make-instance 'drm:drm-scanout
                                  :device compositor-device :crtc-id 108
@@ -4114,12 +4147,12 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "a refusal is answered, not signalled, so an idle blank cannot fail")))
 
 (deftest the-cursor-commit-shows-the-buffer-it-was-given
-  ;; D127's first run on card1: 616 frames of `cursor=frame`, `cursorplane=0`,
-  ;; `cursorerr=0`, `cursorbuf=1` -- and no refusal in the log to explain any of it.
+  ;; A run on a real card logged 616 frames of `cursor=frame`, `cursorplane=0`,
+  ;; `cursorerr=0`, `cursorbuf=1` -- and no refusal to explain any of it.
   ;; The commit asked for "the plane's buffer" without saying which picture, which made
   ;; a 256x256 buffer *over* the 64x64 one the caller had just written, zeroed what the
   ;; buffer held, and answered NIL.  Two answers to one question, and the commit had the
-  ;; stale one; so it now reads the buffer and takes no size at all.
+  ;; stale one; so it reads the buffer and takes no size at all.
   (let* ((device (new-screen-device))
          (scanout (make-instance 'drm:drm-scanout
                                  :device device :crtc-id 108 :connector nil :mode nil
@@ -4164,10 +4197,10 @@ once per frame: ~S" (cursor-plane-calls scanout)))
           "and nothing is shown until an upload says what is in it"))))
 
 (deftest a-cursor-commit-that-made-us-wait-is-a-number-and-a-reason
-  ;; D128: the plane's commit is synchronous -- on card1 it finishes at the vblank that
-  ;; shows it -- and that cost is what decides whether a pointer can be committed per
-  ;; motion.  The number is kept so a run can read it, and the first slow commit says
-  ;; what it means, once, because the pointer repeats per motion.
+  ;; The plane's commit is synchronous -- on card1 it finishes at the vblank that shows
+  ;; it -- and that cost is what decides whether a pointer can be committed per motion.
+  ;; The number is kept so a run can read it, and the first slow commit says what it
+  ;; means, once, because the pointer repeats per motion.
   (let ((scanout (make-instance 'recording-cursor-scanout
                                 :device nil :crtc-id 0 :connector nil :mode nil
                                 :buffers (vector))))
@@ -4194,9 +4227,9 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "and what that costs: a pointer committed per motion sets the loop's pace")))
 
 (deftest a-pointer-that-has-not-moved-is-not-sent-again
-  ;; The asynchronous path exists because a commit costs a vblank (D129).  The other
-  ;; half of that coin is that a frame which asks for the position the plane already has
-  ;; must send nothing: during a window drag every frame asks, and only the frames the
+  ;; The asynchronous path exists because a commit costs a vblank.  The other half of
+  ;; that coin is that a frame which asks for the position the plane already has must
+  ;; send nothing: during a window drag every frame asks, and only the frames the
   ;; pointer actually moved in should reach the kernel.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout)
@@ -4223,8 +4256,8 @@ once per frame: ~S" (cursor-plane-calls scanout)))
 
 (deftest a-card-that-refuses-the-legacy-cursor-ioctls-still-shows-the-pointer
   ;; The asynchronous pair is the fast path, not a requirement: a card that answers
-  ;; EINVAL to `drmModeSetCursor' keeps the atomic commit, and the run says so once
-  ;; (D129).  What must not happen is a pointer that disappears or a frame that dies.
+  ;; EINVAL to `drmModeSetCursor' keeps the atomic commit, and the run says so once.
+  ;; What must not happen is a pointer that disappears or a frame that dies.
   (with-vt-frames (output compositor :width 200 :height 150)
     (with-cursor-plane (output scanout :legacy-error t)
       (setf (drm:drm-scanout-cursor-picture-max scanout) 256)
@@ -4259,9 +4292,9 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "and what the pointer costs from then on")))
 
 (deftest the-hotplug-poll-asks-for-the-current-state-and-not-a-probe
-  ;; D131: `drmModeGetConnector' makes the kernel re-read the monitor's EDID, which cost
-  ;; 185 ms inside the compositor's loop once a second -- measured as hotmax= on card1.
-  ;; The poll asks for the current state instead; programming a screen still probes.
+  ;; `drmModeGetConnector' makes the kernel re-read the monitor's EDID, which cost 185 ms
+  ;; inside the compositor's loop once a second -- measured as hotmax= on card1.  The
+  ;; poll asks for the current state instead; programming a screen still probes.
   (let* ((inventory (make-inventory))
          (device (new-screen-device :inventory inventory)))
     (drm:drm-hotplug-key device)
@@ -4272,7 +4305,7 @@ once per frame: ~S" (cursor-plane-calls scanout)))
         "an enumeration that may program the screen still probes")))
 
 (deftest a-repair-too-big-to-copy-is-painted-instead
-  ;; D132: the pixels of a repair come out of the other scanout buffer's *write-combined*
+  ;; The pixels of a repair come out of the other scanout buffer's *write-combined*
   ;; mapping, and uncached reads are slow enough that a full-screen repair measured ~300 ms
   ;; of one cycle on card1 (`dispmax=352.3ms`, `draw=0.0ms`, `cpy=8294400`).  Above the
   ;; ceiling the frame paints the debt instead: ~16 ms for the same pixels, from the

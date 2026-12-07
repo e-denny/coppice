@@ -4,11 +4,11 @@
 ;;;; Multi-output tests: one scene, several targets.
 ;;;;
 ;;;; The compositor keeps one tree in a shared layout space, and each output draws the
-;;;; part of it inside its own rectangle at its own scale.  These tests are about the
-;;;; seam that makes that true: the translated and clipped draw list, the per-output
-;;;; damage, the per-output exclusive zones and usable area, and where a window on a
-;;;; second output ends up.  Pixels are read from each output's own target, which is
-;;;; what makes "it is on that output" a claim and not a bookkeeping note.
+;;;; part of it inside its own rectangle at its own scale.  These tests cover the seam
+;;;; that makes that true: the translated and clipped draw list, the per-output damage,
+;;;; the per-output exclusive zones and usable area, and where a window on a second
+;;;; output ends up.  Pixels are read from each output's own target, which is what makes
+;;;; "it is on that output" a claim about a picture and not a bookkeeping note.
 
 (in-package #:cl-user)
 
@@ -25,6 +25,11 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
+;;;
+;;; Every test builds its own compositor and its own fake objects, because the
+;;; bookkeeping the tests read -- the surface list, the scene, the per-output resource
+;;; table -- hangs off the compositor.  No real client is involved: the fakes carry ids,
+;;; committed states and buffers, which is all the output-side code inspects.
 ;;; ---------------------------------------------------------------------------
 
 (defvar *directory-counter* 0)
@@ -40,7 +45,11 @@
     path))
 
 (defmacro with-outputs ((compositor &key (width 32) (height 16)) &body body)
-  "A headless compositor of WIDTH by HEIGHT on a private socket, and a quiet server."
+  "Run BODY against a headless compositor of WIDTH by HEIGHT on a private socket.
+
+COMPOSITOR is bound to the compositor inside BODY.  The server logs at the warning level,
+which keeps the transcript to the test's own assertions.  The runtime directory is removed
+when BODY finishes, whether it returns or unwinds.  Returns the value of BODY."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -49,7 +58,8 @@
                                 :width ,width :height ,height
                                 :display-name "multi-output-test-0"
                                 :runtime-dir ,directory)))
-              ;; The pointer arrow would be the first pixel several tests read.
+              ;; The pointer arrow would be the first pixel several tests read, so it is
+              ;; switched off before the body runs.
               (setf (cf:compositor-cursor-visible-p ,compositor) nil)
               (unwind-protect (locally ,@body)
                 (srv:close-display (cf:compositor-display ,compositor))))
@@ -57,7 +67,11 @@
                                                     :validate t))))))
 
 (defun second-output (compositor &key (x 32) (y 0) (width 20) (height 10) (scale 1))
-  "A second output beside the first, small enough that its target is easy to read."
+  "Add a second output to COMPOSITOR and return it.
+
+X and Y are its layout origin, WIDTH and HEIGHT its size in logical pixels, and SCALE its
+integer scale factor.  The defaults put a 20x10 output at (32, 0), small enough that every
+pixel of its target is easy to account for."
   (cf:make-headless-output compositor
                            :name "SECOND-1"
                            :x x :y y :width width :height height :scale scale))
@@ -68,7 +82,11 @@
                              :fd -1))
 
 (defun fake-surface (compositor &key (width 8) (height 8) (mapped t) client interface)
-  "A cf-surface with a buffer of a known size, owned by COMPOSITOR, mapped by default."
+  "A cf-surface with a buffer of WIDTH by HEIGHT, owned by COMPOSITOR, mapped by default.
+
+CLIENT and INTERFACE are passed through for a test that needs a particular client or a
+named wl_interface.  A mapped surface joins COMPOSITOR's surface list; an unmapped one is
+left out of it.  Returns the surface."
   (let* ((client (or client (fake-client compositor)))
          (surface (make-instance 'cf:cf-surface :client client :id (next-id)
                                                 :interface interface :version 1)))
@@ -88,7 +106,10 @@
     surface))
 
 (defun add-node (compositor surface x y)
-  "Put SURFACE's buffer in the shared scene at layout (X, Y) and return the node."
+  "Put SURFACE's buffer in COMPOSITOR's shared scene at layout (X, Y), and return the node.
+
+The node is also stored on the surface, so a move through the node is the move that
+surface-reaches-output-p sees."
   (let ((node (scene:scene-add-node (cf:compositor-scene compositor)
                                     (scene:make-buffer-node surface)
                                     :x x :y y)))
@@ -96,7 +117,10 @@
     node))
 
 (defun rect-node (compositor x y width height &key (colour #xFF20C040))
-  "A rectangle in the shared scene at layout (X, Y), placed without a client's buffer."
+  "Put a WIDTH by HEIGHT rectangle of COLOUR in the shared scene at layout (X, Y).
+
+No client's buffer is involved, so a rectangle gives a known pixel without a surface
+record.  Returns the node."
   (scene:scene-add-node (cf:compositor-scene compositor)
                         (scene:make-rect-node width height colour)
                         :x x :y y))
@@ -108,7 +132,11 @@
                                         (width 0) (height 0) (zone 0)
                                         (margins '(0 0 0 0))
                                         (interactivity :none))
-  "A layer surface with a committed state and a mapped node.
+  "A layer surface with a committed state and a mapped node, added to COMPOSITOR.
+
+LAYER is the layer, ANCHOR the anchor bitmask, WIDTH and HEIGHT the committed size, ZONE
+the exclusive zone, MARGINS the top, right, bottom and left margins, and INTERACTIVITY the
+keyboard-interactivity mode.
 
 The output it is on is the one the surface record says, so a zone lands on one output."
   (let* ((client (fake-client compositor))
@@ -139,11 +167,20 @@ The output it is on is the one the surface record says, so a zone lands on one o
     layer-surface))
 
 (defun target-pixel (output x y)
-  "The pixel at device (X, Y) of OUTPUT's own target."
+  "The pixel at device (X, Y) of OUTPUT's own target.
+
+X and Y index the target, so they are layout coordinates less OUTPUT's origin and then
+multiplied by its scale.  Returns the premultiplied 0xAARRGGBB pixel the target holds
+there."
   (render:target-pixel (cf:output-target output) x y))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The draw list: one scene, one output's view of it
+;;;
+;;; The scene is in layout coordinates, while a draw item is in its own target's device
+;;; coordinates, translated by the output's origin and clipped to its rectangle.  The
+;;; translation and the clip live in one place, so these tests fix that place rather than
+;;; the renderer.
 ;;; ---------------------------------------------------------------------------
 
 (deftest an-output-s-draw-list-is-translated-and-clipped
@@ -186,7 +223,8 @@ The output it is on is the one the surface record says, so a zone lands on one o
       (cf:render-frame compositor)
       (ok (= 40 (render:target-width (cf:output-target second)))
           "a scale-2 20x10 output has a 40x20 target")
-      ;; Layout (34, 4) - origin (32, 0) is (2, 4); twice that is (4, 8).
+      ;; Layout (34, 4) less origin (32, 0) is (2, 4); twice that is (4, 8), so the item
+      ;; covers device (4, 8) to (11, 15) and the pixel at (5, 9) is inside it.
       (ok (= #xFF405060 (target-pixel second 5 9))
           "the item is drawn twice as large, from the output's own origin")
       (ok (= #xFF000000 (target-pixel second 0 0))
@@ -211,6 +249,11 @@ The output it is on is the one the surface record says, so a zone lands on one o
 
 ;;; ---------------------------------------------------------------------------
 ;;; Outputs and what belongs to one
+;;;
+;;; The model decides which output a surface's pixels are on and which outputs it reaches;
+;;; clients learn the same fact through wl_surface.enter and leave.  These tests read both
+;;; sides, and the operations that rest on them: exclusive zones, fullscreen, placement
+;;; under the pointer, and removal of an output.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-surface-reaches-the-output-its-pixels-are-on
@@ -247,14 +290,17 @@ The output it is on is the one the surface record says, so a zone lands on one o
 ;;; ---------------------------------------------------------------------------
 ;;; wl_surface.enter and leave
 ;;;
-;;; A client learns that its pixels moved between outputs from these two events, so
-;;; they need a resource to name.  The test records what a fake output resource would
-;;; have received rather than writing to a socket; the event is still the protocol's
+;;; A client learns that its pixels moved between outputs from these two events, so each
+;;; needs a resource to name.  These tests record what a fake output resource would have
+;;; received rather than writing to a socket; the event still goes through the protocol's
 ;;; generic function, which is what catches a package that forgot to import it.
 ;;; ---------------------------------------------------------------------------
 
+;; The recorder the methods below push onto; a test binds it to a fresh list.
 (defvar *output-events* nil)
 
+;; A resource that records instead of sending, so an event can be observed with no
+;; socket behind the client.
 (defclass recorded-output-resource (srv:resource) ())
 
 (defmethod wayland:wl-surface.enter ((surface cf:cf-surface)
@@ -382,7 +428,8 @@ The output it is on is the one the surface record says, so a zone lands on one o
 ;;; A card with two connectors has two scanouts, two debts and two flips, so the seam
 ;;; belongs to the output rather than to the compositor.  These tests are the framework
 ;;; half of that: which seam a frame asks for, and the two hooks that are not about
-;;; pixels -- the signal switch a blank uses and a resize of one output at a time.
+;;; pixels -- the signal switch a blank uses, and a resize of one output at a time.
+;;; ---------------------------------------------------------------------------
 
 (deftest a-second-output-can-prepare-and-present-its-own-frame
   (with-outputs (compositor)

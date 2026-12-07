@@ -1,8 +1,8 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The input gate (clause 23): the seat, the devices, and the path from an evdev
-;;;; code to a keybinding (D56).
+;;;; The input gate: the seat, the devices, and the path from an evdev code to a
+;;;; keybinding.
 ;;;;
 ;;;; Run by scripts/input-gate.sh.  Exit status: 0 pass, 1 fail, 77 skip.
 ;;;;
@@ -12,16 +12,18 @@
 ;;;;   1. THE SEAT.  cf.session opens logind's seat for this session.  On a machine
 ;;;;      somebody is using, that call is *expected to fail*: logind lets one
 ;;;;      client take control of a session, and the running compositor has it.  A
-;;;;      refusal is reported as a skip with the errno, not as a failure -- the
-;;;;      same policy D55 applies to a card another master is presenting on.  The
-;;;;      seat's state machine is tested without a provider in
-;;;;      tests/unit/session.lisp; what only a live session can answer is whether
-;;;;      logind says yes, and on whose.
+;;;;      refusal is reported as a skip carrying the errno, not as a failure --
+;;;;      the same judgement the DRM gate makes about a card this user was not
+;;;;      given: the errno names the owner, and the gate reports it rather than
+;;;;      calling it a defect.  The seat's state machine is tested without a
+;;;;      provider in tests/unit/session.lisp; what only a live session can answer
+;;;;      is whether logind says yes, and on whose behalf.
 ;;;;
 ;;;;   2. THE DEVICES.  libinput opens every /dev/input/event* that is there, says
 ;;;;      what each one is (name, sysname, vendor, product, capabilities), and is
 ;;;;      then closed again with no descriptor leaked.  This needs read access --
-;;;;      membership of the `input' group -- so it is skipped, with that sentence,
+;;;;      membership of the `input' group, which is a permission on the device
+;;;;      nodes and not on the session -- so it is skipped, with that sentence,
 ;;;;      when the group is not in the process's effective set.  Nothing is
 ;;;;      grabbed: the session keeps its keyboard while this runs.
 ;;;;
@@ -33,10 +35,10 @@
 ;;;;      no hardware is needed for this part, which is why it always runs.
 ;;;;
 ;;;; What is deliberately NOT tested here: a virtual keyboard written through
-;;;; /dev/uinput.  It would prove the round trip on a device we create, and it
-;;;; would also appear in the live session as a real keyboard -- so a test key
-;;;; would be typed into whatever window is focused.  The same coverage comes from
-;;;; part 3 with none of that reach.
+;;;; /dev/uinput.  It would prove the round trip on a device this gate created,
+;;;; and it would also appear in the live session as a real keyboard -- so a test
+;;;; key would be typed into whatever window is focused.  Part 3 covers the same
+;;;; decode path with none of that reach.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -46,6 +48,8 @@
 (defvar *failures* 0)
 (defvar *skips* 0)
 
+;; CHECK, NOTE and SKIP are the gate's three outcomes.  Each takes a format string rather
+;; than a finished string so the numbers that decided the outcome are printed with it.
 (defun check (value description &rest arguments)
   (incf *checks*)
   (if value
@@ -75,17 +79,23 @@
      (format t "~&input-gate: ~A~%" (apply #'format nil summary arguments))
      (sb-ext:exit :code 0))))
 
+;; Descriptor counting is how the device part shows that libinput's driver leaked
+;; nothing: the same count is taken before the driver exists and after it is closed.
 (defun fd-count ()
   (length (directory "/proc/self/fd/*")))
 
+;; Sorted, so two runs on the same machine list the same nodes in the same order.
 (defun event-paths ()
   (sort (mapcar #'namestring (directory "/dev/input/event*")) #'string<))
 
 (defun event-node-readable-p (path)
-  "Whether this process may open an event node read-write, which is what libinput
-asks for.  Asked by opening it: membership recorded in /etc/group is not the same
-as membership in the effective set, and a login that predates the change has the
-old set -- which is exactly the confusion EACCES produces."
+  "Return true when this process may open the event node at PATH read-write.
+
+Read-write is what libinput asks for, so that is the access tested.  The question is
+settled by opening the node rather than by reading group membership: membership recorded
+in /etc/group is not membership in the effective set, and a login that predates the
+change carries the old set -- which is exactly the confusion EACCES produces.  Returns
+NIL when the open is refused."
   (handler-case
       (let ((fd (wayland.ffi:open-path path :direction :io)))
         (wayland.ffi:close-fd fd)
@@ -108,8 +118,8 @@ old set -- which is exactly the confusion EACCES produces."
                       "the seat opened: ~A on fd ~D"
                       (cf.session:session-seat-name session)
                       (cf.session:session-fd session))
-               ;; Availability may be reported from inside the open (logind) or
-               ;; only on dispatch (seatd); give the connection a few cycles.
+               ;; Availability is reported from inside the open by logind and only on
+               ;; dispatch by seatd, so the connection is given a few cycles.
                (loop repeat 20
                      until (cf.session:session-enabled-p session)
                      do (cf.session:dispatch-session session :timeout 50))
@@ -137,9 +147,11 @@ old set -- which is exactly the confusion EACCES produces."
           (check (cf.session:session-closed-p session) "the seat is closed")))
     (cf.session:session-error (condition)
       ;; EBUSY: another client of this session holds logind's control (a running
-      ;; compositor).  ENOSYS: every backend refused and the last one was libseat's
-      ;; no-op -- which is what EBUSY from logind degrades to.  Neither is a bug in
-      ;; this module; both mean "this session already has an owner".
+      ;; compositor).  ENOSYS: every backend refused and the last one tried was
+      ;; libseat's no-op, which is what EBUSY from logind degrades to.  The rest
+      ;; (ENODEV, EACCES, ENOENT, EINVAL) are a provider refusing for its own reason --
+      ;; no seat, or no device node this process may have.  None of them is a bug in
+      ;; this module; each means the seat was not handed to this process.
       (let ((errno (cf.session:session-error-errno condition)))
         (if (member errno '(16 38 19 13 2 22))
             (progn
@@ -217,15 +229,15 @@ old set -- which is exactly the confusion EACCES produces."
          (fired '())
          ;; START-INPUT is what a compositor calls: it builds the driver, opens the
          ;; context and puts libinput's fd in the reactor.  It is used here rather
-         ;; than a hand-built driver so the wiring is what this clause checks.
+         ;; than a hand-built driver so that this part checks the wiring itself.
          (driver (cf:start-input compositor :udev nil)))
     (unwind-protect
          (progn
            (check (not (null (cf.backend.libinput:input-driver-source driver)))
                   "libinput's descriptor is a reactor source")
            (cf:add-keybinding compositor "F2" (lambda () (push :f2 fired)))
-           ;; evdev 60 is KEY_F2.  If the evdev -> keysym-name join is wrong, the
-           ;; binding simply does not fire: the failure is silent without this.
+           ;; evdev 60 is KEY_F2.  A wrong evdev-to-keysym-name join leaves the binding
+           ;; unfired rather than raising, so only this check makes it visible.
            (cf.backend.libinput:apply-raw-event
             driver (cf.backend.libinput:make-raw-event
                     :kind :keyboard-key :key 60 :key-state :pressed))
@@ -241,7 +253,9 @@ old set -- which is exactly the confusion EACCES produces."
            (check (= 3 (cf.backend.libinput:input-driver-key-count driver))
                   "three key events were decoded (~D)"
                   (cf.backend.libinput:input-driver-key-count driver))
-           ;; Motion is a delta; 5000 to the right is the last pixel of the output.
+           ;; Motion is a delta and the seat wants a position, so the clamp is applied to
+           ;; the running position: 5000 to the right lands on the last pixel, and moving
+           ;; back from there moves from the edge rather than from 5000 pixels outside it.
            (cf.backend.libinput:apply-raw-event
             driver (cf.backend.libinput:make-raw-event :kind :motion :dx 5000d0 :dy -20d0))
            (check (= 799 (cf.backend.libinput:input-driver-pointer-x driver))
@@ -256,7 +270,8 @@ old set -- which is exactly the confusion EACCES produces."
                   "coming back from the edge comes back from the edge (~D), not
                    from 5000 pixels outside it"
                   (cf.backend.libinput:input-driver-pointer-x driver))
-           ;; A button and a scroll reach the seat's calls without an error.
+           ;; A button and a scroll reach the seat's calls without a condition, which the
+           ;; callback-error check below confirms.
            (cf.backend.libinput:apply-raw-event
             driver (cf.backend.libinput:make-raw-event
                     :kind :button :button #x110 :button-state :pressed))
@@ -267,7 +282,8 @@ old set -- which is exactly the confusion EACCES produces."
                   "a left button was delivered")
            (check (= 1 (cf.backend.libinput:input-driver-axis-count driver))
                   "one wheel click was delivered as one axis event")
-           ;; A key the table does not name is a report, not a crash.
+           ;; A key the table does not name is counted and reported, not dropped and not
+           ;; signalled.
            (cf.backend.libinput:apply-raw-event
             driver (cf.backend.libinput:make-raw-event
                     :kind :keyboard-key :key 240 :key-state :pressed))

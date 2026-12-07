@@ -1,24 +1,23 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The damage history measured on a card (D61): does a buffer repaint only what
-;;;; changed since *that* buffer was last scanned out?
+;;;; The damage history measured on a card: does a buffer repaint only what changed
+;;;; since *that* buffer was last scanned out?
 ;;;;
 ;;;; Run by scripts/damage-probe.sh, from a text console whose login owns the seat.
 ;;;; Exit status: 0 pass, 1 fail, 77 skip.
 ;;;;
-;;;; Clause 25 renders exactly *one* frame, and one frame is always full, so it cannot
-;;;; answer this question at all -- which is why the hardware half of D61 needed this
-;;;; probe and not a new clause.  It takes the card the way the gate does (a seat, one
-;;;; open, never a second descriptor), installs the VT frame hooks the desktop installs,
-;;;; and flips a sequence of frames while the pointer moves.  Per frame it prints the
-;;;; buffer, the damage box the compositor reported, whether the frame flipped, and
-;;;; the buffer's place in the history.  Then it writes a sentinel into the buffer the
-;;;; next frame will draw into -- the one *not* on screen -- and reads pixels back out
-;;;; afterwards: a dumb buffer on a real card is still host memory, so the pixel claim
-;;;; is checkable here and not only against a fake card.
+;;;; A single rendered frame is always full, so one frame cannot answer this question.
+;;;; The probe takes the card the way the gates do (a seat, one open, never a second
+;;;; descriptor), installs the VT frame hooks the desktop installs, and flips a
+;;;; sequence of frames while the pointer moves.  Per frame it prints the buffer, the
+;;;; damage box the compositor reported, whether the frame flipped, and the buffer's
+;;;; place in the history.  Then it writes a sentinel into the buffer the next frame
+;;;; will draw into -- the one *not* on screen -- and reads pixels back out afterwards:
+;;;; a dumb buffer on a real card is still host memory, so the pixel claim is checkable
+;;;; here and not only against a fake card.
 ;;;;
-;;;; The sequence is the argument (D61):
+;;;; The sequence is the argument:
 ;;;;
 ;;;;   1-2   neither buffer has a past, so both are painted whole
 ;;;;   3     the pointer moves; the box reaches back to where it was, and is not the mode
@@ -31,8 +30,8 @@
 ;;;;   8     the sentinel frame: the damage box is repainted whole, the rest of the
 ;;;;         buffer is not
 ;;;;
-;;;; A card is taken only when it is virtual, or named twice the way clauses 22 and 25
-;;;; decide it; a seat another compositor owns is a SKIP, not a failure (D56 §4).
+;;;; A card is taken only when it is virtual, or named in CL_DRM_MODESET_CARD with
+;;;; CL_DRM_MODESET_ALLOW=1; a seat another compositor owns is a SKIP, not a failure.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -74,7 +73,10 @@
   (if (consp box) (* (third box) (fourth box)) most-positive-fixnum))
 
 (defun box-inside-p (inner outer)
-  "Is box INNER wholly within box OUTER?"
+  "Reports whether box INNER lies wholly within box OUTER.
+
+Both boxes are (X Y WIDTH HEIGHT) lists.  Returns true only when INNER is a box and its
+right and bottom edges do not pass OUTER's; when either argument is not a box, false."
   (and (consp inner) (consp outer)
        (<= (first outer) (first inner))
        (<= (second outer) (second inner))
@@ -88,7 +90,11 @@
                    (third box) (fourth box)))))
 
 (defun count-colour (buffer x y width height colour)
-  "How many pixels in the box hold COLOUR -- a claim the pixels make, not the code."
+  "Counts the pixels in a box that hold COLOUR.
+
+BUFFER is a dumb buffer, X and Y are the box's top left, WIDTH and HEIGHT its size,
+and COLOUR an ARGB value.  Returns the count, which is a claim the pixels make rather
+than one the code makes."
   (loop for py from y below (+ y height)
         sum (loop for px from x below (+ x width)
                   count (= colour (cf.backend.drm:dumb-buffer-pixel buffer px py)))))
@@ -104,11 +110,14 @@
   (string-right-trim "/" (file-namestring path)))
 
 (defun choose-card ()
-  "The first card this probe is willing to take, and its driver.
+  "Returns the first card this probe is willing to take, and its driver.
 
-The same two-setting rule clause 22 and clause 25 use: a virtual driver is a yes,
-and anything else needs the card named and the allow variable set, because taking
-somebody's screen must take two deliberate acts."
+The result is a list of the card's device path and its driver name; when no card
+qualifies, the probe exits with status 77.
+
+The same two-setting rule the DRM gates use: a virtual driver is a yes, and anything
+else needs the card named in CL_DRM_MODESET_CARD and CL_DRM_MODESET_ALLOW set to 1,
+because taking somebody's screen must take two deliberate acts."
   (let ((paths (cf.backend.drm:drm-device-paths))
         (named (uiop:getenv "CL_DRM_MODESET_CARD"))
         (allowed (equal (uiop:getenv "CL_DRM_MODESET_ALLOW") "1"))
@@ -142,7 +151,12 @@ somebody's screen must take two deliberate acts."
             (seat-errno condition)))))
 
 (defun open-seat-device (session path)
-  "The seat's descriptor, adopted without opening the path a second time (D59)."
+  "Returns the seat's descriptor for PATH, adopted without opening the path again.
+
+SESSION is the open seat and PATH is the card's device path.  Returns (values DEVICE
+ID): DEVICE is the DRM device opened over the descriptor the seat holds, and ID is the
+seat's handle for it.  The handle is given back when the adoption fails, so a failure
+leaves the seat as it was."
   (multiple-value-bind (fd id) (cf.session:open-session-device session path)
     (handler-case
         (values (cf.backend.drm:open-drm-device-from-fd fd :path path) id)
@@ -155,13 +169,17 @@ somebody's screen must take two deliberate acts."
 ;;; ---------------------------------------------------------------------------
 
 (defun report-frame (output scanout label)
-  "Draw and present one frame; say what the compositor answered; return three values.
+  "Draws and presents one frame, and reports what the compositor answered.
 
-The buffer is read from the scanout *before* the render, because that is the one the
-VT preparer will pick (it calls DRM-SCANOUT-NEXT-BUFFER itself), and because
+OUTPUT is the VT output and SCANOUT its scanout; LABEL names the frame in the printed
+line.  The buffer is read from the scanout *before* the render, because that is the one
+the VT preparer will pick (it calls DRM-SCANOUT-NEXT-BUFFER itself), and because
 CF:RENDER-FRAME answers the pixman target it drew through, not the buffer behind it.
 
-Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
+Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P): DAMAGE-BOUNDS is the box the
+compositor reported, :FULL when the frame is full, or NIL when it reported no damage;
+TARGET is the pixman target the frame drew through; and FLIPPED-P says whether the
+scanout's flip count moved."
   (let* ((number (1+ (cf:compositor-frame-count *compositor*)))
          (buffer (cf.backend.drm:drm-scanout-next-buffer scanout))
          (flips-before (cf.backend.drm:drm-scanout-frames scanout))
@@ -178,7 +196,11 @@ Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
     (values bounds target (/= flips-before flips))))
 
 (defun measure-rotation (output scanout width height)
-  "The frames that answer D61's question on this card."
+  "Runs the frames that answer the damage question on this card.
+
+OUTPUT is the VT output and SCANOUT its scanout; WIDTH and HEIGHT are the mode.  The
+pointer moves between frames through the compositor's injection hook, and each frame is
+drawn, presented and checked.  The return value is not used."
   (let ((x (floor width 8))
         (y (floor height 8))
         (last-bounds nil))
@@ -207,7 +229,7 @@ Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
         (setf last-bounds b3)))
 
     ;; 4-5: small moves.  On a two-buffer rotation each of these draws into a buffer
-    ;; two frames old; a box a few cursor widths wide is the whole claim of D61.
+    ;; two frames old; a box a few cursor widths wide is the whole claim.
     (dotimes (i 2)
       (cf:inject-pointer-motion *compositor* (+ x (* 20 (1+ i))) y)
       (let ((before (partial)))
@@ -221,7 +243,7 @@ Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
     ;; 6: the pointer stops.  This frame is NOT empty: it draws into the buffer that
     ;; was last shown two frames ago, so it owes that frame's change -- the union of
     ;; the box the cursor left and the box it arrived in, and no more.  That
-    ;; obligation is the difference between D61 and a full repaint.
+    ;; obligation is the difference between a partial repaint and a full one.
     (let ((before (partial)))
       (multiple-value-bind (b6 t6 flipped) (report-frame output scanout "pointer stopped")
         (declare (ignore t6))
@@ -232,8 +254,8 @@ Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
                (box-description b6) (box-description last-bounds))
         (check (= (1+ before) (partial)) "and it is counted as partial")))
 
-    ;; 7: idle again.  Now the buffer missed an unchanged frame, owes nothing and
-    ;; changes nothing: drawing is cheap, a flip is a vblank's wait.
+    ;; 7: idle again.  The buffer missed an unchanged frame, owes nothing and changes
+    ;; nothing: drawing is cheap, a flip is a vblank's wait.
     (let ((sequence (cf.backend.vt:vt-output-frame-sequence output)))
       (multiple-value-bind (b7 target flipped) (report-frame output scanout "still stopped")
         (declare (ignore target))
@@ -244,10 +266,12 @@ Returns (values DAMAGE-BOUNDS TARGET FLIPPED-P)."
                sequence (cf.backend.vt:vt-output-frame-sequence output))))))
 
 (defun measure-sentinel (output scanout width height)
-  "Fill the buffer the next frame will draw into, then check what the frame leaves.
+  "Fills the buffer the next frame will draw into, then checks what the frame leaves.
 
-A dumb buffer on a real card is still host memory, so this is readable here; the
-buffer filled is the one *not* on screen, so nothing flickers."
+OUTPUT is the VT output and SCANOUT its scanout; WIDTH and HEIGHT are the mode.  A dumb
+buffer on a real card is still host memory, so the sentinel is readable here; the
+buffer filled is the one *not* on screen, so nothing flickers.  The return value is
+not used."
   (let* ((x (floor width 8))
          (y (floor height 8))
          (buffer (cf.backend.drm:drm-scanout-next-buffer scanout))
@@ -283,12 +307,15 @@ buffer filled is the one *not* on screen, so nothing flickers."
 ;;; ---------------------------------------------------------------------------
 
 (defun restore (path output saved crtc-id)
-  "Give the screen back, then check that it went back the way it was found.
+  "Gives the screen back, then checks that it went back the way it was found.
 
-The descriptor baseline is taken *here*, the way clause 25 takes it: what this
-checks is that closing the output gives back what the output held.  Counting from
-before the seat was opened would count the seat's and the display's sockets as a
-leak, and they are still open at this point on purpose."
+PATH is the card's device path, OUTPUT the VT output being closed, SAVED the CRTC state
+read before the probe took the card, and CRTC-ID the CRTC to read afterwards.
+
+The descriptor baseline is taken *here*, the way the VT gate takes it: what this checks
+is that closing the output gives back what the output held.  Counting from before the
+seat was opened would count the seat's and the display's sockets as a leak, and they
+are still open at this point on purpose."
   (let ((before (fd-count)))
     (cf.backend.vt:close-vt-output output)
     (check (not (cf.backend.vt:vt-output-enabled-p output))

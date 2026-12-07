@@ -5,13 +5,13 @@
 ;;;;
 ;;;; The decoder is checked against messages captured from busctl (sd-bus): if the two
 ;;;; disagree about a header field or a body offset, one of them is wrong, and the
-;;;; capture is the one that talks to the system bus.  The encoder is checked by its
-;;;; framing (an 8-byte body origin, a body length that excludes the padding) and by
-;;;; decoding what it wrote.
+;;;; capture is the one the system bus itself produced.  The encoder is checked by its
+;;;; framing -- a body that starts on an 8-byte boundary, a body length that excludes
+;;;; any padding after it -- and by decoding what it wrote.
 ;;;;
-;;;; A connection test stands a scripted bus in place of the real one: a socket pair
-;;;; with the broker's answers written before the client connects, so replies, the
-;;;; NameAcquired signal and an error reply all arrive in a known order.
+;;;; The connection tests stand a scripted bus in place of the real one: a socket pair
+;;;; with the broker's answers written before the client connects, so a reply, the
+;;;; NameAcquired signal and an error reply arrive in the order the test chose.
 
 (in-package #:cl-user)
 
@@ -28,16 +28,22 @@
    #:write-octets
    #:octets-of-hex)
   (:documentation
-   "Tests for cf.dbus: the capture, the framing rules, and a scripted bus."))
+   "Tests for cf.dbus: the capture, the framing rules and a scripted bus."))
 
 (in-package #:wayland.test.dbus)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Small helpers, shared with the logind tests
+;;;
+;;; Each helper builds octets a broker would send; the logind tests script the same
+;;; broker, so the fixtures live here rather than being copied.
 ;;; ---------------------------------------------------------------------------
 
 (defun octets-of-hex (hex)
-  "The octet vector HEX spells, ignoring whitespace."
+  "Returns the octet vector that HEX spells.
+
+HEX is a string of hexadecimal digit pairs, possibly separated by spaces, newlines, tabs
+or returns; each pair becomes one octet."
   (let* ((digits (remove-if (lambda (character)
                               (member character '(#\Space #\Newline #\Tab #\Return)))
                             hex))
@@ -49,7 +55,12 @@
     octets))
 
 (defun write-octets (fd octets)
-  "Write OCTETS to FD completely, for a scripted broker."
+  "Writes OCTETS to FD completely.
+
+FD is the scripted broker's end of a socket pair.  OCTETS is copied into a simple array
+first, because CFFI needs a vector with no fill pointer and no adjustability.  Signals an
+error when the socket accepts none, so a short write cannot be mistaken for a complete
+answer.  Returns no useful value."
   (let ((octets (coerce octets '(simple-array (unsigned-byte 8) (*)))))
     (cffi:with-pointer-to-vector-data (data octets)
       (let ((offset 0))
@@ -62,16 +73,26 @@
                        (error "the scripted broker could not write"))))))))
 
 (defun auth-ok (&optional (guid "0123456789abcdef0123456789abcdef"))
-  "The broker's answer to the EXTERNAL handshake, as octets."
+  "Returns the broker's OK answer to the EXTERNAL handshake, as octets.
+
+GUID is the server's bus identifier, written as 32 hexadecimal digits; the default is a
+stand-in.  The answer is the line \"OK GUID\" with a carriage return and line feed."
   (wire:string-to-utf8 (format nil "OK ~A~C~C" guid #\Return #\Linefeed)))
 
 (defun agree-unix-fd ()
-  "The broker's answer to NEGOTIATE_UNIX_FD, as octets."
+  "Returns the broker's AGREE_UNIX_FD answer to the descriptor negotiation, as octets.
+
+The line ends with a carriage return and line feed, as the handshake requires."
   (wire:string-to-utf8 (format nil "AGREE_UNIX_FD~C~C" #\Return #\Linefeed)))
 
 (defun reply-message (serial reply-serial &key signature arguments (type dbus:+method-return+)
                                                 error-name)
-  "One reply or error message, as a peer would send it."
+  "Returns one reply or error message, as a peer would send it.
+
+SERIAL is the message's own serial and REPLY-SERIAL the serial of the call it answers.
+TYPE is +METHOD-RETURN+ unless the caller asks for +ERROR-MESSAGE+, in which case
+ERROR-NAME names the error.  SIGNATURE and ARGUMENTS are the body, as in ENCODE-MESSAGE.
+Returns the message octets and the descriptors it carries, as ENCODE-MESSAGE does."
   (dbus:encode-message type serial
                        :reply-serial reply-serial
                        :error-name error-name
@@ -79,7 +100,11 @@
                        :arguments arguments))
 
 (defun signal-message (serial path interface member &key signature arguments)
-  "One signal message, as a peer would send it."
+  "Returns one signal message, as a peer would send it.
+
+SERIAL is the message's own serial; PATH, INTERFACE and MEMBER name the signal.  SIGNATURE
+and ARGUMENTS are the body, as in ENCODE-MESSAGE.  Returns the message octets and the
+descriptors it carries, as ENCODE-MESSAGE does."
   (dbus:encode-message dbus:+signal-message+ serial
                        :path path :interface interface :member member
                        :signature (and signature (plusp (length signature)) signature)
@@ -87,6 +112,9 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; The capture: what sd-bus actually sent
+;;;
+;;; The captures are kept verbatim, padding included, because the decoder and the encoder
+;;; are both held to these bytes rather than to each other.
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *busctl-hello*
@@ -96,7 +124,9 @@
     03017300 05000000 48656c6c6f 000000
     02017300 14000000 6f72672e667265656465736b746f702e44427573 00000000
     06017300 14000000 6f72672e667265656465736b746f702e44427573 00000000")
-  "busctl's Hello, captured from a real system-bus connection.")
+  "The Hello message busctl sent on a real system-bus connection, kept byte for byte.
+
+The capture's header fields and offsets are the reference the decoder is held to.")
 
 (defparameter *busctl-add-match*
   (octets-of-hex
@@ -110,13 +140,21 @@
     71000000
     747970653d277369676e616c272c73656e6465723d276f72672e667265656465736b746f702e6c6f67696e31272c696e746572666163653d276f72672e667265656465736b746f702e6c6f67696e312e4d616e61676572272c6d656d6265723d2750726570617265466f72536c65657027
     00")
-  "busctl's AddMatch for PrepareForSleep, header and body captured separately.")
+  "The AddMatch message busctl sent for the PrepareForSleep rule, kept byte for byte.
 
+The body is the rule string and carries no padding after it, so the message is 262 octets
+long.")
+
+;; The rule argument the AddMatch capture carries; both the decode and encode tests check
+;; their result against this spelling.
 (defparameter *prepare-for-sleep-rule*
   "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")
 
 ;;; ---------------------------------------------------------------------------
 ;;; Decoding what another implementation wrote
+;;;
+;;; These tests read the captures and assert the fields and offsets a decoder must
+;;; recover; no expected value here comes from this project's encoder.
 ;;; ---------------------------------------------------------------------------
 
 (deftest hello-from-busctl-decodes
@@ -148,6 +186,10 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; Encoding and the framing rules
+;;;
+;;; An encoded message is compared with the capture where the fields match and decoded
+;;; again otherwise; the bus rejects a message whose framing is wrong, so the framing is
+;;; what the tests check.
 ;;; ---------------------------------------------------------------------------
 
 (deftest an-encoded-message-has-no-trailing-padding
@@ -201,6 +243,10 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; A scripted bus
+;;;
+;;; A scripted bus makes the order of replies and signals explicit: a test can place a
+;;; signal before the reply a synchronous call is waiting for, and see that it is queued
+;;; rather than lost.
 ;;; ---------------------------------------------------------------------------
 
 (deftest parse-address-takes-a-unix-path
@@ -210,7 +256,12 @@
   (ok (signals (dbus:parse-address "unix:abstract=/tmp/x") 'dbus:dbus-error)))
 
 (defmacro with-scripted-bus ((connection &rest script) &body body)
-  "A connection whose broker answers are the concatenation of SCRIPT."
+  "Binds CONNECTION to a connection whose broker sends SCRIPT.
+
+SCRIPT is a list of octet vectors, concatenated and written to the broker's end of a
+socket pair before the client connects, so every answer is already waiting and arrives in
+the order given.  CONNECTION is authenticated by CONNECT-FD; the broker's end of the pair
+is closed on exit."
   `(multiple-value-bind (client broker) (ffi:make-socket-pair)
      (unwind-protect
           (progn
@@ -277,9 +328,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Descriptors
 ;;;
-;;; Descriptor passing is a handshake step and a separate write, so the tests are about
-;;; the three places it can go wrong: an unnegotiated connection, a body whose index names
-;;; nothing, and a message that names more descriptors than arrived.
+;;; Descriptor passing is a handshake step and a separate write, so the tests cover the
+;;; three places it can go wrong: a connection that never negotiated it, a body whose index
+;;; names no descriptor, and a message that names more descriptors than arrived.
 
 (deftest a-message-that-names-a-descriptor-round-trips
   (multiple-value-bind (an-end another-end) (ffi:make-socket-pair)

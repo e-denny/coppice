@@ -1,25 +1,26 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The DRM modeset gate (clause 22): take a card, set a mode, flip real frames,
-;;;; wait for the kernel's completions, and give the card back (D55).
+;;;; The DRM modeset gate: take a card, set a mode, flip real frames, wait for the
+;;;; kernel's completions, and give the card back.
 ;;;;
 ;;;; Run by scripts/drm-modeset-gate.sh.  Exit status: 0 pass, 1 fail, 77 skip.
 ;;;;
-;;;; This is the clause that changes the screen, so which screen it is allowed to
-;;;; change is the whole design.  By default it will only take a virtual card --
+;;;; This is the check that changes the screen, so which screen it is allowed to
+;;;; change is the whole design.  By default it takes only a virtual card --
 ;;;; vkms, the kernel's virtual KMS, which has a connector, modes, page flips and
 ;;;; vblank and no display on the other end.  A real card has to be named:
 ;;;; CL_DRM_MODESET_CARD=/dev/dri/card0 and CL_DRM_MODESET_ALLOW=1.  Two settings,
 ;;;; because taking somebody's screen should take two deliberate acts.
 ;;;;
-;;;; What makes it a check rather than a rehearsal of our own arithmetic:
+;;;; What makes it a check rather than a rehearsal of the gate's own arithmetic:
 ;;;;
 ;;;;   * the CRTC's state is read by GETCRTC before and after, and the after state
-;;;;     has to be the before state -- the saved state is not what we hope it is;
+;;;;     has to be the before state -- the saved state is not what the gate hopes
+;;;;     it is;
 ;;;;   * every flip has to be retired by an event the kernel sent, with a crtc id
-;;;;     that is ours and a sequence number that only goes forward, so a flip that
-;;;;     was queued and never completed fails here rather than silently;
+;;;;     that belongs to this gate and a sequence number that only goes forward, so
+;;;;     a flip that was queued and never completed fails here rather than silently;
 ;;;;   * each buffer is painted through the renderer that will draw frames and read
 ;;;;     back before it is flipped, so a pitch that is not the driver's shows up as
 ;;;;     a wrong pixel;
@@ -27,7 +28,7 @@
 ;;;;     count is flat, and master is dropped.
 ;;;;
 ;;;; A card somebody else is presenting on answers EBUSY to SET MASTER.  That is a
-;;;; skip, not a failure, and it is why this clause is safe to run on a working
+;;;; skip, not a failure, and it is why this check is safe to run on a working
 ;;;; machine: the live card refuses.
 
 (asdf:load-system "cl-compositor-framework")
@@ -66,12 +67,17 @@
 (defun settled-sysfs-state (card &key (tries 40) (interval 0.025))
   "CARD's connector state once it stops changing, or after TRIES polls.
 
+CARD is the card's name under /dev/dri; TRIES and INTERVAL bound the wait, which polls
+sysfs every INTERVAL seconds at most TRIES times.  Returns the connector state as
+cf.backend.drm:drm-sysfs-state reports it: the last state read, whether or not it had
+settled.
+
 Dropping DRM master hands the screen to whatever else wants it, and on a card with
 kernel fbdev emulation -- vkms has one, `vkmsdrmfb' with fbcon attached -- the console
 re-programs the connector *asynchronously* when the last master goes.  Reading sysfs
 the instant after DRM-DROP-MASTER therefore reads the intermediate state, not what was
-left behind: this gate saw \"disabled/Off\" once and \"enabled/On\" a second later, and a
-safety check that races the kernel is not evidence of anything (D83)."
+left behind: the gate saw \"disabled/Off\" once and \"enabled/On\" a second later, and a
+safety check that races the kernel is not evidence of anything."
   (loop with previous = (cf.backend.drm:drm-sysfs-state card)
         repeat tries
         do (sleep interval)
@@ -85,12 +91,17 @@ safety check that races the kernel is not evidence of anything (D83)."
   (string-right-trim "/" (file-namestring path)))
 
 (defun allowed-card (path)
-  "Is this gate willing to take PATH's screen?  Returns (values allowed driver).
+  "Reports whether the gate may take PATH's screen.  Returns (values allowed driver).
 
-A virtual driver: yes.  Anything else: only when a person named this card *and*
-set the allow variable, because the two together are a decision and one alone is
-an accident.  The driver is asked through libdrm, not /sys: vkms presents as a
-faux device and /sys says `faux_driver' while the driver says `vkms'."
+PATH is a device path such as /dev/dri/card0.  ALLOWED is true when the gate may take
+the screen; DRIVER is the driver name libdrm reports for the card, or NIL when the card
+cannot be opened.
+
+A virtual driver is allowed.  Anything else is allowed only when a person named this
+card in CL_DRM_MODESET_CARD *and* set CL_DRM_MODESET_ALLOW to 1, because the two
+together are a decision and one alone is an accident.  The driver is asked through
+libdrm, not /sys: vkms presents as a faux device and /sys says `faux_driver' while the
+driver says `vkms'."
   (let ((driver (handler-case (cf.backend.drm:drm-driver-at path)
                   (cf.backend.drm:drm-error () nil)))
         (named (equal (uiop:getenv "CL_DRM_MODESET_CARD") path))
@@ -101,8 +112,10 @@ faux device and /sys says `faux_driver' while the driver says `vkms'."
             driver)))
 
 (defun paint (buffer argb rectangle)
-  "Fill BUFFER with ARGB and draw RECTANGLE (x y w h colour) through the renderer
-that will draw frames."
+  "Fill BUFFER with ARGB and draw RECTANGLE through the renderer that draws frames.
+
+BUFFER is a dumb buffer, ARGB is the background colour, and RECTANGLE is a list of X,
+Y, WIDTH, HEIGHT and COLOUR.  Returns the value of the rectangle fill."
   (let ((target (cf.render:make-target-over-pointer
                  (cf.backend.drm:dumb-buffer-mapping buffer)
                  (cf.backend.drm:dumb-buffer-width buffer)
@@ -144,9 +157,9 @@ that will draw frames."
           (sysfs-before (cf.backend.drm:drm-sysfs-state card))
           (scanout nil)
           (saved nil)
-          ;; Whether the state to restore named a framebuffer the card still had.  Decided
-          ;; while the device is open -- the sysfs comparison at the end runs after the
-          ;; descriptor is closed, and asking a closed device is a DRM-ERROR (it was, once).
+          ;; Whether the state to restore names a framebuffer the card still has.  Decided
+          ;; while the device is open: the sysfs comparison at the end runs after the
+          ;; descriptor is closed, and asking a closed device signals a DRM-ERROR.
           (saved-stale-p nil)
           (events '()))
       (note "card ~A (~A), driver ~A~@[ (/sys says ~A)~]"
@@ -191,9 +204,9 @@ that will draw frames."
                  ;; --- take master -------------------------------------------------
                  ;; Nothing asks about master before this: libdrm's drmIsMaster takes
                  ;; master as its way of answering, so a `probe' here would be a SET
-                 ;; MASTER with a shrug (D59).  This clause runs as root or on a card
-                 ;; named for it, so the call is expected to succeed, and its answer
-                 ;; is what DRM-TAKE-MASTER records.
+                 ;; MASTER with a shrug.  This check runs as root or on a card named
+                 ;; for it, so the call is expected to succeed, and its answer is what
+                 ;; DRM-TAKE-MASTER records.
                  (note "SET MASTER is asked once; the kernel has no query to ask instead")
                  (let ((condition
                          (handler-case (progn (cf.backend.drm:drm-take-master device) nil)
@@ -234,12 +247,12 @@ that will draw frames."
                           (cf.backend.drm:drm-crtc-width after)
                           (cf.backend.drm:drm-crtc-height after)))
 
-                 ;; --- how the screen is programmed, and the pointer on a plane (D83) ---
+                 ;; --- how the screen is programmed, and the pointer on a plane ---
                  ;;
-                 ;; Two things a legacy session could not ask: whether the mode was set
-                 ;; by one atomic commit of named properties, and whether the pointer is
-                 ;; on the cursor plane rather than in the frame.  Both are checked here
-                 ;; because this is the clause that is allowed to take a screen; on a
+                 ;; Two things the legacy interface cannot report: whether the mode was
+                 ;; set by one atomic commit of named properties, and whether the pointer
+                 ;; is on the cursor plane rather than in the frame.  Both are checked
+                 ;; here because this is the check that is allowed to take a screen; on a
                  ;; driver without atomic commits the gate says so and the legacy checks
                  ;; below still run.
                  (if (cf.backend.drm:drm-scanout-atomic-p scanout)
@@ -258,9 +271,9 @@ that will draw frames."
                                       cursor-width cursor-height)
                                ;; An opaque 8x8 image: what a client's cursor is, in
                                ;; miniature.  The plane's buffer is the smallest whole
-                               ;; picture it takes -- 64x64 on card1, measured by D110
-                               ;; -- and the image sits in its corner, so the commit is
-                               ;; one buffer pixel to one device pixel (D112, D127).
+                               ;; picture the driver takes -- 64x64 on card1, measured --
+                               ;; and the image sits in its corner, so the commit is one
+                               ;; buffer pixel to one device pixel.
                                (let ((image (make-array (* 8 8 4)
                                                         :element-type '(unsigned-byte 8)
                                                         :initial-element #xFF)))
@@ -281,9 +294,9 @@ that will draw frames."
                                         "and hiding it turned the plane off")
                                  (check (= 1 (cf.backend.drm:drm-scanout-cursor-uploads scanout))
                                         "without uploading anything again"))))))
-                     ;; The *else* of the atomic test above, which is why it is outside
-                     ;; that LET: a note that runs on both paths would announce the
-                     ;; fallback on a card that took the atomic one (and did, once).
+                     ;; The *else* of the atomic test above, which is why it sits outside
+                     ;; that LET: a note that ran on both paths would announce the
+                     ;; fallback on a card that took the atomic one.
                      (note "this driver has no atomic commits (~A); the legacy path programmed the screen"
                            (cf.backend.drm:drm-scanout-atomic-note scanout)))
 
@@ -300,7 +313,7 @@ that will draw frames."
                                (= #xFF204060 (cf.backend.drm:dumb-buffer-pixel one 0 0)))
                           "buffer 1: a second mapping, painted and read back")
 
-                 ;; --- a scene, cursor included, into the scanout (D58) -------------
+                 ;; --- a scene, cursor included, into the scanout -------------------
                  ;;
                  ;; The compositor's frame is not a painted rectangle: it is the scene,
                  ;; and with no cursor plane in this design the pointer is the last
@@ -349,8 +362,9 @@ that will draw frames."
                  (let ((start (wayland.ffi:monotonic-seconds))
                        ;; The counter, not the loop index: the scene's frame above was
                        ;; a flip too, and every flip on this device takes the next
-                       ;; number.  Asking what the next one will be, before queueing
-                       ;; it, is the only comparison that survives another caller.
+                       ;; number.  Asking what the next number will be before queueing
+                       ;; the flip is the only comparison another caller cannot
+                       ;; invalidate.
                        (frames-before (cf.backend.drm:drm-scanout-frames scanout)))
                    (dotimes (index 3)
                      (let* ((buffer (cf.backend.drm:drm-scanout-buffer
@@ -398,14 +412,14 @@ that will draw frames."
         (when saved
           ;; What the *restore* left, recorded by the close while this process still
           ;; held the card; a fresh GETCRTC here would race the kernel's fbdev console,
-          ;; which re-takes the screen the moment the last master goes (D83).
+          ;; which re-takes the screen the moment the last master goes.
           (let* ((restored (or (and scanout (cf.backend.drm:drm-scanout-restored-state scanout))
                                (cf.backend.drm:drm-crtc-state
                                 device (cf.backend.drm:drm-crtc-id saved))))
                  ;; A saved framebuffer the card no longer lists is the wreckage of a
                  ;; session that was killed: the kernel freed that memory with the
                  ;; descriptor, so "restore" means switch the CRTC off and say so
-                 ;; rather than expect an id back that cannot exist (D83).
+                 ;; rather than expect an id back that cannot exist.
                  (saved-framebuffer (cf.backend.drm:drm-crtc-buffer-id saved))
                  (stale (and (plusp saved-framebuffer)
                              (not (member saved-framebuffer
@@ -436,11 +450,11 @@ restored as off" saved-framebuffer)
         (check (= descriptors-before (fd-count))
                "no descriptor leaked (~D before, ~D after)" descriptors-before (fd-count))
         ;; The safety claim, in two shapes.  Normally the kernel's connector state is
-        ;; *identical*: the probe took the screen, painted on it and put it back.  A card
+        ;; *identical*: the gate took the screen, painted on it and put it back.  A card
         ;; that was left naming a framebuffer nobody owns -- the wreckage of a killed
         ;; session -- cannot be put back, and the restore switches the CRTC off; then the
         ;; claim is the precise one: nothing about the connectors changed except the power
-        ;; state of the one this probe had to switch off, and it says why.
+        ;; state of the one this gate had to switch off, and the note says why.
         (let* ((sysfs-after (settled-sysfs-state card))
                (saved-framebuffer (and saved (cf.backend.drm:drm-crtc-buffer-id saved)))
                (stale saved-stale-p)
@@ -457,7 +471,7 @@ restored as off" saved-framebuffer)
             ;; named had been freed with that session's descriptor, so the restore could
             ;; switch the CRTC off and do nothing else.  What must still hold is the part
             ;; this gate is responsible for: no connector changed identity, plug state or
-            ;; mode table, and the power state that did change is the console's to set.
+            ;; mode table, and the power state that did change belongs to the console.
             (stale
              (check (equal (funcall payload sysfs-before) (funcall payload sysfs-after))
                     "no connector's identity, plug state or mode table changed")

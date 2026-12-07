@@ -1,28 +1,28 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The switcher gate (clause 20): a visible Alt+Tab overlay over three real
-;;;; clients, read back pixel by pixel.
+;;;; The switcher gate: a visible Alt+Tab overlay over three real clients, read
+;;;; back pixel by pixel.
 ;;;;
 ;;;; Run by scripts/switcher-gate.sh.  The environment carries WESTON_CLIENT (a
 ;;;; system binary, run three times with a title each) and SWITCHER_LOG_DIR.
 ;;;;
-;;;; Why a tinywl compositor and not a bare headless one: the point of the slice is
-;;;; that Alt+Tab shows what it is choosing, and Alt+Tab is cl-tinywl's binding
-;;;; (D51).  Driving the port's own keymap is what makes this a test of the thing a
-;;;; person will use rather than of a function.
+;;;; Why a tinywl compositor and not a bare headless one: the point of the gate is
+;;;; that Alt+Tab shows what it is choosing, and Alt+Tab is cl-tinywl's binding.
+;;;; Driving the port's own keymap is what makes this a test of the thing a person
+;;;; will use rather than of a function.
 ;;;;
 ;;;; What is asserted, and why each assertion is a real one:
 ;;;;
 ;;;;   * opening paints an overlay above three real windows, and the frame that
 ;;;;     holds it repaints the whole output     -- the draw list changed order, and
-;;;;     the damage diff says so (D48);
+;;;;     the damage diff says so;
 ;;;;   * the panel, the outline and the selection bar are where the layout says, in
 ;;;;     the colours the switcher says          -- a frame that is not drawn is not
 ;;;;     a switcher;
 ;;;;   * each row's text is *that window's own title*, found by measuring the pixels
 ;;;;     of the last glyph: only the title produces that width, and only the focus
-;;;;     stack puts that title in that row (D45, D51);
+;;;;     stack puts that title in that row;
 ;;;;   * Tab moves the bar and damages two rows rather than the output -- a
 ;;;;     selection move must not be a full repaint;
 ;;;;   * releasing Alt focuses and raises the row that was showing, and the frame
@@ -34,17 +34,19 @@
 ;;;;     under it, or nothing -- never the panel.
 ;;;;
 ;;;; The pointer is parked in the top-left corner for the pixel checks: the cursor
-;;;; is composited last (D31), and an arrow in the middle of a title would be
-;;;; evidence of nothing.
+;;;; is composited last, and an arrow in the middle of a title would be evidence of
+;;;; nothing.
 
 (asdf:load-system "cl-tinywl")
 
 (in-package #:cl-user)
 
 (defparameter *scale* 2
-  "The output's scale.  Text at scale 2 is drawn at twice the size rather than
-upscaled, and it is the case a person on a HiDPI screen actually sees -- which is
-also the case where a mistake is visible.")
+  "The output's scale; every layout coordinate here is multiplied by it to reach a device pixel.
+
+Text at scale 2 is drawn at twice the size rather than upscaled, and it is the case a
+person on a HiDPI screen actually sees -- which is also the case where a mistake is
+visible.")
 
 (defvar *compositor* nil)
 (defvar *failures* 0)
@@ -74,12 +76,17 @@ also the case where a mistake is visible.")
         (wayland.server:run-once display :timeout 0.01)))))
 
 (defun frame ()
-  "Draw a frame now and return it, so a pixel is never from the frame before."
+  "Draw a frame and return its pixels, so that no pixel read belongs to an earlier frame.
+
+Returns the output's BGRA buffer as it stands after the draw."
   (cf:render-frame *compositor*)
   (cf:frame-octets *compositor*))
 
 (defun pixel-at (octets x y)
-  "The 0xAARRGGBB pixel at device (X, Y) of OCTETS, which is BGRA in memory."
+  "Return the 0xAARRGGBB pixel at device coordinates X and Y in OCTETS.
+
+OCTETS is the output's frame buffer, which holds BGRA in memory, and X and Y are device
+pixels, not layout pixels."
   (let ((offset (* 4 (+ x (* y (cf:compositor-device-width *compositor*))))))
     (logior (aref octets offset)
             (ash (aref octets (+ offset 1)) 8)
@@ -87,10 +94,13 @@ also the case where a mistake is visible.")
             (ash (aref octets (+ offset 3)) 24))))
 
 (defun text-extent (octets x0 y0 width height)
-  "The leftmost and rightmost x of the text colour in a device box, and how many.
+  "Return the leftmost and rightmost x of the text colour in a device box, and the count.
 
-Searched inside the panel only: a client's own pixels are not the switcher's, and a
-window that happens to contain the text colour must not be able to vote."
+The box has its top-left corner at device coordinates X0 and Y0 and is WIDTH by HEIGHT
+device pixels; OCTETS is the frame to read.  The caller places the box inside the panel: a
+client's own pixels are not the switcher's, and a window that happens to contain the text
+colour must not be able to vote.  Returns three values: the leftmost x, the rightmost x and
+the count of matching pixels, with the two limits NIL when nothing matches."
   (let ((leftmost nil)
         (rightmost nil)
         (count 0))
@@ -112,7 +122,10 @@ window that happens to contain the text colour must not be able to vote."
   (wayland.server:seat-keyboard-focus (cf:compositor-seat *compositor*)))
 
 (defun frontmost-window-surface ()
-  "The surface of the topmost child of the scene's root, or NIL."
+  "Return the surface of the topmost child of the scene's root.
+
+Returns NIL when that child is not a buffer node, so a node of any other kind counts as
+no window being on top."
   (let* ((root (cf.scene:scene-root (cf:compositor-scene *compositor*)))
          (node (car (last (cf.scene:node-children root)))))
     (and (typep node 'cf.scene:buffer-node)
@@ -122,12 +135,15 @@ window that happens to contain the text colour must not be able to vote."
   (cf.scene:node-children (cf.scene:scene-overlay (cf:compositor-scene *compositor*))))
 
 (defun pictures ()
-  "The overlay's snapshot nodes, in row order: one per row that has a picture."
+  "Return the overlay's snapshot nodes in row order: one per row that has a picture."
   (remove-if-not (lambda (node) (typep node 'cf.scene:snapshot-node))
                  (overlay-children)))
 
 (defun picture-pixel (octets width x y)
-  "The 0xAARRGGBB pixel at (X, Y) of a premultiplied ARGB8888 picture WIDTH wide."
+  "Return the 0xAARRGGBB pixel at X and Y of a premultiplied ARGB8888 picture.
+
+OCTETS holds the picture's bytes, WIDTH is the picture's width in pixels (four bytes per
+pixel, so it also fixes the stride), and X and Y are in picture pixels."
   (let ((offset (* 4 (+ x (* width y)))))
     (logior (aref octets offset)
             (ash (aref octets (+ offset 1)) 8)
@@ -135,11 +151,13 @@ window that happens to contain the text colour must not be able to vote."
             (ash (aref octets (+ offset 3)) 24))))
 
 (defun an-opaque-pixel (octets width height)
-  "A fully opaque pixel of a picture, as (values X Y ARGB); NIL when there is none.
+  "Return the x, y and ARGB of one fully opaque pixel of a picture, or NIL when there is none.
 
-A thumbnail is composited over the panel, so a translucent pixel's colour on the
-screen is the panel's as well; an opaque one is the picture's alone, and only that
-makes comparing a screen pixel with a picture pixel mean something."
+OCTETS holds the picture's bytes and WIDTH and HEIGHT are its size in pixels; the three
+values are X, Y and 0xAARRGGBB.  A thumbnail is composited over the panel, so a
+translucent pixel's colour on the screen is the panel's as well; an opaque one is the
+picture's alone, and only that makes comparing a screen pixel with a picture pixel mean
+something."
   (loop for y from 0 below height
         do (loop for x from 0 below width
                  do (let ((argb (picture-pixel octets width x y)))
@@ -148,11 +166,13 @@ makes comparing a screen pixel with a picture pixel mean something."
   nil)
 
 (defun row-pixel (layout row octets)
-  "A point three pixels inside the panel's right edge and two below ROW's top.
+  "Return the pixel three pixels inside the panel's right edge and two below the top of ROW.
 
-On the selected row that point is the selection bar and on any other it is the
-panel: the bar spans the panel's inner width, so it is the one column where a row's
-state is visible at a fixed place."
+The three and the two are layout pixels, scaled to device pixels like every other
+coordinate here.  LAYOUT is the switcher's layout and OCTETS the frame to read.  On the
+selected row that point is the selection bar and on any other it is the panel: the bar
+spans the panel's inner width, so it is the one column where a row's state is visible at a
+fixed place."
   (let ((x (getf layout :x))
         (width (getf layout :width)))
     (pixel-at octets
@@ -180,7 +200,7 @@ state is visible at a fixed place."
   (release key))
 
 (defun open-switcher ()
-  "Alt down, Tab tapped: the overlay is up and the first row is selected."
+  "Press Alt and tap Tab, which puts the overlay up with the first row selected."
   (press "Alt_L")
   (tap "Tab"))
 
@@ -192,15 +212,14 @@ state is visible at a fixed place."
 ;;; The same overlay, one compositor deeper
 ;;; ---------------------------------------------------------------------------
 ;;;
-;;; A nested session is the way a person actually looks at this: the switcher is
-;;; drawn into the inner compositor's buffer and the *parent* composites it.  That
-;;; is worth a check of its own because the two compositors disagree about scale on
-;;; purpose -- the inner one draws at 2 device pixels per layout pixel, the parent
-;;; here is a scale-1 output showing that buffer shrunk back to layout -- so "the
-;;; pixels arrived" only means something at the coordinate the mapping implies
-;;; (D49).  And the overlay is the one thing in this session that is not a window,
-;;; so it is the thing most likely to be dropped by a presenter that only knows
-;;; about clients.
+;;; A nested session is how a person actually looks at this: the switcher is drawn
+;;; into the inner compositor's buffer and the *parent* composites it.  That is
+;;; worth a check of its own because the two compositors disagree about scale on
+;;; purpose -- the inner one draws at 2 device pixels per layout pixel, while the
+;;; parent is a scale-1 output showing that buffer shrunk back to layout -- so "the
+;;; pixels arrived" only means something at the coordinate the mapping implies.  And
+;;; the overlay is the one thing here that is not a window, so it is the thing most
+;;; likely to be dropped by a presenter that only knows about clients.
 
 (defun pump-world (parent nested seconds)
   (let ((deadline (+ (get-internal-real-time)
@@ -266,7 +285,8 @@ state is visible at a fixed place."
                ;; A picture as well: the row's snapshot, drawn at the inner device
                ;; coordinates the layout gives, in the inner frame.  The overlay is
                ;; the thing a presenter that only understands clients is most likely
-               ;; to drop, and a picture inside it is the newest thing to drop.
+               ;; to drop, and a picture inside it is the thing likeliest to be
+               ;; dropped.
                (let* ((node (find-if (lambda (node)
                                        (typep node 'cf.scene:snapshot-node))
                                      (cf.scene:node-children
@@ -315,7 +335,8 @@ state is visible at a fixed place."
            (format t "compositor: 800x600 at scale ~D, socket ~A~%"
                    *scale* (wayland.server:display-socket-path
                             (cf:compositor-display *compositor*)))
-           ;; Out of the way before anything is drawn: the arrow is composited last.
+           ;; Out of the way before anything is drawn: the pointer is composited
+           ;; last, so an arrow left in the middle would sit over a checked pixel.
            (cf:inject-pointer-motion *compositor* 0 0)
 
            ;; 1. Three windows, mapped in order, so the stack's tail is the first.
@@ -330,7 +351,7 @@ state is visible at a fixed place."
            (check (equal "GAMMA" (cf:window-title (focused-surface)))
                   "and the last window to map has the keyboard")
 
-           ;; A baseline of the desktop with no overlay, for the comparisons below.
+           ;; A baseline of the desktop with no overlay, for the comparisons after it.
            (cf:invalidate-output *compositor*)
            (let ((desktop (frame))
                  (desktop-damage (cf:output-damage-bounds *compositor*)))
@@ -488,16 +509,16 @@ state is visible at a fixed place."
                ;;    client.  A key press makes weston-eventdemo redraw -- it shows
                ;;    the event it last saw -- and the row keeps the picture it took,
                ;;    which is what keeps a repainting client from repainting the
-               ;;    panel (D52).
+               ;;    panel.
                (let ((before (mapcar #'cf.scene:bitmap-node-octets (pictures))))
                  ;; A pointer over a window is a client that may redraw at any moment
                  ;; -- weston-eventdemo draws a figure that follows it -- and motion is
                  ;; the one pointer event that does not cancel a switcher (a press
-                 ;; does, D51).  So the overlay survives a client doing its work, and
-                 ;; the pictures are still the ones that were taken: the frame's pixels
+                 ;; does).  So the overlay survives a client doing its work, and the
+                 ;; pictures are still the ones that were taken: the frame's pixels
                  ;; below prove that what is drawn is those pictures and not the
-                 ;; clients' latest (clause 20's unit half changes a client's pixels
-                 ;; on purpose and checks the same thing without a real client).
+                 ;; clients' latest.  The unit half changes a client's pixels on
+                 ;; purpose and checks the same thing without a real client.
                  (cf:inject-pointer-motion *compositor* 20 20)
                  (pump 0.8)
                  (cf:inject-pointer-motion *compositor* 0 0)
@@ -541,7 +562,7 @@ state is visible at a fixed place."
                  (check (equalp committed (frame))
                         "and the frame it left is byte-identical to a full repaint")))
 
-            ;; 7. Escape cancels; the focus does not move.
+            ;; 8. Escape cancels; the focus does not move.
              (let ((before (focused-surface)))
                (open-switcher)
                (check (switcher-open-p) "Alt+Tab opened it again")
@@ -552,7 +573,7 @@ state is visible at a fixed place."
                (check (null (overlay-children)) "and without leaving an overlay behind")
                (release "Alt_L"))
 
-             ;; 8. A click cancels it too, and is then delivered as a click.
+             ;; 9. A click cancels it too, and is then delivered as a click.
              (open-switcher)
              (check (switcher-open-p) "Alt+Tab opened it a third time")
              (cf:inject-pointer-button *compositor* :left :pressed)
@@ -561,8 +582,8 @@ state is visible at a fixed place."
              (cf:inject-pointer-button *compositor* :left :released)
              (release "Alt_L")
 
-             ;; 9. The overlay is never hit-tested: a point inside the panel belongs
-             ;;    to whatever is under it, and never to the panel.
+             ;; 10. The overlay is never hit-tested: a point inside the panel belongs
+             ;;     to whatever is under it, and never to the panel.
              (open-switcher)
              (let* ((layout (cf.switcher:switcher-layout (switcher)))
                     (hit (cf.scene:scene-hit-test (cf:compositor-scene *compositor*)
@@ -573,7 +594,7 @@ state is visible at a fixed place."
              (release "Alt_L")
              (check (null (switcher)) "releasing Alt committed the row that was showing"))
 
-           ;; 10. One step backwards opens on the window that has the keys now.
+           ;; 11. One step backwards opens on the window that has the keys now.
            (let ((before (focused-surface)))
              (press "Alt_L")
              (press "Shift_L")
@@ -588,10 +609,10 @@ state is visible at a fixed place."
              (check (eq before (focused-surface))
                     "and committing that row leaves the focus where it was"))
 
-           ;; 11. The same overlay, one compositor deeper.
+           ;; 12. The same overlay, one compositor deeper.
            (the-nested-half client)
 
-           ;; 12. The clients survived all of it.
+           ;; 13. The clients survived all of it.
            (check (every (lambda (process) (sb-ext:process-alive-p process)) processes)
                   "all three clients are still connected"))
       (when *compositor*

@@ -3,15 +3,15 @@
 ;;;;
 ;;;; cl-tinywl's policy, without clients.
 ;;;;
-;;;; Everything here is a decision tinywl.c makes and a gate cannot isolate: which
-;;;; edge a press asks for, where a window is placed, what Alt+left does to a node,
-;;;; how big a resize asks the client to be, which keys are the compositor's.  The
+;;;; Every decision tinywl.c makes that a gate cannot isolate is here: which edge a
+;;;; press asks for, where a window is placed, what Alt+left does to a node, how big a
+;;;; resize asks the client to be, and which keys belong to the compositor.  The
 ;;;; behaviour those decisions add up to needs two real clients and lives in
 ;;;; scripts/tinywl-parity.lisp.
 ;;;;
-;;;; A surface is faked the way the scene tests fake one -- a wl_surface with a
-;;;; buffer of a known size and a client whose only role is to have an id, since
-;;;; the log line the framework writes about a placed window names it.
+;;;; A surface is faked the way the scene tests fake one: a wl_surface with a buffer
+;;;; of known size and a client whose only role is an id, because the log line the
+;;;; framework writes about a placed window names it.
 
 (in-package #:cl-user)
 
@@ -34,6 +34,8 @@
 
 (defvar *directory-counter* 0)
 
+;; A fresh private runtime directory, mode 0700, whose path name ends in a slash so a
+;; caller can append a socket name to it.
 (defun make-test-directory ()
   (let ((path (format nil "/tmp/cl-wayland-tinywl-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
@@ -42,7 +44,11 @@
     path))
 
 (defmacro with-tinywl ((tinywl &key (width 512) (height 512) (scale 1)) &body body)
-  "A tinywl compositor on a private socket, and a quiet server."
+  "Run BODY with a tinywl compositor on a private socket and a quiet server.
+
+WIDTH, HEIGHT and SCALE are the compositor's layout size and scale, defaulting to
+512, 512 and 1; TINYWL names the variable BODY sees.  The display's socket lives in a
+fresh private runtime directory, which is removed when BODY finishes."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -57,6 +63,10 @@
 
 (defun fake-window (tinywl &key (width 200) (height 150) (x 0) (y 0))
   "A mapped surface with a buffer of WIDTH x HEIGHT, and its scene node at (X, Y).
+
+TINYWL is the compositor that takes the toplevel.  WIDTH and HEIGHT are the buffer's
+size in layout pixels; X and Y are the scene position the node is moved to.  Returns
+the CF-SURFACE.
 
 The client is a client object with an id and a descriptor that is never used: the
 surface needs one because a placed window is logged by client id, and a real
@@ -76,12 +86,12 @@ connection would make this a gate rather than a test."
     surface))
 
 ;;; ---------------------------------------------------------------------------
-;;; Fullscreen (D115)
+;;; Fullscreen
 ;;;
 ;;; A configure is an event, so proving one was sent needs either a socket or a
 ;;; recording object.  The socket would make this a gate; a subclass that records
-;;; is the same trick the drm tests use for the card's ioctls (D85) applied to the
-;;; server's events -- the two classes below are what a client would have read.
+;;; applies the trick the drm tests use for the card's ioctls to the server's events
+;;; -- the two classes below are what a client would have read.
 ;;; ---------------------------------------------------------------------------
 
 (defclass recording-toplevel (srv:xdg-toplevel)
@@ -91,9 +101,10 @@ connection would make this a gate rather than a test."
 (defun configure-state-list (states)
   "STATES as the list of enum values a configure's octet vector carries.
 
-SEND-CONFIGURE encodes the list on the way out (a zero-length array is NIL on the
-wire), so a recorder sees the bytes a client would decode, not the list the
-compositor built -- which is the thing worth asserting on."
+STATES is the octet vector the configure carries; the result is a list of 32-bit
+integers, little-endian.  SEND-CONFIGURE encodes the list on the way out (a
+zero-length array is NIL on the wire), so a recorder sees the bytes a client would
+decode, not the list the compositor built -- which is the thing worth asserting on."
   (loop for i from 0 below (length states) by 4
         collect (+ (aref states i)
                    (ash (aref states (+ i 1)) 8)
@@ -101,7 +112,10 @@ compositor built -- which is the thing worth asserting on."
                    (ash (aref states (+ i 3)) 24))))
 
 (defun configure-shapes (toplevel)
-  "Every configure TOPLEVEL recorded, newest first, as (WIDTH HEIGHT STATES)."
+  "Every configure TOPLEVEL recorded, newest first, as (WIDTH HEIGHT STATES).
+
+WIDTH and HEIGHT are the size the configure asked for; STATES is the decoded list of
+enum values.  Returns the list of configures, newest first."
   (loop for (width height states) in (recording-toplevel-configures toplevel)
         collect (list width height (configure-state-list states))))
 
@@ -119,9 +133,10 @@ compositor built -- which is the thing worth asserting on."
 (defun fake-toplevel (tinywl &key (width 200) (height 150))
   "A toplevel and xdg_surface over a real CF-SURFACE placed in TINYWL's scene.
 
-Returns (values toplevel shell surface).  The surface is owned by a CF-COMPOSITOR
-resource pointing back at TINYWL, which is what lets the framework's fullscreen hook
-find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
+WIDTH and HEIGHT are the surface buffer's size in layout pixels.  Returns
+(values toplevel shell surface).  The surface is owned by a CF-COMPOSITOR resource
+pointing back at TINYWL, which is what lets the framework's fullscreen hook find the
+output size -- the link WL_COMPOSITOR.CREATE_SURFACE makes."
   (let* ((surface (fake-window tinywl :width width :height height))
          (client (srv:resource-client surface))
          (owner (make-instance 'cf.backend.headless:cf-compositor
@@ -140,9 +155,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
     (values toplevel shell surface)))
 
 (deftest a-fullscreen-request-is-configured-at-the-outputs-size
-  ;; The phase-5 sentence needs a client that covers the output, and a client cannot
-  ;; cover an output nobody told it the size of: weston-simple-egl -f stayed 250x250
-  ;; while set_fullscreen was a logged no-op.
+  ;; Fullscreen needs a client that covers the output, and a client cannot cover an
+  ;; output whose size it was never told: weston-simple-egl -f stayed 250x250 while
+  ;; set_fullscreen was a logged no-op.
   (with-tinywl (tinywl :width 512 :height 400)
     (multiple-value-bind (toplevel shell surface) (fake-toplevel tinywl)
       (xdg-shell:xdg-toplevel.set-fullscreen toplevel nil)
@@ -181,8 +196,8 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
   ;; Echoing only `activated' would tell a focused fullscreen client it is neither,
   ;; and resetting the size would shrink the window on every focus change.
   ;;
-  ;; A configure is *requested* and sent at the end of the cycle (D130), so each
-  ;; assertion runs one cycle first -- that is the interface now, not a workaround.
+  ;; A configure is requested and sent at the end of the cycle, so each assertion runs
+  ;; one cycle first -- that is the interface, not a workaround.
   (with-tinywl (tinywl :width 512 :height 400)
     (multiple-value-bind (toplevel) (fake-toplevel tinywl)
       (xdg-shell:xdg-toplevel.set-fullscreen toplevel nil)
@@ -226,14 +241,11 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 ;;; Edges
 ;;; ---------------------------------------------------------------------------
 
-
-
 (deftest a-client-border-is-where-the-pointer-can-reach-it
   ;; A client-side decoration sets an input region that excludes its shadow, so the
   ;; visible left border sits inside the surface's bounding box.  Measuring the grab
-  ;; margin from the box put that border outside it and read a press on it as "the
-  ;; body", which resized from the bottom-right -- the sixth manual test's "the wrong
-  ;; border moves" (D42).
+  ;; margin from the box puts that border outside it and reads a press on it as "the
+  ;; body", which resizes from the bottom-right: the wrong border moves.
   (with-tinywl (tinywl)
     (let* ((surface (fake-window tinywl :width 806 :height 563))
            (node (cf:surface-scene-node surface)))
@@ -432,8 +444,8 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
                  (sort (mapcar #'kb:keybinding-description bindings) #'string<))
           "with tinywl's descriptions")
       ;; Five on Alt; the screenshot is the bare Print key, because it is not a window
-      ;; operation and a modifier would make it hard to reach for in the middle of
-      ;; looking at one -- and because no client wants Print (D76).
+      ;; operation and a modifier would make it hard to reach in the middle of looking
+      ;; at one -- and because no client wants Print.
       (let ((on-alt (remove-if-not
                      (lambda (binding)
                        (= input:+modifier-mod1+
@@ -455,8 +467,8 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 
 (deftest print-writes-the-frame-to-a-png
   ;; A screenshot with no screencopy protocol and no IPC: the binding asks the
-  ;; compositor for the target it last drew into and writes it, which is why a
-  ;; pixel comparison with another compositor is possible at all (D76).
+  ;; compositor for the target it last drew into and writes it, which is what makes a
+  ;; pixel comparison with another compositor possible at all.
   (with-tinywl (tinywl :width 40 :height 30)
     (let ((directory (make-test-directory)))
       (unwind-protect
@@ -500,9 +512,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 ;;; ---------------------------------------------------------------------------
 
 (deftest resizing-an-output-resizes-the-scene-and-the-target
-  ;; The nested backend follows a parent's configure by calling this (D37): the
-  ;; output, the scene that hit-tests in its space, and the memory target all change
-  ;; size together, because a target that did not would be written past its end.
+  ;; The nested backend follows a parent's configure by calling this: the output, the
+  ;; scene that hit-tests in its space, and the memory target all change size
+  ;; together, because a target that did not would be written past its end.
   (with-tinywl (tinywl :width 100 :height 80)
     (let ((before (cf.backend.headless:compositor-target tinywl)))
       (cf:resize-compositor tinywl 200 120)
@@ -519,9 +531,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 (deftest a-scaled-session-draws-at-the-outputs-density
   ;; --scale N is how a session renders for a HiDPI output: the layout size the
   ;; session was asked for does not change, the target is N times as many pixels,
-  ;; and a window's pixels land N pixels per layout pixel (D49).  A tinywl session
-  ;; is where the number is *reached*: the flag goes in at the command line, through
-  ;; START, to the compositor and the scene, and this is the arithmetic at the end.
+  ;; and a window's pixels land N pixels per layout pixel.  A tinywl session is where
+  ;; the number is *reached*: the flag goes in at the command line, through START, to
+  ;; the compositor and the scene, and this is the arithmetic at the end.
   (with-tinywl (tinywl :width 100 :height 80 :scale 2)
     (ok (= 2 (cf:compositor-scale tinywl)) "the output is at scale 2")
     (ok (= 100 (cf:compositor-width tinywl)) "its layout width is unchanged")
@@ -584,12 +596,12 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
                                                    :validate t))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The command line a VT session is asked for with
+;;; The command line that asks for a VT session
 ;;; ---------------------------------------------------------------------------
 
 (deftest the-command-line-can-ask-for-a-vt
   ;; --drm is the mode; the card and the connector are names, because taking a
-  ;; particular screen is a person's decision and not the default (4d-3).
+  ;; particular screen is a person's decision and not the default.
   (let ((options (tinywl::parse-arguments
                   '("--drm" "--card" "/dev/dri/card9" "--connector" "Virtual-1"))))
     (ok (eq :drm (getf options :mode)) "the mode is the VT")
@@ -601,8 +613,8 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
     (ok (null (getf options :connector)) "and the connector to the card's first connected one"))
   (ok (signals (tinywl::parse-arguments '("--drm" "--card")) 'error)
       "a card option with no value is an error a person can read")
-  ;; --launch takes the rest of the command line: one word was all it used to take, and
-  ;; "weston-simple-egl -f" then went to exec(2) as a single file name (D100).
+  ;; --launch takes the rest of the command line: given one word only,
+  ;; "weston-simple-egl -f" reaches exec(2) as a single file name.
   (let ((options (tinywl::parse-arguments
                   '("--drm" "--launch" "weston-simple-egl" "-f" "--stats" "5"))))
     (ok (equal '("weston-simple-egl" "-f" "--stats" "5") (getf options :launch))
@@ -612,7 +624,7 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
   (ok (signals (tinywl::parse-arguments '("--drm" "--launch")) 'error)
       "a launch with nothing to launch is an error a person can read")
   ;; --stats is the soak's clock: a command line, because an environment variable is
-  ;; what a 30-minute run forgot the first time.
+  ;; easily forgotten in a 30-minute run.
   (let ((options (tinywl::parse-arguments '("--drm" "--stats" "60"))))
     (ok (= 60 (getf options :stats-interval)) "a soak can ask for a line a minute"))
   (ok (signals (tinywl::parse-arguments '("--stats" "soon")) 'error)
@@ -653,13 +665,13 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
                    (funcall (kb:keybinding-function binding)))))
         ;; A seat that records instead of switching: libseat's own switch_session
         ;; asserts on a seat that was never opened, and an assertion in C takes the
-        ;; image with it (which is why SWITCH-SESSION-TO now refuses first).
+        ;; image with it (which is why SWITCH-SESSION-TO refuses first).
         (ok (equal '(12 1)
                    (progn (fire 1) (fire 12) (seat-switches recording)))
             "each binding asks for its own VT, not the last one the loop saw")))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Numbers for a soak (phase 4 exit gate, item 4)
+;;; Numbers for a soak
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-stats-line-is-one-line-of-numbers
@@ -728,9 +740,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 
 (deftest a-compositor-publishes-the-globals-a-gtk-client-binds
   ;; GDK postpones its wl_seat bind until it has seen wl_compositor *and*
-  ;; wl_data_device_manager (gdkdisplay-wayland.c), so a compositor without the
-  ;; data device manager gives every GTK client a window and no keyboard at all
-  ;; (D64).  Emacs bound four globals and never the seat before this existed.
+  ;; wl_data_device_manager (gdkdisplay-wayland.c), so a compositor without the data
+  ;; device manager gives every GTK client a window and no keyboard at all.  Emacs
+  ;; binds four globals and never the seat when the manager is absent.
   (with-tinywl (tinywl)
     (let ((names (mapcar #'srv:global-interface
                          (srv:display-globals (cf:compositor-display tinywl)))))
@@ -741,7 +753,7 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
                   names)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The frame log (TINYWL_FRAME_LOG, D66)
+;;; The frame log (TINYWL_FRAME_LOG)
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; The log is read from a console the agent cannot sit at, so the wiring between the
@@ -750,7 +762,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
 ;; possible way to find it.
 
 (defmacro with-frame-log-variable ((value) &body body)
-  "Run BODY with TINYWL_FRAME_LOG set to VALUE (NIL unsets it), then restore it."
+  "Run BODY with TINYWL_FRAME_LOG set to VALUE, then restore the previous value.
+
+VALUE is \"1\" for the error stream or a path name string; NIL unsets the variable."
   (let ((previous (gensym "PREVIOUS")))
     `(let ((,previous (uiop:getenv "TINYWL_FRAME_LOG")))
        (unwind-protect
@@ -806,14 +820,14 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
           "the error stream belongs to the process, not to the session"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; What a launched client is told (D66)
+;;; What a launched client is told
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; A socket name is a name *inside a directory*, and this compositor can be asked for
 ;; a private directory (--runtime-dir: the tests, the probes, a nested session).  A
 ;; child handed the session's XDG_RUNTIME_DIR looks for our socket where it is not and
-;; answers `cannot open display' -- which reads like a broken client and is a broken
-;; launcher.  It cost an hour of a flicker investigation to find, so it is pinned.
+;; answers `cannot open display', which reads like a broken client rather than a broken
+;; launcher; it is pinned here.
 
 (deftest a-launched-client-is-told-our-socket-and-our-runtime-directory
   (let* ((directory (make-test-directory))
@@ -845,13 +859,15 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; A hardware run can photograph itself (D87)
+;;; A hardware run can photograph itself
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A VT has no X and no other compositor, so "what is actually on the glass" could
-;; only be described until now.  TINYWL_SCREENSHOT names a path and the session writes
-;; one PNG once its frame count passes TINYWL_SCREENSHOT_FRAME.
+;; A VT has no X and no other compositor, so what is actually on the glass cannot
+;; otherwise be recorded.  TINYWL_SCREENSHOT names a path and the session writes one
+;; PNG once its frame count passes TINYWL_SCREENSHOT_FRAME.
 
+;; VALUE is a path name string, or NIL to leave the variable empty, which is how an
+;; unset variable reads to the session.
 (defmacro with-screenshot-variable ((value) &body body)
   `(let ((old (uiop:getenv "TINYWL_SCREENSHOT")))
      (setf (uiop:getenv "TINYWL_SCREENSHOT") (or ,value ""))
@@ -891,15 +907,15 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
         (ignore-errors (delete-file path))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; What the session can be handed (D134's card-run trap)
+;;; What the session can be handed
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A dma-buf global is only offered when the renderer can import (D72), and a Vulkan
-;; client has no way to present on a Wayland surface without one.  Measured on card1:
+;; A dma-buf global is only offered when the renderer can import, and a Vulkan client
+;; has no way to present on a Wayland surface without one.  Measured on card1:
 ;; `tinywl --drm` (pixman) plus `weston-simple-vulkan -f` printed "Vulkan not supported
 ;; on given Wayland surface" and asserted about zero surface formats, and the run's log
-;; said nothing about the renderer that withheld the dma-buf.  This is the reading MAIN
-;; now prints before a client can hit it.
+;; said nothing about the renderer that withheld the dma-buf.  MAIN prints this reading
+;; before a client can hit it.
 
 (deftest a-pixman-session-says-it-offers-no-dmabuf
   (with-tinywl (tinywl)
@@ -907,9 +923,9 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
         "a pixman session offers no zwp_linux_dmabuf_v1, and a caller can say so")))
 
 (deftest the-startup-line-says-what-draws-and-what-can-be-measured
-  ;; D134's line, widened by D136: a run must be able to say which renderer it has, what a
-  ;; client may hand it, and whether the frame log will ever carry a `gpu=' -- a driver
-  ;; with no timer query is not a slow card, and it must not read like one.
+  ;; A run must be able to say which renderer it has, what a client may hand it, and
+  ;; whether the frame log will ever carry a `gpu=' -- a driver with no timer query is
+  ;; not a slow card, and it must not read like one.
   (let ((pixman (tinywl:format-renderer-line nil nil)))
     (ok (search "drawing with pixman" pixman) (format nil "the renderer is named: ~A" pixman))
     (ok (search "is not offered" pixman) "a pixman session offers no dma-buf")
@@ -932,8 +948,8 @@ find the output size -- exactly the link WL_COMPOSITOR.CREATE_SURFACE makes."
       (ok t "no GPU on this machine, so the GL half of this test is skipped"))))
 
 (deftest a-launch-log-names-the-arguments
-  ;; The second card run of D134's slice could not be read without this: the client was
-  ;; windowed and its buffer had alpha, and the log said only `started "weston-simple-vulkan"'.
+  ;; A card run cannot be read without this: the client was windowed and its buffer had
+  ;; alpha, and the log said only `started "weston-simple-vulkan"'.
   (ok (string= "weston-simple-vulkan -f -o"
                (tinywl:command-line-string '("weston-simple-vulkan" "-f" "-o"))))
   (ok (string= "weston-terminal" (tinywl:command-line-string '("weston-terminal")))))

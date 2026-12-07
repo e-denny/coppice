@@ -2,7 +2,7 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; cf.backend.libinput: classification, key naming, pointer arithmetic and what
-;;;; the sink is told (D56).
+;;;; the sink is told.
 ;;;;
 ;;;; No device is opened and no context is created: everything below the RAW-EVENT
 ;;;; boundary is ordinary Lisp, and a test constructs the raw events a device
@@ -23,7 +23,7 @@
   (:local-nicknames (#:li #:cf.backend.libinput)
                     (#:input #:cf.input))
   (:documentation "Tests for cf.backend.libinput: the decode chain below the C
-boundary (D56)."))
+boundary."))
 
 (in-package #:wayland.test.libinput)
 
@@ -32,7 +32,7 @@ boundary (D56)."))
 ;;; ---------------------------------------------------------------------------
 
 (defvar *events* '()
-  "The sink's recording: (kind payload) in arrival order, most recent first.")
+  "The sink's recording: (kind payload) pairs in arrival order, most recent first.")
 
 (defun recording-driver (&key (width 800) (height 600))
   (setf *events* '())
@@ -41,7 +41,10 @@ boundary (D56)."))
    :sink (lambda (kind payload) (push (list kind payload) *events*))))
 
 (defun delivered (kind)
-  "The payloads delivered as KIND, oldest first."
+  "Return the payloads delivered as KIND, oldest first.
+
+KIND is an event keyword such as :KEY or :AXIS.  The sink pushes onto *EVENTS*,
+so the recording is reversed to recover arrival order."
   (loop for (delivered-kind payload) in (reverse *events*)
         when (eq delivered-kind kind) collect payload))
 
@@ -91,9 +94,10 @@ boundary (D56)."))
   (ok (eq :horizontal (li:axis-keyword 1))))
 
 (deftest the-seat-speaks-keysym-names-not-evdev-codes
-  ;; libinput reports what the kernel reports -- an evdev code -- and INJECT-KEY
+  ;; libinput reports what the kernel reports -- an evdev code -- while INJECT-KEY
   ;; takes the keysym name a keybinding table uses.  This is the join between the
-  ;; two, and it is the direction that can silently produce NIL.
+  ;; two, and it is the direction where a miss silently yields NIL rather than an
+  ;; error.
   (ok (equal "a" (input:key-name-for-code 30)))
   (ok (= 30 (input:keycode "a"))
       "the name found is the one KEYCODE maps back to its own code")
@@ -131,8 +135,8 @@ boundary (D56)."))
 
 (deftest the-pointer-does-not-wander-off-the-edge
   ;; A mouse pushed 5000 pixels past the right edge and brought back by 5 must be
-  ;; at 794, not at 5794-with-a-clamp applied once: the accumulation, not just the
-  ;; report, has to be clamped (D47's rule for the pointer rather than a grab).
+  ;; at 794, not at 5794 with a clamp applied once: the accumulation, not just the
+  ;; report, has to be clamped.
   (with-driver (driver)
     (li:apply-raw-event driver (raw :motion :dx 5000d0 :dy 5000d0))
     (ok (= 799 (li:input-driver-pointer-x driver)))

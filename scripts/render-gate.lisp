@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-2b gate: buffer scale, buffer transform, damage and opaque culling.
+;;;; The rendering gate: buffer scale, buffer transform, damage and opaque culling.
 ;;;;
 ;;;; Run by scripts/render-gate.sh, which compiles the client first.  The environment
 ;;;; carries RENDER_CLIENT (the binary), FRAME_PNG and the usual WAYLAND_DISPLAY /
@@ -13,7 +13,7 @@
 ;;;; the whole of "a HiDPI session draws at 1:1".  The scene half has no client at
 ;;;; all: it moves rectangles a few pixels at a time and insists that what the
 ;;;; incremental painter produced is what a full repaint would have produced -- the
-;;;; invariant that makes damage tracking safe (D48, D49, D50).
+;;;; invariant that makes damage tracking safe.
 
 ;; The source registry and Quicklisp are set up by scripts/lib.sh, which the driver
 ;; has already sourced.
@@ -21,20 +21,27 @@
 
 (in-package #:cl-user)
 
-;; Premultiplied, opaque: the four quadrants the client draws.
+;; Premultiplied, opaque: the four quadrants the client draws and the background
+;; they sit on.
 (defparameter *red* #xFFFF0000)
 (defparameter *green* #xFF00FF00)
 (defparameter *blue* #xFF0000FF)
 (defparameter *white* #xFFFFFFFF)
 (defparameter *background* #xFF000000)
 
+;; The failure count, plus the compositor, runtime directory and client binary
+;; the current case uses.
 (defparameter *failures* 0)
 (defparameter *compositor* nil)
 (defparameter *directory* nil)
 (defparameter *client* nil)
 
 (defun check (pixels)
-  "PIXELS is a list of (X Y EXPECTED DESCRIPTION); count and report failures."
+  "Check the frame against PIXELS and count every mismatch.
+
+PIXELS is a list of (X Y EXPECTED DESCRIPTION) entries: the device pixel at X and Y
+must equal EXPECTED, a premultiplied #xAARRGGBB word, and DESCRIPTION labels the
+report line.  Each mismatch increments *failures*.  Returns NIL."
   (dolist (entry pixels)
     (destructuring-bind (x y expected description) entry
       (let ((actual (cf:frame-pixel-device *compositor* x y)))
@@ -46,13 +53,20 @@
                        description x y actual expected)))))))
 
 (defun check-that (predicate description &rest arguments)
-  "One assertion about the frame, for the cases a single expected word cannot say."
+  "Assert PREDICATE and report the result, for cases no single expected pixel
+can state.
+
+PREDICATE is applied to ARGUMENTS; DESCRIPTION is a format control, applied to the
+same ARGUMENTS, for the report line.  A false result increments *failures*.
+Returns NIL."
   (if (apply predicate arguments)
       (format t "  ok   ~A~%" (apply #'format nil description arguments))
       (progn
         (incf *failures*)
         (format t "  FAIL ~A~%" (apply #'format nil description arguments)))))
 
+;; Run the compositor's display for SECONDS, so the client's events keep being
+;; handled while the caller waits.
 (defun pump-for (seconds)
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
@@ -63,8 +77,10 @@
 (defun run-client (&rest arguments)
   "Run the scale client to completion inside the current compositor.
 
-Returns true when it exited 0, which it only does after its frame callback -- so a
-passing run means the frame was composited and presented, not merely accepted."
+ARGUMENTS are passed to the client as command-line arguments.  Returns true when the
+client exited 0, which it only does after its frame callback -- so a passing run
+means the frame was composited and presented, not merely accepted.  A run that
+outlives its 30-second deadline is killed with signal 15 and returns NIL."
   (let* ((process (sb-ext:run-program *client* arguments
                                       :wait nil :output t :error t))
          (status nil)
@@ -81,7 +97,11 @@ passing run means the frame was composited and presented, not merely accepted."
     (and status (zerop status))))
 
 (defmacro with-output ((width height scale) &body body)
-  "A fresh compositor of the given layout size and output scale, for BODY."
+  "Run BODY against a fresh compositor and close it afterwards.
+
+WIDTH and HEIGHT are the layout size in logical pixels; SCALE is the output
+scale.  The compositor's display is closed when BODY finishes, however it leaves.
+Returns the value of BODY."
   `(let ((*compositor*
            (cf:make-headless-compositor
             :width ,width :height ,height :scale ,scale
@@ -98,11 +118,12 @@ passing run means the frame was composited and presented, not merely accepted."
        (wayland.server:close-display (cf:compositor-display *compositor*)))))
 
 (defun check-quadrants (device-width device-height)
-  "The four quadrants of the client's buffer, at the device size they occupy.
+  "Check the four quadrants of the client's buffer at the device size they occupy.
 
-The samples sit a quarter of a quadrant inside each corner, so they say nothing
-about the exact edge -- which is the next pixel's business -- and everything about
-which quadrant went where."
+DEVICE-WIDTH and DEVICE-HEIGHT are the size in device pixels, so a scale-2 output
+passes twice the buffer's size.  The samples sit a few pixels inside each corner,
+so they say nothing about the exact edge -- which is the next pixel's business --
+and everything about which quadrant went where.  Returns NIL."
   (let ((mid-x (floor device-width 2))
         (mid-y (floor device-height 2))
         (inset 4))
@@ -112,7 +133,10 @@ which quadrant went where."
                  (list (+ mid-x inset) (+ mid-y inset) *white* "bottom-right is white")))))
 
 (defun device-pixel-count ()
-  "How many pixels of the frame are not the background: one number for 'was it drawn'."
+  "Count the pixels of the frame that are not the opaque black background.
+
+Returns that count: one number for 'was it drawn', for the cases whose answer is a
+quantity rather than a colour."
   (let ((octets (cf:frame-octets *compositor*))
         (count 0))
     (loop for index from 0 below (length octets) by 4
@@ -177,7 +201,10 @@ which quadrant went where."
 ;;; ---------------------------------------------------------------------------
 
 (defun brushed-p (pixel)
-  "A blended veil over the green background: lighter than the green, not white."
+  "True when PIXEL is the translucent veil blended over the green background.
+
+The veil is lighter than the green but not opaque white: some red, some blue and
+full alpha.  PIXEL is a premultiplied #xAARRGGBB word."
   (and (> (ldb (byte 8 16) pixel) #x00)          ; some red
        (> (ldb (byte 8 0) pixel) #x00)           ; some blue
        (< (ldb (byte 8 16) pixel) #xFF)          ; but not opaque white
@@ -215,6 +242,7 @@ which quadrant went where."
           (incf (cf.scene:node-x veil) (- (first step)))
           (cf:render-frame *compositor*)
           (push (cf:output-damage-bounds *compositor*) moves))
+        ;; The boxes are pushed, so the first entry is the last frame's.
         (let ((bounds (first moves)))
           (if (and bounds (< (third bounds) 120) (< (fourth bounds) 90))
               (format t "  ok   the last frame repainted ~Dx~D of 120x90, not all of it~%"
@@ -257,7 +285,7 @@ which quadrant went where."
 
 ;;; ---------------------------------------------------------------------------
 ;;; A nested session at scale 2: the parent is told, and asked for a buffer twice
-;;; the size.  This is the path a HiDPI nested session takes on the way out.
+;;; the size -- the path a HiDPI nested session takes.
 ;;; ---------------------------------------------------------------------------
 
 (defun the-nested-half ()
@@ -279,6 +307,8 @@ which quadrant went where."
                          :runtime-dir *directory*
                          :pump (lambda (timeout)
                                  (wayland.server:run-once parent-display :timeout timeout))))
+           ;; The nested session paints only while its own dispatch runs, so the
+           ;; parent has to be pumped alongside it until the first frame arrives.
            (let ((deadline (+ (get-internal-real-time)
                               (* 10 internal-time-units-per-second))))
              (loop until (or (plusp (cf:nested-frame-count nested))

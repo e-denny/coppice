@@ -4,11 +4,11 @@
 ;;;; linux-dmabuf tests: the parts that need no GPU and no socket.
 ;;;;
 ;;;; The whole path -- a real dma-buf from a real card, imported and drawn -- is
-;;;; clause 29 (scripts/render-dmabuf-gate.lisp), because it needs a driver.  What is
+;;;; exercised by scripts/render-dmabuf-gate.lisp, because it needs a driver.  What is
 ;;;; testable anywhere is the decision making: which formats a renderer's answer
 ;;;; becomes once it is filtered to what this stack can draw, and whether a buffer is
-;;;; drawable.  Those are the two places D72 says cannot be allowed to drift, and a
-;;;; fake renderer is enough to pin them.
+;;;; drawable.  Those are the two places that cannot be allowed to drift, and a fake
+;;;; renderer suffices to pin them.
 
 (in-package #:cl-user)
 
@@ -27,15 +27,16 @@
 (in-package #:wayland.test.dmabuf)
 
 ;;; ---------------------------------------------------------------------------
-;;; Renderers with answers we choose
+;;; Renderers whose answers the test chooses
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *driver-formats* nil
-  "What the fake renderer says the driver can import: (FOURCC MODIFIER ...).")
+  "The formats the fake renderer reports the driver can import, as (FOURCC MODIFIER
+...) pairs.")
 
 (defclass test-renderer (render:renderer)
   ()
-  (:documentation "A renderer whose capability answers are this file's."))
+  (:documentation "A renderer that takes its capability answers from this file."))
 
 (defmethod render:renderer-dmabuf-formats ((renderer test-renderer))
   (declare (ignore renderer))
@@ -47,7 +48,7 @@
 
 (defclass importing-renderer (test-renderer)
   ()
-  (:documentation "A renderer whose import succeeds and takes nothing away."))
+  (:documentation "A renderer whose import succeeds and rejects nothing."))
 
 (defmethod render:dmabuf-buffer-import ((renderer importing-renderer) buffer)
   (declare (ignore renderer))
@@ -55,7 +56,11 @@
 
 (defun make-buffer (&key (width 64) (height 48) (fourcc #x34325258)
                          (planes '((0 . nil))) (opaque-p t))
-  "A dmabuf-buffer resource that was never imported."
+  "Return a dmabuf-buffer resource that was never imported.
+
+WIDTH, HEIGHT, FOURCC and OPAQUE-P describe the buffer.  PLANES supplies the number
+of plane descriptors, each made with fd 3, offset 0, stride 256 and modifier 0; the
+entries themselves are placeholders."
   (make-instance 'render:dmabuf-buffer
                  :client nil
                  :id 5
@@ -102,9 +107,9 @@
       "an unknown format prints as its code, not as a crash"))
 
 (deftest the-advertised-layouts-are-what-the-plane-will-scan
-  ;; D117: the client picks from what it is told.  card1 refused a Vulkan client's
-  ;; XRGB8888-with-DCC buffer because that modifier was in our feedback (the renderer
-  ;; can import it) and not in the plane's table (the scanout cannot show it).
+  ;; The client picks from what it is told.  card1 refused a Vulkan client's
+  ;; XRGB8888-with-DCC buffer because that modifier was in the feedback (the renderer
+  ;; can import it) but not in the plane's table (the scanout cannot show it).
   (let ((*driver-formats* (list (list #x34325258 0 #x20000044051BA01)  ; XR24: linear + DCC
                                 (list #x34324152)                    ; RA24: no modifier list
                                 (list #x34325241 0))))               ; AR24: linear only
@@ -143,9 +148,9 @@
               "and nothing was scanned, so nothing may claim the scanout flag"))))))
 
 (deftest a-layout-that-needs-more-than-one-plane-is-not-offered
-  ;; D120: the client's ADDFB2 was refused because its XRGB8888 buffer was DCC-RETILED --
-  ;; three planes -- and the framebuffer path names one.  A layout we cannot name is a
-  ;; promise the card cannot keep, so it is not advertised.
+  ;; The client's ADDFB2 was refused because its XRGB8888 buffer was DCC-RETILED --
+  ;; three planes -- and the framebuffer path names one.  A layout the framebuffer path
+  ;; cannot name is a promise the card cannot keep, so it is not advertised.
   (ok (= 1 (dmabuf:dmabuf-modifier-planes 0))
       "LINEAR describes one plane")
   (ok (= 1 (dmabuf:dmabuf-modifier-planes dmabuf:+drm-format-mod-invalid+))
@@ -181,9 +186,9 @@
       "so there is no global to register (D72's first rule)"))
 
 (deftest a-buffer-that-was-imported-keeps-the-descriptor-a-plane-needs
-  ;; D119: closing the descriptor once EGL had imported it left the scanout path with
-  ;; `drmPrimeFDToHandle: Bad file descriptor', which ended the session the first time a
-  ;; dma-buf client covered the output.  The descriptors belong to the buffer.
+  ;; Closing the descriptor once EGL has imported it leaves the scanout path with
+  ;; `drmPrimeFDToHandle: Bad file descriptor', which ends the session the first time a
+  ;; dma-buf client covers the output.  The descriptors belong to the buffer.
   (let* ((path "/dev/null")
          (fd (sb-posix:open path (logior sb-posix:o-rdonly)))
          (dmabuf (make-instance 'dmabuf:dmabuf :client nil :id 9 :interface nil))
@@ -237,13 +242,13 @@
       (render:destroy-target target))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Feedback objects (D134): the table, the devices and the tranches
+;;; Feedback objects: the table, the devices and the tranches
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-table-record-is-sixteen-octets
-  ;; The XML: u32 format, four unused octets, u64 modifier, native endianness.  A client
-  ;; memcpy's these, so a record that is 12 octets long or that puts the modifier at 4 is
-  ;; a client reading somebody else's bytes.
+  ;; The protocol XML says u32 format, four unused octets, u64 modifier, native
+  ;; endianness.  A client copies these with memcpy, so a record that is 12 octets long
+  ;; or that puts the modifier at 4 has the client reading somebody else's bytes.
   (let* ((pairs (list (cons #x34325258 0)
                       (cons #x34325258 #x200000000401901)))
          (octets (dmabuf:format-table-octets pairs)))
@@ -260,8 +265,8 @@
         "the table reads back as the pairs it was made from")))
 
 (deftest a-device-argument-is-one-dev-t
-  ;; `main_device' and `tranche_target_device' are an array of sizeof(dev_t); libwayland
-  ;; hands the bytes to a client that memcpy's them into a dev_t.
+  ;; `main_device' and `tranche_target_device' are arrays of sizeof(dev_t) bytes;
+  ;; libwayland hands those bytes to a client that memcpy's them into a dev_t.
   (let ((octets (dmabuf:dev-t-octets 57857)))
     (ok (= dmabuf:+dmabuf-dev-t-size+ (length octets))
         "eight octets on this platform, which is sizeof(dev_t)")
@@ -272,7 +277,7 @@
   ;; The order is the promise: the first tranche says "a buffer from here can go straight
   ;; to this plane", and it names the plane's device.  The second names the render node
   ;; and the renderer's wider list -- importable, not necessarily scannable -- and
-  ;; carries no flag, because it makes no scanout promise (D118, D134).
+  ;; carries no flag, because it makes no scanout promise.
   (let* ((importable (list (list #x34325258 0 #x200000000401901 #x200000440517901)
                            (list #x34324152 0)))
          (scanout (list (cons #x34325258 (list 0 #x200000000401901))))
@@ -326,7 +331,7 @@
 
 (deftest a-scanout-flag-needs-a-plane-that-honoured-its-table
   ;; An intersection empty enough to fall back to the importable list is not a promise
-  ;; that those layouts scan; the tranche says so by carrying no flag (D118, D134).
+  ;; that those layouts scan; the tranche says so by carrying no flag.
   (let* ((importable (list (list #x34325258 0)))
          (scanout (list (cons #x34325258 (list #x200000440517901)))))
     (multiple-value-bind (formats scannable table octets tranches device)
@@ -341,10 +346,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; The events a client is sent depend on the version it bound, and the table crosses as a
-;; descriptor: neither is testable without a client.  This is the smallest loopback the
-;; project has (tests/unit/server.lisp is the large one): one socket, one timer that gives
-;; the server a cycle whenever the client's reactor runs, and a client that does the
-;; asking.
+;; descriptor: neither is testable without a client.  This is the smallest loopback in the
+;; suite (tests/unit/server.lisp is the large one): one socket, one timer that gives the
+;; server a cycle whenever the client's reactor runs, and a client that does the asking.
 
 (defmethod render:renderer-dmabuf-p ((renderer importing-renderer))
   (declare (ignore renderer))
@@ -353,7 +357,7 @@
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private directory to put a socket in, the way $XDG_RUNTIME_DIR is private."
+  "Return a private directory to put a socket in, the way $XDG_RUNTIME_DIR is private."
   (let ((path (format nil "/tmp/cl-wayland-dmabuf-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -366,7 +370,11 @@
 
 (defmacro with-dmabuf-display ((display &key main-device scanout-device scanout-formats
                                              formats) &body body)
-  "DISPLAY with only zwp_linux_dmabuf_v1 on it, offered from *DRIVER-FORMATS*."
+  "Run BODY against a fresh DISPLAY whose only global is zwp_linux_dmabuf_v1.
+
+MAIN-DEVICE, SCANOUT-DEVICE, SCANOUT-FORMATS and FORMATS are handed to
+DMABUF:ADD-DMABUF-GLOBAL; FORMATS defaults to *DRIVER-FORMATS*.  The display is closed
+and its runtime directory removed after BODY."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (,display nil)
@@ -384,7 +392,11 @@
          (clean-test-directory ,directory)))))
 
 (defmacro with-dmabuf-loopback ((client display) &body body)
-  "CLIENT connected to DISPLAY, with DISPLAY pumped from CLIENT's reactor."
+  "Run BODY with CLIENT connected to DISPLAY, which is pumped from CLIENT's reactor.
+
+A repeating timer runs one server cycle each time the client's reactor turns, so a
+roundtrip in BODY can complete.  The timer is cancelled and the client disconnected
+afterwards; BODY's value is returned."
   (let ((reactor (gensym "REACTOR")) (timer (gensym "TIMER")))
     `(let* ((,client (wc:connect :path (srv:display-socket-path ,display)))
             (,reactor (wc:display-reactor ,client))
@@ -399,7 +411,8 @@
          (wc:disconnect ,client)))))
 
 (defun bind-factory (client display &key (version 5))
-  "A v5 (or VERSION) zwp_linux_dmabuf_v1 proxy, after the registry's list has arrived."
+  "Return the zwp_linux_dmabuf_v1 proxy at VERSION, bound after the registry's list
+has arrived."
   (let* ((registry (wc:wl-display.get-registry client))
          (globals '()))
     (push (lambda (event &rest arguments)
@@ -411,7 +424,7 @@
 
 (deftest a-five-client-is-sent-feedback-and-never-the-deprecated-events
   ;; v4 deprecated `format' and `modifier': a compositor must not send them, so a client
-  ;; that can ask is told the table, the device and the tranches instead -- once (D134).
+  ;; that can ask is told the table, the device and the tranches instead, exactly once.
   (with-dmabuf-display (display
                         :main-device 57984
                         :scanout-device 57857
@@ -467,7 +480,7 @@
 
 (deftest a-three-client-is-told-the-same-list-with-the-old-events
   ;; Below 4 the two events are all there is, so the list narrows to the plane's -- the
-  ;; same promise D118 measured, said in the only words a v3 client understands.
+  ;; same promise, said in the only words a v3 client understands.
   (with-dmabuf-display (display
                         :main-device 57984
                         :scanout-device 57857
@@ -493,7 +506,7 @@
 
 (deftest a-session-that-cannot-name-a-device-offers-no-feedback
   ;; `main_device' is not optional before v6, and a made-up dev_t would be a promise a
-  ;; client acts on.  A surfaceless session therefore advertises 3 (D134).
+  ;; client acts on.  A surfaceless session therefore advertises 3.
   (with-dmabuf-display (display :formats (list (list #x34325258 0)))
     (with-dmabuf-loopback (client display)
       (multiple-value-bind (factory globals)

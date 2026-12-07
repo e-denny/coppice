@@ -1,14 +1,13 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-5 gate, second half (clause 27): the GPU draws the same frame pixman
-;;;; draws (D70).
+;;;; The render-equivalence gate: the GPU draws the same frame pixman draws.
 ;;;;
 ;;;; Run by scripts/render-equivalence.sh, which compiles the scale client and the
 ;;;; damage client and sets XDG_RUNTIME_DIR, CL_EQUIV_CLIENT and CL_DAMAGE_CLIENT.  The
-;;;; shape of the check is the reason the renderer interface exists (D69): the same
-;;;; scene, the same calls, two renderers, and the pixels compared.  Nothing here knows
-;;;; which renderer it is driving -- that is the whole claim.
+;;;; shape of the check is the reason the renderer interface exists: the same scene,
+;;;; the same calls, two renderers, and the pixels compared.  Nothing here knows which
+;;;; renderer it is driving -- that is the whole claim.
 ;;;;
 ;;;; Six cases, chosen because each one is a different way for a GPU renderer to be
 ;;;; wrong: a client's buffer at 1:1 (texture upload and premultiplied blending), the
@@ -17,12 +16,12 @@
 ;;;; scene with an opaque stack, a translucent veil and the software cursor (solid
 ;;;; fills, clipping, and the bitmap path).
 ;;;;
-;;;; Three more, since D81 and D82, which are different ways for the *cache* inside the
-;;;; renderer to be wrong rather than for a frame it draws: a client that damages one
-;;;; small rectangle at a time (the damage-shaped upload, checked on pixels and on
-;;;; upload counters), the same turned a quarter (the surface-to-buffer conversion), and
-;;;; a client keeping more buffers alive than the cache may hold (the bound, the
-;;;; evictions, and what coming back costs).
+;;;; Three more address ways for the *cache* inside the renderer to be wrong rather
+;;;; than for a frame it draws: a client that damages one small rectangle at a time
+;;;; (the damage-shaped upload, checked on pixels and on upload counters), the same
+;;;; turned a quarter (the surface-to-buffer conversion), and a client keeping more
+;;;; buffers alive than the cache may hold (the bound, the evictions, and what coming
+;;;; back costs).
 ;;;;
 ;;;; Every comparison is exact: byte for byte, including the alpha channel.  A GPU
 ;;;; whose blending rounds differently would fail, and that is deliberate -- a
@@ -42,6 +41,8 @@
 (defparameter *failures* 0)
 (defparameter *checks* 0)
 
+;; Scene colours in premultiplied 0xAARRGGBB; *BACKGROUND* is the one every frame starts
+;; from.
 (defparameter *background* #xFF000000)
 (defparameter *red* #xFFFF0000)
 (defparameter *green* #xFF00FF00)
@@ -61,7 +62,10 @@
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-compositor ((renderer width height &key (scale 1)) &body body)
-  "A fresh headless compositor using RENDERER, for BODY to fill with a scene."
+  "Evaluate BODY with a fresh headless compositor bound in *COMPOSITOR*.
+
+The compositor is WIDTH by HEIGHT, drawn by RENDERER at output scale SCALE.  Its
+display is closed when BODY leaves, however it leaves."
   `(let ((*compositor*
            (cf:make-headless-compositor
             :width ,width :height ,height :scale ,scale
@@ -80,13 +84,15 @@
           do (wayland.server:run-once display :timeout 0.01))))
 
 (defun wait-for-mapped-surface (&key (seconds 20))
-  "Pump until a client's buffer is committed and mapped, or give up.  Returns true.
+  "Pump until a client's buffer is committed and mapped, giving up after SECONDS.
 
-The frame has to be rendered *while the client is on screen*.  The first version of this
-gate ran the client to completion and then rendered, so every one of the five client
-cases compared a frame with no client in it -- 40,000 pixels of background against
-40,000 pixels of background -- and passed for four slices while the GPU drew red and
-blue the wrong way round (D76)."
+Returns true as soon as some surface is mapped and has a current buffer, and NIL when
+the deadline passes first.
+
+The frame has to be rendered *while the client is on screen*.  A gate that runs the
+client to completion and then renders compares a frame with no client in it -- 40,000
+pixels of background against 40,000 pixels of background -- and passes while the GPU
+draws red and blue the wrong way round."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
         (display (cf:compositor-display *compositor*)))
@@ -101,7 +107,10 @@ blue the wrong way round (D76)."
       (wayland.server:run-once display :timeout 0.01))))
 
 (defun finish-client (process &key (status nil))
-  "Let PROCESS exit after the frame it was waiting for, then insist that it did."
+  "Pump until PROCESS exits, then return an exit code.
+
+Returns STATUS when it is non-NIL and PROCESS's own exit code otherwise, and NIL after
+killing PROCESS when it is still alive ten seconds later."
   (let ((deadline (+ (get-internal-real-time)
                      (* 10 internal-time-units-per-second))))
     (loop
@@ -113,7 +122,10 @@ blue the wrong way round (D76)."
       (wayland.server:run-once (cf:compositor-display *compositor*) :timeout 0.01))))
 
 (defun frame-from (renderer width height body &key (scale 1))
-  "Run BODY against a compositor with RENDERER, and return the frame's pixels."
+  "Return the octets of the frame BODY draws on RENDERER.
+
+The compositor is WIDTH by HEIGHT with output scale SCALE; BODY fills it with a scene,
+whose invalidated output is rendered once before its octets are read."
   (with-compositor (renderer width height :scale scale)
     (funcall body)
     (cf:invalidate-output *compositor*)
@@ -121,12 +133,13 @@ blue the wrong way round (D76)."
     (cf:frame-octets *compositor*)))
 
 (defun client-frame-from (renderer width height arguments &key (scale 1))
-  "The frame RENDERER draws while the scale client's buffer is on screen.
+  "Return the octets of the frame RENDERER draws while the scale client is on screen.
 
-The client is left running until the frame is drawn: it commits one buffer and waits for
-its frame callback, which the render sends, and only then exits -- so the pixels this
-returns are the client's, and a case that quietly photographed an empty screen cannot
-pass as a comparison."
+WIDTH and HEIGHT are the output size and SCALE its scale; ARGUMENTS are passed to the
+client named by *CLIENT*.  The client is left running until the frame is drawn: it
+commits one buffer and waits for its frame callback, which the render sends, and only
+then exits -- so the pixels returned are the client's, and a case that quietly
+photographs an empty screen cannot pass as a comparison."
   (with-compositor (renderer width height :scale scale)
     (setf (cf:compositor-cursor-visible-p *compositor*) nil)
     (let ((process (sb-ext:run-program *client* arguments :wait nil :output t :error t)))
@@ -149,13 +162,17 @@ pass as a comparison."
 ;;; ---------------------------------------------------------------------------
 
 (defun first-difference (a b)
-  "The first index at which A and B differ, or NIL."
+  "Return the first index at which A and B differ, or NIL when neither differs in the
+other's length."
   (loop for index below (min (length a) (length b))
         when (/= (aref a index) (aref b index))
           return index))
 
 (defun describe-difference (a b index)
-  "The differing byte, its pixel's two words, and how many bytes differ in total."
+  "Describe the difference between A and B at the byte named by INDEX.
+
+Returns a string holding the differing byte's index and pixel number, that pixel's word
+in each frame, how many bytes differ in total, and the bytes around it."
   (let* ((pixel-start (- index (mod index 4)))
          (word-a (loop for offset below 4
                        for byte = (aref a (+ pixel-start offset))
@@ -173,7 +190,10 @@ pass as a comparison."
             (subseq b (max 0 (- pixel-start 4)) (min (length b) (+ pixel-start 16))))))
 
 (defun compare-frames (name reference gpu)
-  "Compare two frames of the same size, byte for byte."
+  "Record whether REFERENCE and GPU, frames of the same size, agree byte for byte.
+
+NAME prefixes the check's description, and a failure reports the first differing byte
+and the bytes around it."
   (let ((index (first-difference reference gpu)))
     (record-check (and (null index) (= (length reference) (length gpu)))
                   (format nil "~A: the GPU's frame equals pixman's" name)
@@ -182,7 +202,10 @@ pass as a comparison."
                       (format nil "~D bytes, all equal" (length reference))))))
 
 (defun compare (name width height body &key (scale 1))
-  "Draw the same thing on both renderers and compare the frames, byte for byte."
+  "Draw BODY's scene on the reference renderer and on *GL*, and compare the frames.
+
+The compositor is WIDTH by HEIGHT with output scale SCALE, and NAME names the check.
+The two frames are compared byte for byte."
   (compare-frames name
                   (frame-from nil width height body :scale scale)
                   (frame-from *gl* width height body :scale scale)))
@@ -192,7 +215,7 @@ pass as a comparison."
 ;;; ---------------------------------------------------------------------------
 
 (defun count-word (octets word)
-  "How many pixels of OCTETS hold WORD (a premultiplied 0xAARRGGBB)."
+  "Return how many pixels of OCTETS hold WORD, a premultiplied 0xAARRGGBB value."
   (loop for index below (length octets) by 4
         count (= word (logior (aref octets index)
                               (ash (aref octets (1+ index)) 8)
@@ -200,12 +223,13 @@ pass as a comparison."
                               (ash (aref octets (+ index 3)) 24)))))
 
 (defun client-case (name width height &key (scale 1) arguments)
-  "The scale client's buffer, drawn by both renderers, compared -- and shown to be there.
+  "Compare the scale client's buffer as both renderers draw it, and show that it is there.
 
-The client's own quadrants are red and blue, so a frame that contains neither is a frame
-without the client in it, and a comparison of two such frames proves nothing.  That is
-checked first, every time, because it is exactly how this gate passed while the colours
-were wrong (D76)."
+WIDTH and HEIGHT are the output size and SCALE its scale; ARGUMENTS are passed to the
+client.  The client's own quadrants are red and blue, so a frame that contains neither
+is a frame without the client in it, and a comparison of two such frames proves
+nothing.  That is checked first, every time, because it is exactly how this gate passed
+while the colours were wrong."
   (let ((reference (client-frame-from nil width height arguments :scale scale)))
     (record-check (and (plusp (count-word reference #xFFFF0000))
                        (plusp (count-word reference #xFF0000FF)))
@@ -256,7 +280,7 @@ were wrong (D76)."
                 (cf.scene:scene-cursor (cf:compositor-scene *compositor*)) 33 22)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The debt repair (D74)
+;;; The copy repair
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; Two buffers alternate, so the second one is repaired by copying the first.  The
@@ -264,12 +288,13 @@ were wrong (D76)."
 ;; flipped a row, or sampled the wrong corner, would produce a frame that no
 ;; comparison of full repaints would ever catch, because nothing else draws that way.
 (defun repaired-and-painted (renderer width height)
-  "Two octet vectors: a frame repaired by copying, and the same frame painted whole.
+  "Return two octet vectors: a frame repaired by copying, and the same frame painted whole.
 
-Neither renderer draws a scene here -- this is about the copy itself -- so the frames
-are a background and two rectangles, with a translucent veil painted *over the copied
-pixels*, because blending over a copied frame is the one thing a wrong copy would turn
-into a subtly wrong colour rather than a visibly wrong corner."
+RENDERER draws the targets, or the reference renderer when it is NIL; WIDTH and HEIGHT
+are the target size.  Neither renderer draws a scene here -- this is about the copy
+itself -- so the frames are a background and two rectangles, with a translucent veil
+painted *over the copied pixels*, because blending over a copied frame is the one thing
+a wrong copy would turn into a subtly wrong colour rather than a visibly wrong corner."
   (let* ((renderer (or renderer (cf.render:reference-renderer)))
          (a (cf.render:make-target width height :renderer renderer))
          (b (cf.render:make-target width height :renderer renderer))
@@ -322,7 +347,7 @@ into a subtly wrong colour rather than a visibly wrong corner."
                             (format nil "~D bytes, all equal" (length pixman-copied)))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The per-buffer texture cache (D81)
+;;; The per-buffer texture cache
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; Two claims, and each needs its own evidence.  The *pixels*: a full repaint drawn
@@ -343,7 +368,9 @@ into a subtly wrong colour rather than a visibly wrong corner."
   "How many rectangles CL_DAMAGE_CLIENT changes after its first frame (its own table).")
 
 (defun upload-statistics (renderer)
-  "Calls and octets RENDERER has read from client memory, for a renderer that counts."
+  "Return the calls and octets RENDERER has read from client memory.
+
+Only the GPU renderer counts them; any other RENDERER returns zero for both."
   (if (typep renderer 'cf.render.gles2:gles2-renderer)
       (values (cf.render.gles2:gles2-renderer-upload-count renderer)
               (cf.render.gles2:gles2-renderer-upload-bytes renderer))
@@ -355,7 +382,9 @@ into a subtly wrong colour rather than a visibly wrong corner."
           (cf.render.gles2:gles2-renderer-upload-bytes renderer) 0)))
 
 (defun pump-until (predicate what &key (seconds 30))
-  "Pump the display until PREDICATE answers true; error saying WHAT never happened."
+  "Pump the display until PREDICATE answers true, or signal an error after SECONDS.
+
+WHAT names the awaited event, and the error says that it never happened."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
     (loop
@@ -366,18 +395,23 @@ into a subtly wrong colour rather than a visibly wrong corner."
       (wayland.server:run-once (cf:compositor-display *compositor*) :timeout 0.01))))
 
 (defun next-client-line (process what)
-  "The next line the client has printed, pumped for; WHAT is what we are waiting for.
+  "Return the next line PROCESS has printed, pumping the display meanwhile.
 
-The client prints a line and then commits, and prints the next one only after the frame
-callback for that commit has arrived -- so a line is also a statement that the previous
-frame was presented.  Waiting on the pipe rather than on a predicate about compositor
-state is what makes this gate's steps distinguishable: a commit's damage is created and
-paid inside one reactor cycle, and a predicate would never see it."
+WHAT names the line being waited for, for the error when it never comes.  The client
+prints a line and then commits, and prints the next one only after the frame callback
+for that commit has arrived -- so a line is also a statement that the previous frame was
+presented.  Waiting on the pipe rather than on a predicate about compositor state is
+what makes this gate's steps distinguishable: a commit's damage is created and paid
+inside one reactor cycle, and a predicate would never see it."
   (pump-until (lambda () (listen (sb-ext:process-output process))) what)
   (read-line (sb-ext:process-output process) nil nil))
 
 (defun damage-client-run (renderer width height &key (transform 0))
-  "Run the damage client on RENDERER; the frame and what reading it cost.
+  "Run the damage client on RENDERER and return the frame, with what reading it cost.
+
+WIDTH and HEIGHT are the output size; TRANSFORM turns the client's buffer, so the damage
+it sends is stated in surface coordinates that are not the buffer's -- the conversion a
+renderer has to make to know which of its copy's pixels are stale.
 
 The client paints the whole buffer, then three small rectangles, then parks -- a commit
 that changes nothing and waits for one more frame.  Every frame between is drawn by the
@@ -385,10 +419,6 @@ compositor's own frame clock, so the counters count what a session would really 
 The last frame is forced to be a *full repaint*: it paints every pixel of the client's
 window out of the texture the renderer kept, which is the claim, and it must read
 nothing at all.
-
-TRANSFORM turns the client's buffer, so the damage it sends is stated in surface
-coordinates that are not the buffer's -- the conversion a renderer has to make to know
-which of its copy's pixels are stale.
 
 Returns (values OCTETS TOTAL-CALLS TOTAL-BYTES FINAL-CALLS FINAL-BYTES)."
   (unless *damage-client*
@@ -447,7 +477,10 @@ Returns (values OCTETS TOTAL-CALLS TOTAL-BYTES FINAL-CALLS FINAL-BYTES)."
           (sb-ext:process-kill process 15))))))
 
 (defun check-damage-sequence (name transform)
-  "Run both renderers through the damage client turned by TRANSFORM, and check both claims."
+  "Run both renderers through the damage client turned by TRANSFORM, and check both claims.
+
+NAME names the checks; TRANSFORM is the client's transform, so that the second run
+exercises the surface-to-buffer conversion."
   (let ((change-bytes (+ (* 10 6 4) (* 12 7 4) (* 9 9 4)))
         (change-calls (+ 6 7 9))
         (whole-buffer (* 64 48 4)))
@@ -460,7 +493,7 @@ Returns (values OCTETS TOTAL-CALLS TOTAL-BYTES FINAL-CALLS FINAL-BYTES)."
                         reference-octets gpu-octets)
         ;; Anti-vacuity, the same rule as the client cases: the frames being compared
         ;; have to contain the client's pixels and the changes it made, or they are two
-        ;; pictures of an empty screen that agree with each other (D76).
+        ;; pictures of an empty screen that agree with each other.
         (record-check (and (= 60 (count-word reference-octets #xFFFF00FF))
                            (= 84 (count-word reference-octets #xFF00FFFF))
                            (= 81 (count-word reference-octets #xFFFFFF00)))
@@ -493,10 +526,10 @@ Returns (values OCTETS TOTAL-CALLS TOTAL-BYTES FINAL-CALLS FINAL-BYTES)."
   (check-damage-sequence "turned 90" 1))
 
 ;;; ---------------------------------------------------------------------------
-;;; What the cache gives back (D82)
+;;; What the cache gives back
 ;;; ---------------------------------------------------------------------------
 ;;
-;; D81's cache lives until its buffer dies, and a client that keeps a pool of buffers --
+;; The cache lives until its buffer dies, and a client that keeps a pool of buffers --
 ;; more than double buffering, a pool per resize, a video player rotating a handful of
 ;; large buffers -- grows it for as long as it draws.  The bound is a byte budget and
 ;; the policy is least-recently-drawn over passes of drawing, with the pass that is
@@ -510,8 +543,8 @@ Returns (values OCTETS TOTAL-CALLS TOTAL-BYTES FINAL-CALLS FINAL-BYTES)."
 ;;     frame, never exceed the budget plus one buffer -- the buffer the pass that just
 ;;     ran allocated, which the next pass's sweep takes away;
 ;;   * that the bound was *reached*: evictions happened.  Without this a cache that
-;;     never evicted would pass the first two by not being exercised, which is D76's
-;;     lesson in another costume.
+;;     never evicted would pass the first two by not being exercised, which is the
+;;     anti-vacuity lesson in another costume.
 
 (defparameter *damage-buffer-bytes* (* 64 48 4)
   "One buffer of the damage client: 64x48 ARGB8888, what a cache entry costs it.")
@@ -527,7 +560,9 @@ and a gate that allocates five hundred buffers to make a policy run is a gate th
 minutes to say what three buffers say exactly.")
 
 (defun cache-statistics (renderer)
-  "Bytes held, entries kept, and textures given back, for a renderer that caches."
+  "Return the bytes held, entries kept and textures given back by RENDERER's cache.
+
+Only the GPU renderer caches; any other RENDERER returns zero for all three."
   (if (typep renderer 'cf.render.gles2:gles2-renderer)
       (values (cf.render.gles2:gles2-renderer-shm-cache-bytes renderer)
               (cf.render.gles2:gles2-renderer-shm-cache-count renderer)
@@ -535,12 +570,13 @@ minutes to say what three buffers say exactly.")
       (values 0 0 0)))
 
 (defun damage-client-cycle-run (renderer width height buffers)
-  "Run the damage client cycling BUFFERS buffers on RENDERER; the frame and the cache.
+  "Run the damage client cycling BUFFERS buffers on RENDERER and return the frame.
 
+WIDTH and HEIGHT are the output size, and the cache's cost comes back with the frame.
 The client goes through a whole-buffer frame per buffer and then the three changed
 rectangles, each into the buffer it damages, and parks.  After every frame the cache's
-cost is sampled, so the peaks below are peaks and not a final reading that a sweep has
-already tidied up.
+cost is sampled, so the peaks returned are peaks and not a final reading that a sweep
+has already tidied up.
 
 Returns (values OCTETS MAX-BYTES MAX-ENTRIES EVICTIONS FINAL-CALLS FINAL-BYTES)."
   (unless *damage-client*
@@ -600,7 +636,7 @@ Returns (values OCTETS MAX-BYTES MAX-ENTRIES EVICTIONS FINAL-CALLS FINAL-BYTES).
           (sb-ext:process-kill process 15))))))
 
 (defun check-cache-eviction ()
-  "Eight buffers under a three-buffer budget: the bound, the pixels, and the re-read."
+  "Check eight buffers under a three-buffer budget: the bound, the pixels, and the re-read."
   (let* ((buffer-bytes *damage-buffer-bytes*)
          (budget *damage-cycle-budget*)
          (buffers *damage-cycle-buffers*)

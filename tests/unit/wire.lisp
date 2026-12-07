@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; Byte-exact and roundtrip tests for wayland.wire.
+;;;; Byte-exact and roundtrip tests for the wayland.wire codec.
 ;;;;
 ;;;; The byte vectors here are written out by hand on purpose: a test that
 ;;;; recomputes the expected bytes with the same helpers as the encoder proves
@@ -12,13 +12,18 @@
 (defpackage #:wayland.test.wire
   (:use #:cl #:rove)
   (:local-nicknames (#:wire #:wayland.wire))
-  (:documentation "Tests for the Wayland wire codec."))
+  (:documentation "Tests for the Wayland wire codec.
+
+The suite covers message framing, argument encoding, descriptor passing, and
+the reader's bounds and length limits against hand-written octets."))
 
 (in-package #:wayland.test.wire)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Helpers
 ;;; ---------------------------------------------------------------------------
+;; These builders keep each test short without hiding the expected octets:
+;; the vectors stay hand-written and the helpers only assemble or encode them.
 
 (defun bytes (&rest octets)
   (make-array (length octets)
@@ -26,18 +31,28 @@
               :initial-contents octets))
 
 (defun u32 (value)
-  "Little-endian bytes of VALUE, for hand-built malformed input."
+  "Return the four little-endian octets of VALUE as a list.
+
+The list form makes hand-built malformed input easy to splice into a larger
+byte vector."
   (list (ldb (byte 8 0) value)
         (ldb (byte 8 8) value)
         (ldb (byte 8 16) value)
         (ldb (byte 8 24) value)))
 
 (defun message-octets (&rest pieces)
-  "Concatenate byte lists into one octet vector."
+  "Concatenate PIECES into one octet vector.
+
+Each piece may be a list or a vector of octets; the result is a fresh
+specialised vector suitable for a reader."
   (coerce (apply #'append pieces) '(vector (unsigned-byte 8))))
 
 (defun encode (object-id opcode &optional writer)
-  "Encode one message; return its buffer."
+  "Encode one message and return its buffer.
+
+OBJECT-ID and OPCODE form the header, and WRITER, when non-NIL, is called with
+the buffer to append the arguments.  The size field is filled in when the
+message is ended."
   (let ((buffer (wire:make-message-buffer)))
     (let ((start (wire:begin-message buffer object-id opcode)))
       (when writer (funcall writer buffer))
@@ -45,28 +60,36 @@
     buffer))
 
 (defun read-back (buffer &key fds)
-  "A reader over BUFFER's arguments, positioned just past the header."
+  "Return a reader over BUFFER's arguments, positioned just past the header.
+
+FDS is the vector of descriptors the reader hands out in order and defaults to
+an empty vector."
   (wire:make-reader (wire:buffer-octets buffer)
                     :start wire:+header-size+
                     :end (wire:buffer-size buffer)
                     :fds (or fds #())))
 
 (defun roundtrip (writer reader &key fds)
-  "Encode with WRITER, decode with READER.  Returns (values value done-p reader)."
+  "Encode with WRITER, decode with READER, and return three values.
+
+The values are the decoded VALUE, DONE-P from the reader, and the reader
+itself.  FDS seeds the reader's descriptor queue."
   (let ((r (read-back (encode 1 0 writer) :fds fds)))
     (values (funcall reader r) (wire:reader-done-p r) r)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Framing
 ;;; ---------------------------------------------------------------------------
+;; Framing defines the header layout: a 32-bit object id, then the total size
+;; and the opcode packed into one 32-bit word, all little-endian.
 
 (deftest header-only
-  ;; size 8, opcode 0 -> (8 << 16) | 0 = #x00080000
+  ;; Size 8, opcode 0: (8 << 16) | 0 = #x00080000.
   (ok (equalp (bytes 1 0 0 0 0 0 8 0)
             (wire:buffer-contents (encode 1 0)))))
 
 (deftest header-size-and-opcode-share-a-word
-  ;; size 12, opcode 3 -> (12 << 16) | 3 = #x000C0003
+  ;; Size 12, opcode 3: (12 << 16) | 3 = #x000C0003.
   (ok (equalp (bytes 2 0 0 0 3 0 12 0 255 255 255 255)
             (wire:buffer-contents (encode 2 3 (lambda (b) (wire:put-int b -1)))))))
 
@@ -79,7 +102,7 @@
     (ok (eql 12 size))))
 
 (deftest partial-header-is-not-an-error
-  ;; Seven octets is not a message yet; the caller simply waits for more.
+  ;; Seven octets are not a message yet; the caller waits for more.
   (ok (null (wire:decode-header (bytes 1 0 0 0 0 0 8))))
   (ok (null (wire:decode-header (bytes))))
   (ok (eql 8 (nth-value 2 (wire:decode-header (bytes 1 0 0 0 0 0 8 0))))))
@@ -121,6 +144,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Integers
 ;;; ---------------------------------------------------------------------------
+;; Signed and unsigned 32-bit integers are little-endian.  The encoder rejects
+;; values that do not fit, so a mistake surfaces there rather than as a
+;; truncated field on the wire.
 
 (deftest int-boundaries
   (dolist (value '(-2147483648 -65536 -256 -1 0 1 255 256 65536 2147483647))
@@ -139,7 +165,7 @@
 (deftest int-encoding-is-little-endian
   (ok (equalp (bytes 1 0 0 0 0 0 12 0 1 0 0 0)
             (wire:buffer-contents (encode 1 0 (lambda (b) (wire:put-int b 1))))))
-  ;; #x12345678, low octet first.
+  ;; The value #x12345678, low octet first.
   (ok (equalp (bytes 120 86 52 18)
             (subseq (wire:buffer-contents
                      (encode 1 0 (lambda (b) (wire:put-uint b #x12345678))))
@@ -160,14 +186,16 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixed point
 ;;; ---------------------------------------------------------------------------
+;; Fixed point is signed 24.8 in a 32-bit word: the low eight bits are the
+;; fraction and rounding is half away from zero, as in libwayland.
 
 (deftest fixed-encoding
-  ;; 3/2 * 256 = 384 = #x180
+  ;; 3/2 * 256 = 384 = #x180.
   (ok (equalp (bytes 128 1 0 0)
             (subseq (wire:buffer-contents
                      (encode 1 0 (lambda (b) (wire:put-fixed b 3/2))))
                     8)))
-  ;; -3/2 * 256 = -384 = #xFFFFFE80
+  ;; -3/2 * 256 = -384 = #xFFFFFE80.
   (ok (equalp (bytes 128 254 255 255)
             (subseq (wire:buffer-contents
                      (encode 1 0 (lambda (b) (wire:put-fixed b -3/2))))
@@ -181,13 +209,16 @@
         (roundtrip (lambda (b) (wire:put-fixed b value)) #'wire:read-fixed)
       (ok (= value decoded))
       (ok done-p)))
-  ;; Rounding matches libwayland: half away from zero.
+  ;; Rounding matches libwayland: halves round away from zero.
   (ok (eql 1 (wire::rational-to-fixed 1/512)))
   (ok (eql -1 (wire::rational-to-fixed -1/512))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Strings
 ;;; ---------------------------------------------------------------------------
+;; A string is a length-prefixed UTF-8 sequence including the terminating NUL
+;; and padded to four octets.  NIL is the null string and differs from the
+;; empty string, which carries only its NUL.
 
 (deftest string-encoding
   ;; "wl": 3 octets including the NUL, one pad octet.
@@ -247,6 +278,8 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Arrays
 ;;; ---------------------------------------------------------------------------
+;; An array carries a length prefix and raw octets, padded to four octets.  A
+;; zero-length array and the null array are indistinguishable on the wire.
 
 (deftest array-encoding
   (ok (equalp (bytes 5 0 0 0 1 2 3 4 5 0 0 0)
@@ -267,8 +300,8 @@
           (roundtrip (lambda (b) (wire:put-array b input)) #'wire:read-array)
         (ok (equalp input decoded))
         (ok done-p))))
-  ;; A zero-length array decodes as NIL; the format cannot distinguish it from
-  ;; the null array.
+  ;; A zero-length array decodes as NIL because the format cannot distinguish
+  ;; it from the null array.
   (ok (null (roundtrip (lambda (b) (wire:put-array b (bytes)))
                        #'wire:read-array))))
 
@@ -279,6 +312,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Objects and descriptors
 ;;; ---------------------------------------------------------------------------
+;; Object ids and file descriptors are the two reference types.  An id is a
+;; 32-bit number in the stream; a descriptor travels beside it in a per-message
+;; queue and consumes no octets.
 
 (deftest object-encoding
   (ok (equalp (bytes 0 0 0 0)
@@ -291,17 +327,17 @@
                     8)))
   (ok (eql 7 (roundtrip (lambda (b) (wire:put-object b 7)) #'wire:read-object)))
   (ok (null (roundtrip (lambda (b) (wire:put-object b nil)) #'wire:read-object)))
-  ;; Object id 0 means null; passing it as an object is a bug, not a null.
+  ;; Object id 0 is the null object; passing 0 is a bug rather than a null.
   (ok (signals (wire:put-object (wire:make-message-buffer) 0) 'wire:value-out-of-range))
   (ok (signals (wire:put-new-id (wire:make-message-buffer) 0) 'wire:value-out-of-range)))
 
 (deftest fd-travels-beside-the-stream
   (let ((buffer (encode 1 0 (lambda (b) (wire:put-fd b 42)))))
-    ;; An fd occupies no octets at all: the message is its header...
+    ;; A descriptor occupies no octets at all: the message is only its header,
     (ok (eql 8 (wire:buffer-size buffer))
         "libwayland's wl_shm.create_pool(new_id, fd, size) is 16 octets, not 20")
     (ok (equalp (bytes 1 0 0 0 0 0 8 0) (wire:buffer-contents buffer)))
-    ;; ...and the descriptor lives only in the buffer's queue.
+    ;; The descriptor lives only in the buffer's queue.
     (ok (equal '(42) (wire:buffer-fds buffer)))
     (let ((reader (read-back buffer :fds #(42))))
       (ok (eql 42 (wire:read-fd reader)))
@@ -340,6 +376,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Length limits and reader bounds
 ;;; ---------------------------------------------------------------------------
+;; The header's 16-bit size field bounds a message at 65535 octets, and the
+;; reader refuses to read past the end it was given.  These tests pin both
+;; refusals.
 
 (deftest oversized-message-is-refused-on-encode
   (ok (signals (encode 1 0 (lambda (b)
@@ -348,11 +387,11 @@
                                    :initial-element 0)))) 'wire:message-too-large)))
 
 (deftest oversized-message-is-refused-on-decode
-  ;; The size field is 16 bits, so the wire itself cannot describe a message
+  ;; The header's 16-bit size field means the wire cannot describe a message
   ;; over 65535 octets; the cap matters because a server may tighten it.
   (let ((wire:*max-message-size* 32))
     (ok (signals (wire:decode-header (bytes 1 0 0 0 0 0 36 0))
-                 'wire:message-too-large)))  ; size 36, aligned
+                 'wire:message-too-large)))  ; size 36, already 4-aligned
   (ok (eql 36 (nth-value 2 (wire:decode-header (bytes 1 0 0 0 0 0 36 0))))))
 
 (deftest misaligned-message-is-refused
@@ -380,9 +419,12 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Property-style roundtrips over generated values
 ;;; ---------------------------------------------------------------------------
+;; Generated values push the codec beyond the hand-written boundaries above.
+;; The generator is deterministic, so a failure reproduces across runs and
+;; across implementations.
 
-;; A tiny LCG, so the "random" inputs are reproducible across runs and across
-;; implementations.  CL's RANDOM-STATE is not required to be stable.
+;; The generator is a tiny LCG so the "random" inputs are reproducible across
+;; runs and implementations; CL's RANDOM-STATE is not required to be stable.
 (defvar *seed* 20261125)
 
 (defun next-random (limit)
@@ -393,7 +435,7 @@
   (- (next-random 4294967296) 2147483648))
 
 (defun random-fixed ()
-  ;; Inside signed 24.8: -(2^23)/256 .. (2^23-1)/256
+  ;; The range of signed 24.8: -(2^23)/256 through (2^23-1)/256.
   (/ (- (next-random #x00FFFFFF) #x007FFFFF) 256))
 
 (defun random-string ()

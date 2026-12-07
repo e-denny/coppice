@@ -7,10 +7,12 @@
 ;;;; A headless compositor is the fixture.  A white 2x2 window at a known place
 ;;;; over a coloured background means what the copy wrote can be read back out of
 ;;;; the client's own mapping and compared with the frame the compositor drew.
+;;;; The two colours differ, so a pixel read back says which part of the frame it
+;;;; came from.
 ;;;;
 ;;;; Two kinds of client appear here.  The raw ones write messages by hand, which
-;;;; is how a test asks for a region that clips away or copies twice; the
-;;;; library client uses wayland.client, which is what a real tool does.
+;;;; is how a test asks for a region that clips away or copies twice; the library
+;;;; client uses wayland.client, which is what a real tool does.
 
 (in-package #:cl-user)
 
@@ -38,12 +40,22 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
+;;;
+;;; Every test needs the same three things: a headless compositor with a quiet
+;;; log, a private runtime directory, and a raw connection that carries no
+;;; protocol code.  The helpers here build them, so the rest of the file asks
+;;; only for the shape it wants to capture.
 ;;; ---------------------------------------------------------------------------
 
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Return a new private runtime directory for a compositor fixture.
+
+The name carries the universal time and a counter, so two fixtures made in the
+same second cannot collide.  The directory is created and then restricted to its
+owner, because the display's socket lives in it.  The caller deletes the tree.
+Returns the path as a string with a trailing slash."
   (let ((path (format nil "/tmp/cl-wayland-screencopy-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -54,7 +66,17 @@
                                                         (scale 1)
                                                         (background #xFF000000))
                                       &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Run BODY against a headless compositor on a private socket.
+
+COMPOSITOR is bound to the compositor inside BODY.  WIDTH, HEIGHT, SCALE and
+BACKGROUND shape the frame the tests capture, and default to a small unscaled black
+one.  The server logs at the warning level, which keeps the transcript to the
+test's own assertions.
+
+The pointer cursor is hidden: it sits at the origin and would otherwise be the
+first pixel every test reads, while the capture tests want the compositor's own
+content.  The display is closed and the runtime directory removed when BODY
+finishes, whether it returns or unwinds.  Returns the value of BODY."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -64,9 +86,6 @@
                                 :background ,background
                                 :display-name "screencopy-test-0"
                                 :runtime-dir ,directory)))
-              ;; The pointer arrow sits at the origin and would be the first pixel
-              ;; every test reads; the capture tests want the compositor's own
-              ;; content.
               (setf (cf:compositor-cursor-visible-p ,compositor) nil)
               (unwind-protect (locally ,@body)
                 (srv:close-display (cf:compositor-display ,compositor))))
@@ -74,14 +93,25 @@
                                                     :validate t))))))
 
 (defun global-named (display interface)
-  "The GLOBAL DISPLAY advertises for INTERFACE, or NIL."
+  "Return the global DISPLAY advertises for INTERFACE, or NIL.
+
+The match is on the interface name string, so the global's version does not
+matter and a global the display does not advertise comes back as NIL."
   (find interface (srv:display-globals display)
         :key #'srv:global-interface :test #'string=))
 
 (defun bind-screencopy (display socket &key (compositor-id 30) (shm-id 33)
                                               (output-id 34) (manager-id 7)
                                               (manager-version 3))
-  "Bind wl_compositor, wl_shm, wl_output and the capture manager on SOCKET."
+  "Bind the four globals a capture needs and return the events that follow.
+
+Sends get_registry on SOCKET, runs the server, then binds wl_compositor,
+wl_shm, wl_output and zwlr_screencopy_manager_v1 to COMPOSITOR-ID, SHM-ID,
+OUTPUT-ID and MANAGER-ID.  MANAGER-VERSION is the version asked of the capture
+manager; it is the only version the tests vary, because a frame's buffer_done
+depends on it.
+
+Returns the events read after the binds."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)
@@ -99,7 +129,12 @@
 
 (defun capture-output (display socket &key (frame-id 40) (output-id 34)
                                           (manager-id 7) (overlay-cursor 0))
-  "zwlr_screencopy_manager_v1.capture_output (opcode 0); return the events after it."
+  "Send zwlr_screencopy_manager_v1.capture_output (opcode 0) and return the events after it.
+
+FRAME-ID is the id of the frame proxy the request creates, OUTPUT-ID the wl_output
+to capture, and MANAGER-ID the capture manager on SOCKET.  OVERLAY-CURSOR says
+whether the pointer is drawn into the frame; it is zero, so the copied pixels are
+the scene alone."
   (send-message socket manager-id 0
                 (lambda (buffer)
                   (wire:put-new-id buffer frame-id)
@@ -111,7 +146,12 @@
 (defun capture-region (display socket x y width height
                        &key (frame-id 41) (output-id 34) (manager-id 7)
                             (overlay-cursor 0))
-  "capture_output_region (opcode 1); return the events after it."
+  "Send capture_output_region (opcode 1) and return the events after it.
+
+X, Y, WIDTH and HEIGHT are in output coordinates and are clipped to the output,
+so a region that runs past an edge copies the part that exists.  FRAME-ID names
+the frame proxy, OUTPUT-ID the wl_output, MANAGER-ID the capture manager on
+SOCKET, and OVERLAY-CURSOR whether the pointer is drawn in."
   (send-message socket manager-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer frame-id)
@@ -126,13 +166,20 @@
 
 (defun send-copy (display socket &key (frame-id 40) (buffer-id 21)
                                     (opcode 0))
-  "zwlr_screencopy_frame_v1.copy (opcode 0) or copy_with_damage (2)."
+  "Send zwlr_screencopy_frame_v1.copy (opcode 0) or copy_with_damage (opcode 2).
+
+FRAME-ID is the frame the request goes to and BUFFER-ID the wl_buffer it fills.
+OPCODE picks the variant, whose only difference is the damage event that
+copy_with_damage adds.  The reply stays on SOCKET for READ-EVENTS."
   (send-message socket frame-id opcode
                 (lambda (buffer) (wire:put-object buffer buffer-id)))
   (run-server display))
 
 (defun messages-on (events object-id &optional opcode)
-  "The messages in EVENTS that arrived on OBJECT-ID, optionally only OPCODE."
+  "Return the messages in EVENTS that arrived on OBJECT-ID.
+
+OPCODE, when given, keeps only the messages with that opcode.  Each event is a
+list of object id, opcode and reader, in the order the socket delivered them."
   (remove-if-not (lambda (event)
                    (and (= object-id (first event))
                         (or (null opcode) (= opcode (second event)))))
@@ -141,10 +188,15 @@
 (defun make-pool (display socket width height
                   &key (pool-id 20) (buffer-id 21) (shm-id 33)
                        (format srv:+wl-shm-format-argb8888+))
-  "Announce a solid black WIDTH x HEIGHT pool and a buffer cut from it.
+  "Announce a solid black WIDTH by HEIGHT pool and a buffer cut from it.
+
+POOL-ID, BUFFER-ID and SHM-ID are the ids the hand-written messages create, and
+FORMAT is the buffer's wl_shm format.  The pool starts black so a copy that wrote
+nothing leaves a colour the assertions can tell from the frame.
 
 Returns (values FD SIZE) so the test can map the file itself and read what the
-compositor wrote, exactly as a real client would."
+compositor wrote, exactly as a real client would.  FD is open and the caller
+closes it; SIZE is the file's byte length."
   (multiple-value-bind (fd size) (make-client-pool width height #xFF000000)
     (send-message socket shm-id 0
                   (lambda (buffer)
@@ -164,7 +216,15 @@ compositor wrote, exactly as a real client would."
     (values fd size)))
 
 (defun pooled-pixels (fd size width height)
-  "The file behind FD as little-endian ARGB8888 octets, packed row by row."
+  "Return a copy of the SIZE octets behind FD as little-endian ARGB8888 pixels.
+
+WIDTH and HEIGHT say how the buffer is laid out, one row of WIDTH pixels after
+another.  Reading the mapping the client itself sent is what makes a pixel
+assertion a claim about the compositor's output rather than about its internal
+structures.
+
+The file is mapped read-write and unmapped before the copy is returned, so the
+mapping does not outlive the call; the descriptor stays the caller's."
   (let ((mapping (ffi:map-file fd size
                                :protection (logior ffi:+prot-read+
                                                    ffi:+prot-write+)))
@@ -176,7 +236,10 @@ compositor wrote, exactly as a real client would."
     octets))
 
 (defun pixel (octets width x y)
-  "The premultiplied 0xAARRGGBB pixel at (X, Y) of packed ARGB8888 OCTETS."
+  "Return the premultiplied 0xAARRGGBB pixel at (X, Y) of packed ARGB8888 OCTETS.
+
+WIDTH is the row length in pixels, which is what turns X and Y into an offset
+into OCTETS."
   (let ((offset (* 4 (+ (* y width) x))))
     (logior (ash (aref octets (+ offset 3)) 24)
             (ash (aref octets (+ offset 2)) 16)
@@ -189,7 +252,12 @@ compositor wrote, exactly as a real client would."
   "Attach a 2x2 white buffer at (X, Y) and map it, so the frame has content.
 
 The surface is small and in front of the background, which is what a capture
-needs to prove it copied the composited frame and not its own cleared colour."
+needs to prove it copied the composited frame and not a cleared buffer.
+SURFACE-ID, COMPOSITOR-ID, POOL-ID and BUFFER-ID name the objects the
+hand-written messages create, and the shm file's descriptor is closed here once
+the buffer exists.
+
+Returns the events read after the commit."
   (send-message socket compositor-id 0
                 (lambda (buffer) (wire:put-new-id buffer surface-id)))
   (multiple-value-bind (fd size) (make-client-pool 2 2 #xFFFFFFFF)
@@ -222,6 +290,12 @@ needs to prove it copied the composited frame and not its own cleared colour."
 
 ;;; ---------------------------------------------------------------------------
 ;;; The buffer event
+;;;
+;;; Before a client may copy anything, a frame announces the buffer shape the
+;;; compositor expects: format, width, height and stride.  The tests here read
+;;; that event straight off the wire and check that the frame's server-side state
+;;; holds the same values.  The version-1 case belongs here because buffer_done
+;;; arrives at version 3, so a v1 frame must send the buffer event alone.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-frame-announces-the-buffer-it-needs
@@ -268,6 +342,13 @@ needs to prove it copied the composited frame and not its own cleared colour."
 
 ;;; ---------------------------------------------------------------------------
 ;;; Copying
+;;;
+;;; A copy is the moment the frame becomes pixels, so the tests here hold a
+;;; buffer, copy into it and read it back.  The background and the window are
+;;; distinct colours, which tells a copied pixel from one the buffer already
+;;; held, and the checks are at the window's corners so a wrong offset shows up.
+;;; A region is clipped to the output, and copy_with_damage reports the whole
+;;; frame as damaged here.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-copy-writes-the-composited-frame-and-answers-ready
@@ -396,16 +477,26 @@ needs to prove it copied the composited frame and not its own cleared colour."
 
 ;;; ---------------------------------------------------------------------------
 ;;; The errors
+;;;
+;;; A frame reports a capture it cannot perform with the failed event; misuse of
+;;; the interface is a wl_display.error instead.  A buffer of the wrong shape is
+;;; invalid_buffer, and a second copy on one frame is already_used.  Both name
+;;; the frame as the object in error, which the tests check alongside the code,
+;;; since that id tells a client which resource is at fault.
 ;;; ---------------------------------------------------------------------------
 
 (defun screencopy-attempt (display socket buffer-width buffer-height buffer-stride
                            &key (format srv:+wl-shm-format-argb8888+)
                                 (copies 1))
-  "Capture an output and copy a buffer of the given shape COPIES times.
+  "Capture an output, copy a buffer of the given shape COPIES times, and return the errors.
 
-Returns the wl_display.error messages in what followed the last copy, which is
-what the caller asserts on: a second copy is already_used, and a wrong shape is
-invalid_buffer."
+BUFFER-WIDTH, BUFFER-HEIGHT and BUFFER-STRIDE describe the buffer sent, which
+need not match the frame, and FORMAT is its wl_shm format.  The socket must not
+be bound yet: this helper binds it, captures the output and creates the pool.
+
+Returns the wl_display.error events that followed the last copy, which is what
+the caller asserts on.  A second copy on the same frame is already_used, and a
+buffer of the wrong shape is invalid_buffer."
   (bind-screencopy display socket)
   (capture-output display socket)
   (multiple-value-bind (fd size) (make-client-pool buffer-width buffer-height
@@ -477,6 +568,11 @@ invalid_buffer."
 
 ;;; ---------------------------------------------------------------------------
 ;;; Lifetime
+;;;
+;;; The manager exists only to create frames, so destroying it must not take the
+;;; frames with it, and a frame's own destroy is what releases its id.  A client
+;;; frees the manager as soon as it has the frames it asked for, which makes this
+;;; the order real tools rely on.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-destroyed-manager-leaves-its-frames-usable
@@ -513,6 +609,12 @@ invalid_buffer."
 
 ;;; ---------------------------------------------------------------------------
 ;;; A compositor that cannot capture an output
+;;;
+;;; A capture is only worth anything when it comes back with the frame of the
+;;; output that was asked for, so one test adds a second, smaller output and
+;;; checks that the shape and the pixels are that output's.  Another takes the
+;;; target away from an output, which is what a backend leaves behind between
+;;; targets, and expects a failed event rather than an empty copy.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-second-output-is-captured-from-its-own-frame
@@ -576,14 +678,24 @@ invalid_buffer."
 
 ;;; ---------------------------------------------------------------------------
 ;;; The client library, which is what a real tool uses
+;;;
+;;; The other tests write protocol by hand; this one goes through
+;;; wayland.client, so the copy path is driven the way a screenshot tool would
+;;; drive it.  The client and the compositor live in one process, so a repeating
+;;; timer runs the server while the client waits for its events.
 ;;; ---------------------------------------------------------------------------
 
 (defun client-capture (client)
   "Capture the first advertised output with the client library.
 
-CLIENT is a connected wayland.client display.  Returns five values: the frame
-proxy, the buffer width, height and stride, and the pool holding the copied
-pixels."
+CLIENT is a connected wayland.client display.  The registry is searched for
+wl_shm, zwlr_screencopy_manager_v1 and wl_output, the manager is asked for a
+capture, and the frame is copied into a pool sized from the buffer event.
+Records one assertion that the frame reached :ready.
+
+Returns five values: the frame proxy, which the caller destroys; the buffer
+WIDTH, HEIGHT and STRIDE; and the pool holding the copied pixels, which the
+caller frees."
   (let ((registry (wc:wl-display.get-registry client))
         (globals '()))
     (push (lambda (event &rest arguments)

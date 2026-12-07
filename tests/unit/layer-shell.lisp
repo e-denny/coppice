@@ -3,14 +3,13 @@
 ;;;;
 ;;;; wlr-layer-shell: the protocol on the wire, and the compositor's placement.
 ;;;;
-;;;; The wire tests use two raw connections and the server's own objects, in the
-;;;; style of tests/unit/data-device.lisp: what a configure event contains and what
-;;;; the state machine believes are two different claims, and both are checked.
+;;;; The wire tests drive a raw connection and inspect the server's own objects: what
+;;;; a configure event carries and what the state machine believes are two different
+;;;; claims, and both are checked.
 ;;;;
-;;;; The placement tests use a headless compositor and faked layer surfaces (the
-;;;; trick tests/unit/tinywl.lisp uses): a node's position and the configure it was
-;;;; sent are the compositor's answer, and arithmetic is easier to read as numbers
-;;;; than as a screenshot.
+;;;; The placement tests use a headless compositor and faked layer surfaces: a node's
+;;;; position and the configure it was sent are the compositor's answer, and
+;;;; arithmetic is easier to read as numbers than as a screenshot.
 
 (in-package #:cl-user)
 
@@ -45,18 +44,30 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; Raw-wire fixtures
+;;;
+;;; Each fixture sends one request on the socket and lets the server run, so a test
+;;; states what the client asked and then reads what the server holds.  The object ids
+;;; are defaults: a test that needs another id passes one.
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-layer-display ((display) &body body)
-  "A display offering wl_shm (1), wl_compositor (2), wl_seat (3) and the layer
-shell (4)."
+  "A display with wl_shm, wl_compositor, wl_seat and the layer shell.
+
+DISPLAY is the variable BODY sees.  The globals are registered in that order, so their
+numeric names are 1, 2, 3 and 4, which the raw-wire fixtures below bind by number."
   `(with-seat-display (,display)
      (srv:add-layer-shell-global ,display)
      (locally ,@body)))
 
 (defun bind-layer (display socket &key (compositor-id 30) (layer-id 5) (shm-id 33)
                                     (surface-id 31))
-  "get_registry, then bind wl_compositor, wl_shm and zwlr_layer_shell_v1."
+  "Bind wl_compositor, wl_shm and zwlr_layer_shell_v1, then create a wl_surface.
+
+DISPLAY is the compositor whose registry the exchange runs on, and SOCKET is its client
+end.  COMPOSITOR-ID, LAYER-ID, SHM-ID and SURFACE-ID name the new objects, so a test
+can reach them afterwards with SERVER-OBJECT.  The registry hands out four globals in a
+fixed order: wl_shm is 1, wl_compositor 2, wl_seat 3 and the layer shell 4.  Returns
+SOCKET."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; four global announcements
@@ -72,7 +83,12 @@ shell (4)."
 (defun get-layer-surface (display socket &key (layer-id 5) (surface-id 31)
                                              (layer-surface-id 32) output
                                              (layer 2) (namespace "test-panel"))
-  "zwlr_layer_shell_v1.get_layer_surface (opcode 0)."
+  "zwlr_layer_shell_v1.get_layer_surface (opcode 0).
+
+LAYER-ID is the manager, SURFACE-ID the wl_surface that takes the role, and
+LAYER-SURFACE-ID the new object.  OUTPUT is the wl_output proxy, or NIL to let the
+compositor choose.  LAYER is the protocol's layer enum, 2 (top) by default, and
+NAMESPACE is the name the client gives itself, \"test-panel\" by default."
   (send-message socket layer-id 0
                 (lambda (buffer)
                   (wire:put-new-id buffer layer-surface-id)
@@ -83,12 +99,16 @@ shell (4)."
   (run-server display))
 
 (defun commit (display socket &optional (surface-id 31))
-  "wl_surface.commit."
+  "Commit SURFACE-ID with wl_surface.commit and let the server run."
   (send-message socket surface-id 6 nil)
   (run-server display))
 
 (defun set-layer-size (display socket width height &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_size (opcode 0)."
+  "zwlr_layer_surface_v1.set_size (opcode 0).
+
+WIDTH and HEIGHT are the requested size in surface-local pixels.  Zero asks the
+compositor to decide that dimension, which the protocol allows only between opposite
+anchors."
   (send-message socket layer-surface-id 0
                 (lambda (buffer)
                   (wire:put-uint buffer width)
@@ -96,20 +116,30 @@ shell (4)."
   (run-server display))
 
 (defun set-layer-anchor (display socket anchor &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_anchor (opcode 1)."
+  "zwlr_layer_surface_v1.set_anchor (opcode 1).
+
+ANCHOR is a bitfield of the protocol's edges: 1 top, 2 bottom, 4 left, 8 right.  A
+surface with no anchor is centred."
   (send-message socket layer-surface-id 1
                 (lambda (buffer) (wire:put-uint buffer anchor)))
   (run-server display))
 
 (defun set-layer-exclusive-zone (display socket zone &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_exclusive_zone (opcode 2)."
+  "zwlr_layer_surface_v1.set_exclusive_zone (opcode 2).
+
+ZONE is the number of pixels reserved along the anchored edge.  Zero reserves nothing
+but places the surface inside the usable area; -1 reserves nothing and places it
+against the output's own edges."
   (send-message socket layer-surface-id 2
                 (lambda (buffer) (wire:put-int buffer zone)))
   (run-server display))
 
 (defun set-layer-margin (display socket top right bottom left
                          &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_margin (opcode 3)."
+  "zwlr_layer_surface_v1.set_margin (opcode 3).
+
+TOP, RIGHT, BOTTOM and LEFT are the margins in that order, in surface-local pixels,
+measured inwards from the anchored edges."
   (send-message socket layer-surface-id 3
                 (lambda (buffer)
                   (wire:put-int buffer top)
@@ -120,25 +150,33 @@ shell (4)."
 
 (defun set-layer-keyboard-interactivity (display socket interactivity
                                          &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_keyboard_interactivity (opcode 4)."
+  "zwlr_layer_surface_v1.set_keyboard_interactivity (opcode 4).
+
+INTERACTIVITY is the protocol enum: 0 none, 1 exclusive, 2 on-demand."
   (send-message socket layer-surface-id 4
                 (lambda (buffer) (wire:put-uint buffer interactivity)))
   (run-server display))
 
 (defun set-layer-layer (display socket layer &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.set_layer (opcode 8)."
+  "zwlr_layer_surface_v1.set_layer (opcode 8).
+
+LAYER is the protocol enum: 0 background, 1 bottom, 2 top, 3 overlay."
   (send-message socket layer-surface-id 8
                 (lambda (buffer) (wire:put-uint buffer layer)))
   (run-server display))
 
 (defun ack-layer-configure (display socket serial &key (layer-surface-id 32))
-  "zwlr_layer_surface_v1.ack_configure (opcode 6)."
+  "zwlr_layer_surface_v1.ack_configure (opcode 6) for SERIAL."
   (send-message socket layer-surface-id 6
                 (lambda (buffer) (wire:put-uint buffer serial)))
   (run-server display))
 
 (defun read-layer-configure (socket)
-  "One zwlr_layer_surface_v1.configure, as (values SERIAL WIDTH HEIGHT)."
+  "One zwlr_layer_surface_v1.configure, as (values SERIAL WIDTH HEIGHT).
+
+Checks that exactly one event arrived, that it came to object 32 and that its opcode is
+the layer surface's configure: a wrong object or a wrong opcode fails the test instead
+of yielding a value to interpret."
   (let ((events (read-events socket)))
     (ok (= 1 (length events))
         (format nil "one configure expected, got ~D message~:P"
@@ -152,7 +190,11 @@ shell (4)."
 
 (defun make-test-buffer (display socket &key (shm-id 33) (pool-id 20)
                                           (buffer-id 21) (width 8) (height 4))
-  "A real WIDTH x HEIGHT ARGB8888 buffer on the fixture's wl_shm."
+  "A real WIDTH x HEIGHT ARGB8888 buffer on the fixture's wl_shm.
+
+WIDTH and HEIGHT default to 8 by 4; SHM-ID, POOL-ID and BUFFER-ID default to 33, 20 and
+21.  The pool is backed by a file descriptor that is closed before the call returns, so
+the test leaks no descriptor."
   (multiple-value-bind (fd size) (make-client-pool width height #xFF00FF00)
     (unwind-protect
          (progn
@@ -165,6 +207,12 @@ shell (4)."
 
 ;;; ---------------------------------------------------------------------------
 ;;; The protocol
+;;;
+;;; Each test sends either a request that is wrong in one way and checks the error the
+;;; server answers with -- object, code and text -- or a request that is right and
+;;; checks the state the server keeps and the serial it leaves for the ack.  A
+;;; configure is an event, so the two claims are read from opposite ends of the same
+;;; connection.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-layer-surface-gets-a-configure-on-its-first-commit
@@ -406,11 +454,20 @@ shell (4)."
 
 ;;; ---------------------------------------------------------------------------
 ;;; A popup parent can be a layer surface
+;;;
+;;; An xdg_popup normally hangs from an xdg_surface; the layer shell's get_popup exists
+;;; so a menu can hang from a panel instead.  The test builds the popup by hand with a
+;;; null parent and lets the layer surface adopt it, which is the path that reaches the
+;;; layer shell's popup code.
 ;;; ---------------------------------------------------------------------------
 
 (defun bind-layer-xdg (display socket &key (compositor-id 3) (wm-base-id 4)
                                           (layer-id 5) (surface-id 31))
-  "Bind wl_compositor, xdg_wm_base and zwlr_layer_shell_v1, and make a surface."
+  "Bind wl_compositor, xdg_wm_base and zwlr_layer_shell_v1, then create a wl_surface.
+
+The layer shell is registered first, so it is global 4 and xdg_wm_base is global 5.
+COMPOSITOR-ID, WM-BASE-ID, LAYER-ID and SURFACE-ID name the new objects.  Returns
+SOCKET."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; four globals
@@ -473,8 +530,8 @@ shell (4)."
                (ok (eq (server-object display 31)
                        (srv:popup-parent-surface popup))
                    "placement asks for the layer surface's wl_surface"))
-             ;; The popup's initial commit is answered now that it has a parent:
-             ;; xdg_popup.configure and xdg_surface.configure.
+             ;; The popup's initial commit is answered because the popup has a
+             ;; parent: xdg_popup.configure and xdg_surface.configure.
              (commit display socket 40)
              (let ((events (read-events socket)))
                (ok (= 2 (length events))
@@ -495,12 +552,19 @@ shell (4)."
 
 ;;; ---------------------------------------------------------------------------
 ;;; Placement policy: a headless compositor and faked layer surfaces
+;;;
+;;; These tests decide where a mapped layer surface lands and in which band it stacks,
+;;; given only its state.  A headless compositor supplies the output and the scene; a
+;;; faked layer surface stands in for a client that has finished its handshake, so
+;;; every assertion is a number rather than a screenshot.
 ;;; ---------------------------------------------------------------------------
 
 (defvar *directory-counter* 0)
 (defvar *fake-id* 1000)
 
 (defun make-test-directory ()
+  ;; A fresh private runtime directory, mode 0700, whose path name ends in a slash so
+  ;; a socket name can be appended to it.
   (let ((path (format nil "/tmp/cl-wayland-layer-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -510,7 +574,13 @@ shell (4)."
 (defmacro with-layer-compositor ((compositor &key (width 1000) (height 600)
                                             class)
                                  &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "A headless compositor on a private socket, and a quiet server.
+
+COMPOSITOR is the variable BODY sees.  WIDTH and HEIGHT are its layout size, 1000 by
+600 by default, and CLASS is the compositor class, HEADLESS-COMPOSITOR unless a test
+needs one that records an event.  The socket lives in a fresh private runtime
+directory, removed when BODY finishes, and the server logs at :warn so a passing run
+stays quiet."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -528,7 +598,8 @@ shell (4)."
 (defclass recording-layer-surface (srv:zwlr-layer-surface-v1)
   ((configures :initform nil :accessor recording-layer-surface-configures)
    (closed-p :initform nil :accessor recording-layer-surface-closed-p))
-  (:documentation "A layer surface that keeps its configures and its close."))
+  (:documentation
+   "A layer surface that records each configure and whether it was closed."))
 
 (defmethod wlr:zwlr-layer-surface-v1.configure
     ((layer-surface recording-layer-surface) serial width height)
@@ -539,11 +610,19 @@ shell (4)."
   (setf (recording-layer-surface-closed-p layer-surface) t))
 
 (defun configure-shapes (layer-surface)
-  "Every configure LAYER-SURFACE recorded, newest first, as (WIDTH HEIGHT)."
+  "Every configure LAYER-SURFACE recorded, newest first, as (WIDTH HEIGHT).
+
+WIDTH and HEIGHT are the size the compositor asked for.  Returns the list of pairs,
+newest first, so the first element is the latest configure."
   (recording-layer-surface-configures layer-surface))
 
 (defun add-test-node (compositor surface &key (mapped t))
-  "Put SURFACE in COMPOSITOR's scene and in its surface list, as a commit would."
+  "Put SURFACE in COMPOSITOR's scene and in its surface list, as a commit would.
+
+MAPPED, true by default, decides whether the surface gets a scene node.  The surface is
+marked committed either way, and its owner is a fresh CF-COMPOSITOR with COMPOSITOR in
+its headless slot, because the framework walks from a surface to its compositor through
+the owner.  Returns the scene node, or NIL when MAPPED is false."
   (setf (cf:compositor-surfaces compositor)
         (append (cf:compositor-surfaces compositor) (list surface)))
   (setf (srv:surface-owner surface)
@@ -565,9 +644,11 @@ shell (4)."
                                           (mapped t) (configured t))
   "A layer surface with a committed state, a mapped node, and a recording client.
 
-The state is what a commit would have made current; CONFIGURED T records a configure
-at the requested size, which is the state a client is in after the handshake and
-before the compositor has arranged it."
+LAYER, ANCHOR, WIDTH, HEIGHT, MARGINS, ZONE and INTERACTIVITY are the state a commit
+would have made current; MARGINS is (TOP RIGHT BOTTOM LEFT).  MAPPED, true by default,
+decides whether the surface has a scene node.  CONFIGURED T records a configure at the
+requested size, which is the state a client is in after the handshake and before the
+compositor has arranged it.  Returns the layer surface."
   (let* ((display (cf:compositor-display compositor))
          (client (make-instance 'srv:client :id 99 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface :client client
@@ -597,13 +678,18 @@ before the compositor has arranged it."
     layer-surface))
 
 (defun fake-window-node (compositor)
-  "A plain mapped surface node, which the stack treats as an ordinary window."
+  "A plain mapped surface node, which the stack treats as an ordinary window.
+
+The node sits where a mapping puts it, at the top of COMPOSITOR's scene root.  Returns
+the scene node."
   (let* ((display (cf:compositor-display compositor))
          (client (make-instance 'srv:client :id 98 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface :client client
                                  :id (incf *fake-id*) :interface nil :version 1)))
     (add-test-node compositor surface)))
 
+;; Where NODE sits among COMPOSITOR's root children, which is the stacking order: a
+;; higher index draws on top.
 (defun node-index (compositor node)
   (position node (scene:node-children (scene:scene-root (cf:compositor-scene compositor)))
             :test #'eq))
@@ -752,7 +838,8 @@ before the compositor has arranged it."
 
 (defclass area-recording-compositor (cf:headless-compositor)
   ((areas :initform nil :accessor recording-areas))
-  (:documentation "A compositor that remembers each usable area it was told about."))
+  (:documentation
+   "A compositor that records each usable area it is told about, newest first."))
 
 (defmethod cf:usable-area-changed ((compositor area-recording-compositor) output
                                    x y width height)
@@ -868,6 +955,10 @@ before the compositor has arranged it."
 
 ;;; ---------------------------------------------------------------------------
 ;;; A real client against the compositor that advertises the global
+;;;
+;;; The rest of the file builds its objects by hand.  This test takes the whole path
+;;; over a socket against the headless compositor itself: registry, binds, a configure,
+;;; an ack, a real buffer, and a rendered frame.
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-real-client-gets-the-compositors-width

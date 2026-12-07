@@ -1,20 +1,20 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; cf.input on libxkbcommon: the keymap, the names and the modifier state (D57).
+;;;; cf.input on libxkbcommon: the keymap, the names and the modifier state.
 ;;;;
 ;;;; These tests compile real keymaps -- the library and /usr/share/X11/xkb are
 ;;;; there, and a keymap that does not compile is the first failure worth having --
-;;;; and then ask the questions a compositor asks: which keycode does a binding's
-;;;; name mean, what is a code called, which bit is Alt, and what does pressing
-;;;; Shift do to the state a client will be told about.
+;;;; and then ask the questions a compositor asks: what keycode a binding's name
+;;;; means, what a code is called, which bit is Alt, and what pressing Shift does
+;;;; to the state a client is told about.
 ;;;;
 ;;;; Layout-dependent assertions compile their own keymap (`:layout \"us\"` and
 ;;;; `:layout \"de\"`) rather than trusting the environment: the default keymap is
 ;;;; whatever XKB_DEFAULT_LAYOUT says, which on somebody's machine is not `us`, and
 ;;;; a test that assumed it would fail in Germany for the wrong reason.
 ;;;;
-;;;; What only a client can answer -- that the serialized text parses in *its*
+;;;; What only a client can answer -- that the serialised text parses in *its*
 ;;;; xkbcommon -- is scripts/xkb-gate.lisp's business.
 
 (in-package #:cl-user)
@@ -22,7 +22,7 @@
 (defpackage #:wayland.test.input
   (:use #:cl #:rove)
   (:local-nicknames (#:input #:cf.input))
-  (:documentation "Tests for cf.input: keymaps, key names and modifier state (D57)."))
+  (:documentation "Tests for cf.input: keymaps, key names and modifier state."))
 
 (in-package #:wayland.test.input)
 
@@ -31,7 +31,11 @@
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-keymap ((variable &rest arguments) &body body)
-  "Bind VARIABLE to a freshly compiled keymap and free it afterwards."
+  "Bind VARIABLE to a keymap compiled from ARGUMENTS, run BODY, and free it.
+
+ARGUMENTS are the keyword arguments COMPILE-KEYMAP takes, and VARIABLE holds the
+KEYMAP they name.  The keymap is freed with UNREF-KEYMAP on every exit from BODY,
+whether BODY returns or signals.  Returns the value of BODY."
   `(let ((,variable (input:compile-keymap ,@arguments)))
      (unwind-protect (progn ,@body)
        (input:unref-keymap ,variable))))
@@ -58,22 +62,24 @@
           "MAKE-KEYMAP is the seat-facing name for KEYMAP-TEXT"))))
 
 (deftest the-serialized-map-has-the-keys-a-terminal-needs
-  ;; The map is the layout's now, not a table in this file, so what is asserted is
-  ;; that the keys every session depends on are still in it.  The serialized form
-  ;; writes keysym *values* (0xff1b) rather than names, so the values are what are
-  ;; searched for: Escape, Tab, Return, the modifiers, F1/F2, an arrow, a letter.
+  ;; The map comes from the layout rather than from a table in this file, so what
+  ;; is asserted is that the keys every session depends on are in it.  The
+  ;; serialised form writes keysym *values* (0xff1b) rather than names, so the
+  ;; values are what are searched for: Escape, Tab, Return, the modifiers, F1/F2,
+  ;; an arrow, a letter.
   (let ((text (input:make-keymap)))
     (dolist (name '("Escape" "Tab" "Return" "BackSpace" "Shift_L" "Control_L"
                     "Alt_L" "Super_L" "F1" "F2" "Left" "space" "a" "z"))
       (let ((hex (format nil "#x~(~X~)" (input:keysym name))))
-        ;; The map writes keysyms as 0xNNNN; the value is what matters, not case.
+        ;; The map writes keysyms as 0xNNNN; the value is what is searched for, and
+        ;; the hex digits' case does not matter.
         (ok (or (search hex text :test #'char-equal)
                 (search (format nil "0x~(~X~)" (input:keysym name)) text :test #'char-equal))
             (format nil "the keymap carries ~A (0x~X)" name (input:keysym name)))))))
 
 (deftest a-layout-that-does-not-exist-is-reported-and-the-default-still-works
-  ;; Two different contracts.  Naming a layout yourself and getting it wrong is a
-  ;; mistake worth signalling: the library has no fallback for `zz', and silently
+  ;; Two contracts differ here.  A layout the caller names and gets wrong is a
+  ;; mistake worth signalling: COMPILE-KEYMAP has no fallback for `zz', and silently
   ;; compiling something else would hide a typo in a config.  The *session's* keymap
   ;; is different -- a typo in XKB_DEFAULT_LAYOUT must not stop a compositor from
   ;; starting -- so DEFAULT-KEYMAP falls back and says so on stderr.
@@ -208,9 +214,8 @@
   ;; unlocks -- and not the masks in between, which are the library's business.
   ;; Measured against the same keymap in C: a tap's *press* applies the lock, and
   ;; the unlock lands on the second tap's *release*, so a test written against the
-  ;; intermediate masks would be encoding an implementation detail of xkbcommon's
-  ;; compatibility rules rather than the behaviour a person expects.  (The old
-  ;; hand-written table, by contrast, had to pick a moment and picked the press.)
+  ;; intermediate masks would encode an implementation detail of xkbcommon's
+  ;; compatibility rules rather than the behaviour a person expects.
   (let ((modifiers (input:make-modifiers)))
     (unwind-protect
          (progn
@@ -228,7 +233,7 @@
 
 (deftest the-state-says-what-a-key-types-now
   ;; KEY-NAME-FOR-CODE names the *key*; this names what it produces in the current
-  ;; state, which is what a client applies its own keymap to.
+  ;; state, which is what a client's own keymap would make of the same code.
   (let ((modifiers (input:make-modifiers)))
     (unwind-protect
          (progn

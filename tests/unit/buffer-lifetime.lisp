@@ -4,12 +4,12 @@
 ;;;; A buffer's pixels outlive its wl_buffer resource while a surface shows them.
 ;;;;
 ;;;; The protocol lets a client destroy a buffer as soon as the compositor has
-;;;; released it, and a client that puts one picture on screen and then has nothing
-;;;; more to draw -- a lock screen is the case that found this -- does exactly that
-;;;; and expects the picture to stay.  So the resource's destroy is a note: the pool
-;;;; stays mapped and a renderer keeps its copy until the surface replaces the buffer
-;;;; or dies.  These tests draw the same pixels twice across the destroy, and watch
-;;;; the pool's mapping to see when the pixels really go.
+;;;; released it.  A client that puts one picture on screen and then has nothing more
+;;;; to draw -- a lock screen is the usual case -- does exactly that and expects the
+;;;; picture to stay.  So the resource's destroy is only a note: the pool stays
+;;;; mapped, and the renderer keeps its copy until the surface replaces the buffer or
+;;;; dies.  These tests draw the same pixels twice across the destroy and watch the
+;;;; pool's mapping to see when the pixels really go.
 
 (in-package #:cl-user)
 
@@ -36,6 +36,10 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; A headless compositor in a private runtime directory, a raw client socket, and
+;;; the pool setup every test below uses, so each test owns its server and leaves
+;;; nothing behind.
 
 (defvar *directory-counter* 0)
 
@@ -66,7 +70,10 @@
         :key #'srv:global-interface :test #'string=))
 
 (defun bind-compositor (display socket)
-  "Bind wl_compositor and wl_shm and make one surface; returns the surface id."
+  "Bind wl_compositor and wl_shm, then create one surface.
+
+DISPLAY drives the server side and SOCKET is the raw client connection.  Returns the
+new surface's id, 31."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)
@@ -81,10 +88,16 @@
 
 (defun make-pool-and-buffer (display socket colour &key (pool-id 20) (buffer-id 21)
                                                 (width 20) (height 10))
-  "A pool and a buffer of COLOUR; returns (values pool buffer).
+  "A wl_shm pool and a wl_buffer filled with COLOUR.
 
-The pool's descriptor is closed here, as a client would: a pool keeps its buffer
-alive after wl_shm_pool.destroy, so the ids are what the test keeps."
+DISPLAY drives the server side and SOCKET is the raw client connection.  POOL-ID and
+BUFFER-ID are the wire ids to give them, and WIDTH and HEIGHT are the buffer's size in
+pixels; the defaults are the values the tests below share.  Returns the pool id and
+the buffer id as two values.
+
+The pool's descriptor is closed here, as a client closes it once the pool is made: a
+pool keeps its buffer alive after wl_shm_pool.destroy, so the ids are what the test
+keeps."
   (multiple-value-bind (fd size) (make-client-pool width height colour)
     (unwind-protect
          (progn
@@ -124,13 +137,18 @@ alive after wl_shm_pool.destroy, so the ids are what the test keeps."
   (run-server display))
 
 (defun pool-mapped-p (pool)
-  "Whether POOL's pixels are still mapped.  POOL is the object, not an id: a
-destroyed pool's id comes back, while the object outlives it for its buffers."
+  "Return true when POOL's pixels are still mapped.
+
+POOL is the pool object, not its wire id: a destroyed pool's id is free to be reused,
+while the object outlives it for as long as its buffers need the pixels."
   (and (srv:shm-pool-mapping pool) t))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The pixels outlive the resource
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; The pixel data must survive wl_buffer.destroy while a surface still shows it, and
+;;; must be freed exactly when the surface moves on or dies.
 
 (deftest a-destroyed-buffer-that-is-still-shown-keeps-its-pixels
   (with-life-compositor (compositor)
@@ -164,7 +182,7 @@ destroyed pool's id comes back, while the object outlives it for its buffers."
                (destroy-buffer display socket 21)
                (ok (pool-mapped-p pool)
                    "the pixels stay mapped while the surface shows them")
-               ;; A second pool and buffer take the surface over.
+               ;; A second pool and buffer replace the first on the surface.
                (make-pool-and-buffer display socket #xFF00FF00
                                      :pool-id 22 :buffer-id 23)
                (attach-and-commit display socket 31 23)
@@ -204,8 +222,8 @@ destroyed pool's id comes back, while the object outlives it for its buffers."
              (make-pool-and-buffer display socket #xFF0000FF)
              (make-pool-and-buffer display socket #xFF00FF00
                                    :pool-id 22 :buffer-id 23)
-             ;; Attach both before one commit: the first is released by the
-             ;; second attach, never reaches the screen, and cannot be shown.
+             ;; Both attaches precede the only commit: the second releases the first,
+             ;; which therefore never reaches the screen and cannot be shown.
              (send-message socket 31 1
                            (lambda (buffer)
                              (wire:put-object buffer 21)

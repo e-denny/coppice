@@ -6,7 +6,7 @@
 ;;;; The wire tests are in the style of tests/unit/data-device.lisp: raw
 ;;;; connections and the server's own objects, because "the client created an
 ;;;; inhibitor" and "the compositor may not blank" are two different claims and
-;;;; both are worth checking.  The last test uses a headless compositor and a
+;;;; both are worth checking.  The final test uses a headless compositor and a
 ;;;; real raw client to check that the framework's answer follows a surface's
 ;;;; mapping and the inhibitor's lifetime.
 
@@ -32,18 +32,28 @@
                 #:attach-buffer
                 #:server-object)
   (:documentation
-   "Tests for idle-inhibit: creation, destruction, surface loss and the query."))
+   "Tests for idle-inhibit: the manager, inhibitor lifetime, surface loss and the
+compositor's query."))
 
 (in-package #:wayland.test.idle-inhibit)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test opens with the same moves: a display carrying the globals it needs,
+;; a registry, then the binds.  These helpers fix the client-side object ids, so an
+;; assertion can reach the matching server object by number instead of carrying a
+;; lookup table.
 
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Create and return a private runtime directory for a compositor fixture.
+
+The name carries the universal time and a counter, so two fixtures started in the
+same second do not share a directory, and the directory is chmodded to 0700.  The
+caller deletes it."
   (let ((path (format nil "/tmp/cl-wayland-idle-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -51,7 +61,11 @@
     path))
 
 (defmacro with-idle-display ((display) &body body)
-  "A display offering wl_shm (1), wl_compositor (2) and the idle manager (3)."
+  "Run BODY on a display offering wl_shm (1), wl_compositor (2) and the idle
+manager (3).
+
+The numbers are the globals' advertised names, which is how the tests below bind
+them.  DISPLAY is bound to the display."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -66,7 +80,11 @@
      (locally ,@body)))
 
 (defmacro with-idle-compositor ((compositor) &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Run BODY with COMPOSITOR bound to an 800 by 600 headless compositor on a
+private socket.
+
+The server logs at :warn, so a passing test prints nothing.  The display is closed
+and the runtime directory deleted when BODY exits."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -82,7 +100,11 @@
 
 (defun bind-idle (display socket &key (shm-id 33) (compositor-id 30)
                                     (manager-id 5) (surface-id 31))
-  "Bind wl_shm, wl_compositor and zwp_idle_inhibit_manager_v1, then make a surface."
+  "Run get_registry and bind wl_shm, wl_compositor and zwp_idle_inhibit_manager_v1,
+then create one surface.
+
+SHM-ID, COMPOSITOR-ID, MANAGER-ID and SURFACE-ID are the client-side ids claimed
+for the four objects.  Returns SOCKET, with the two shm format events drained."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; three global announcements
@@ -97,7 +119,10 @@
 
 (defun create-inhibitor (display socket &key (manager-id 5) (surface-id 31)
                                           (inhibitor-id 40))
-  "zwp_idle_inhibit_manager_v1.create_inhibitor (opcode 1)."
+  "Send zwp_idle_inhibit_manager_v1.create_inhibitor (opcode 1) and run the server.
+
+MANAGER-ID is the manager's client-side id, INHIBITOR-ID the id claimed for the new
+inhibitor, and SURFACE-ID the surface it inhibits.  Returns NIL."
   (send-message socket manager-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer inhibitor-id)
@@ -105,18 +130,27 @@
   (run-server display))
 
 (defun destroy-inhibitor (display socket &key (inhibitor-id 40))
-  "zwp_idle_inhibitor_v1.destroy (opcode 0)."
+  "Send zwp_idle_inhibitor_v1.destroy (opcode 0) and run the server.
+
+INHIBITOR-ID is the client-side id of the inhibitor.  Returns NIL."
   (send-message socket inhibitor-id 0 nil)
   (run-server display))
 
 (defun destroy-surface (display socket &key (surface-id 31))
-  "wl_surface.destroy (opcode 0)."
+  "Send wl_surface.destroy (opcode 0) and run the server.
+
+SURFACE-ID is the client-side id of the surface.  Returns NIL."
   (send-message socket surface-id 0 nil)
   (run-server display))
 
 (defun map-surface (display socket &key (shm-id 33) (surface-id 31)
                                       (pool-id 20) (buffer-id 21))
-  "Give SURFACE an 8x4 ARGB8888 buffer and commit it, so it maps."
+  "Give SURFACE an 8 by 4 ARGB8888 buffer and commit it, so it maps.
+
+The buffer is filled with opaque green, and the pool's file descriptor is closed
+once the buffer exists.  SHM-ID, SURFACE-ID, POOL-ID and BUFFER-ID are the
+client-side ids, and the width and height are fixed at 8 and 4.  The server is run
+after the commit, so the surface has mapped by the time this returns."
   (multiple-value-bind (fd size) (make-client-pool 8 4 #xFF00FF00)
     (unwind-protect
          (progn
@@ -131,13 +165,18 @@
   (run-server display))
 
 (defun global-named (display interface)
-  "The GLOBAL DISPLAY advertises for INTERFACE, or NIL."
+  "Return the global DISPLAY advertises for INTERFACE, or NIL when there is none.
+
+INTERFACE is compared with the advertised interface name as a string, so the
+caller passes the protocol name."
   (find interface (srv:display-globals display)
         :key #'srv:global-interface :test #'string=))
 
 (defmacro with-idle-xdg-display ((display) &body body)
-  "A display offering wl_shm (1), wl_compositor (2), xdg_wm_base (3) and the
-idle manager (4), so a test can inhibit a surface that has a window role."
+  "Run BODY on a display offering wl_shm (1), wl_compositor (2), xdg_wm_base (3)
+and the idle manager (4), so a test can inhibit a surface that holds a window role.
+
+The numbers are the globals' advertised names.  DISPLAY is bound to the display."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -156,7 +195,11 @@ idle manager (4), so a test can inhibit a surface that has a window role."
      (locally ,@body)))
 
 (defun bind-idle-xdg (display socket)
-  "Bind the fixture's globals and make a toplevel: surface 31, shell 32, window 34."
+  "Bind the fixture's globals and create a toplevel: surface 31, xdg_surface 32
+and xdg_toplevel 34.
+
+The idle manager is bound as 5.  Returns SOCKET, with the two shm format events
+drained."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; four global announcements
@@ -177,7 +220,12 @@ idle manager (4), so a test can inhibit a surface that has a window role."
   socket)
 
 (defun read-xdg-configure-serial (socket)
-  "The serial of the initial xdg configure pair, checking both events."
+  "Read the initial xdg configure pair and return the serial it carries.
+
+The pair is xdg_toplevel.configure on 34 and xdg_surface.configure on 32, both
+opcode 0; the serial read is the xdg_surface event's, the one a later
+xdg_surface.ack_configure names.  The test asserts that both events arrive and that
+their ids and opcodes are right."
   (let ((events (read-events socket)))
     (ok (= 2 (length events))
         (format nil "the configure pair expected, got ~D message~:P"
@@ -194,6 +242,11 @@ idle manager (4), so a test can inhibit a surface that has a window role."
 ;;; ---------------------------------------------------------------------------
 ;;; The protocol
 ;;; ---------------------------------------------------------------------------
+;;
+;; These tests drive the protocol over a raw connection and read the server's own
+;; objects, because the wire alone cannot say whether the inhibitor was linked to
+;; its surface, whether a second inhibitor is independent, or what survives the
+;; destruction of a surface or a manager.
 
 (deftest the-idle-manager-is-advertised-at-version-one
   (with-idle-display (display)
@@ -336,7 +389,8 @@ idle manager (4), so a test can inhibit a surface that has a window role."
                      "the client still owns the inhibitor's id after the surface died")
                  (ok (not (srv:zwp-idle-inhibitor-v1-live-p inhibitor)))
                  (ok (null (srv:zwp-idle-inhibitor-v1-surface inhibitor)))
-                 ;; The client's later destroy is a legal request, not a dangling one.
+                 ;; The client still owns the inhibitor's id, so its later destroy is a
+                 ;; legal request rather than a dangling one.
                  (destroy-inhibitor display socket)
                  (ok (null (server-object display 40))))
                (ok (= 1 (length (srv:display-clients display)))
@@ -374,8 +428,8 @@ idle manager (4), so a test can inhibit a surface that has a window role."
       (unwind-protect
            (progn
              (bind-idle display socket)
-             ;; The manager is not a surface, and it is an object the sender owns,
-             ;; so the request reaches the handler and is refused there.
+             ;; The manager is not a surface, but it is an object the sender owns, so
+             ;; the request reaches the handler and is refused there.
              (send-message socket 5 1
                            (lambda (buffer)
                              (wire:put-new-id buffer 40)
@@ -392,6 +446,10 @@ idle manager (4), so a test can inhibit a surface that has a window role."
 ;;; ---------------------------------------------------------------------------
 ;;; The compositor's answer
 ;;; ---------------------------------------------------------------------------
+;;
+;; The headless compositor decides inhibition from its mapped surfaces, so it is the
+;; one place the file can check that CF:IDLE-INHIBITED-P follows a surface's mapping
+;; and the inhibitor's lifetime rather than the wire's request.
 
 (deftest the-headless-compositor-follows-mapping-and-the-inhibitors-lifetime
   (with-idle-compositor (compositor)

@@ -3,13 +3,13 @@
 ;;;;
 ;;;; Configuration: reading it as data, checking it, and applying it.
 ;;;;
-;;;; The reader is tested on a file, because the thing that matters about it is what it
-;;;; refuses (#. and the rest of the dispatch macros, a file that is too big, a form
-;;;; that nests too deep) and where it says so (the line a form starts on).  The schema
-;;;; is tested on forms, because every error has to name what was wrong and what was
-;;;; probably meant.  Applying is tested on a headless compositor, because the claim is
-;;;; about the running model: the layouts the workspaces carry and the bindings the
-;;;; table answers with.
+;;;; The reader is tested on a file, because what matters about it is what it refuses
+;;;; (#. and the rest of the dispatch macros, a file that is too big, a form that nests
+;;;; too deep) and where it says so (the line a form starts on).  The schema is tested
+;;;; on forms, because every error has to name what was wrong and what was probably
+;;;; meant.  Applying is tested on a headless compositor, because the claim is about the
+;;;; running model: the layouts the workspaces carry and the bindings the table answers
+;;;; with.
 
 (in-package #:cl-user)
 
@@ -22,7 +22,11 @@
                     (#:cf #:cf)
                     (#:reactor #:wayland.reactor)
                     (#:cfg #:coppice.config))
-  (:documentation "Tests for coppice's configuration reader, schema and application."))
+  (:documentation
+   "Tests for coppice's configuration reader, the schema and application.
+
+Each part is driven through the surface that makes its claim testable: the reader
+through files, the schema through forms, and application through a headless session."))
 
 (in-package #:wayland.test.config)
 
@@ -46,7 +50,10 @@
                                                   :validate t)))))
 
 (defun write-config (directory text &key (name "init.lisp"))
-  "Write TEXT as a configuration file in DIRECTORY and return its pathname."
+  "Write TEXT as a configuration file in DIRECTORY and return its pathname.
+
+NAME is the name of the file, INIT.LISP by default.  An existing file of that name
+is replaced.  Returns the pathname of the file written."
   (let ((path (merge-pathnames name directory)))
     (with-open-file (stream path :direction :output :if-exists :supersede
                                  :if-does-not-exist :create)
@@ -54,9 +61,12 @@
     path))
 
 (defun check-fails (text &key (known-workspaces nil) (hint nil))
-  "Parse TEXT and return the CONFIG-ERROR it signals, asserting it signals one.
+  "Parse TEXT, require that it signals a CONFIG-ERROR, and return the condition.
 
-When HINT is given, the condition's hint must contain it."
+TEXT is written to a private file that is removed afterwards.  KNOWN-WORKSPACES is
+handed to COPPICE:PARSE-CONFIG as the group names the file may refer to, and
+defaults to NIL, meaning no group name is checked.  When HINT is given, the
+condition's hint must contain it, compared case-insensitively."
   (with-directory (directory)
     (let ((path (write-config directory text)))
       (handler-case
@@ -75,7 +85,12 @@ When HINT is given, the condition's hint must contain it."
                           :known-workspaces known-workspaces)))
 
 (defmacro with-compositor ((compositor) &body body)
-  "A headless coppice session with no state and no config file."
+  "Run BODY against a headless coppice session with no state and no config file.
+
+COMPOSITOR is a variable name, not a value; it is bound to the session's compositor.
+The session is headless at 800 by 600 with three workspaces, keeps its runtime files
+in a private directory, and the server's log level is set to :WARN.  The session is
+stopped and the directory removed when BODY exits.  Returns the values of BODY."
   (let ((directory (gensym "DIRECTORY"))
         (session (gensym "SESSION")))
     `(let ((,directory (make-test-directory))
@@ -730,8 +745,8 @@ When HINT is given, the condition's hint must contain it."
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; A rule is checked like any other section: a window to match, a place to send it,
-;; and a suggestion for whatever was misspelled.  What the rule does when a window
-;; maps is tests/unit/coppice.lisp's business.
+;; and a suggestion for whatever was misspelled.  What a rule does when a window maps
+;; belongs to tests/unit/coppice.lisp.
 
 (deftest a-rule-names-a-window-and-where-it-goes
   (let ((config (parse-text "(rule :app-id \"firefox\" :workspace \"2\")
@@ -831,8 +846,8 @@ When HINT is given, the condition's hint must contain it."
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; A layer rule is the same idea as a window rule, for the surfaces that are not
-;; windows: a namespace matches, and the layer it is drawn in follows.  The rule is
-;; data; the stacking and the usable area are EFFECTIVE-LAYER's readers.
+;; windows: a namespace matches, and the layer the surface is drawn in follows.  The
+;; rule is data; the stacking and the usable area are EFFECTIVE-LAYER's readers.
 
 (deftest a-layer-rule-names-a-namespace-and-a-layer
   (let ((config (parse-text "(layer-rule :namespace \"waybar\" :layer :top)
@@ -876,11 +891,12 @@ When HINT is given, the condition's hint must contain it."
             "and a nil configuration removes the rules")))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Per-output region trees (D162)
+;;; Per-output region trees
 ;;;
-;;; An (output ...) block is the one section whose body is more sections, so it is checked
-;;; in two places: its shape by the expander, and its regions, splits and groups together
-;;; as that output's one tree.
+;;; An (output ...) block is the only section whose body is more sections, so it is
+;;; checked in two places: its shape by the expander, and its regions, splits and groups
+;;; together as that output's one tree.  A file describes either the whole screen or one
+;;; tree per output, never both.
 
 (deftest a-file-describes-each-output-with-a-block
   (let* ((config (parse-text "(output \"eDP-1\"
@@ -933,7 +949,7 @@ When HINT is given, the condition's hint must contain it."
   (check-fails "(rule :app-id \"mpv\" :output)"))
 
 ;;; ---------------------------------------------------------------------------
-;;; Decorations (D163)
+;;; Decorations
 ;;;
 ;;; A colour is a value the schema checks, not an integer a user derives: the tests
 ;;; write what a person writes and read the premultiplied number the renderer stores.

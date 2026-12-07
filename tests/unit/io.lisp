@@ -2,8 +2,8 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; Transport tests: a real AF_UNIX socket pair, real descriptors from
-;;;; memfd_create, and the 28-descriptor ceiling measured rather than assumed.
-;;;; See docs/testing.md §3-4.
+;;;; memfd_create, and the receiver's 28-descriptor window driven to its ceiling
+;;;; and past it.  See docs/testing.md §3-4.
 
 (in-package #:cl-user)
 
@@ -12,7 +12,7 @@
   (:local-nicknames (#:ffi #:wayland.ffi)
                     (#:io #:wayland.io)
                     (#:wire #:wayland.wire))
-  (:documentation "Tests for wayland.io and wayland.ffi."))
+  (:documentation "Integration tests for wayland.io over real sockets and descriptors."))
 
 (in-package #:wayland.test.io)
 
@@ -20,6 +20,8 @@
 ;;; Helpers
 ;;; ---------------------------------------------------------------------------
 
+;; ENCODE calls WRITER with the buffer between the begin and end of the message
+;; to fill the body; a NIL WRITER leaves the body empty.
 (defun encode (object-id opcode &optional writer)
   (let ((buffer (wire:make-message-buffer)))
     (let ((start (wire:begin-message buffer object-id opcode)))
@@ -27,9 +29,14 @@
       (wire:end-message buffer start))
     buffer))
 
+;; The copy holds only the octets written so far, so it compares directly with
+;; what a socket delivers.
 (defun buffer-contents (buffer)
   (wire:buffer-contents buffer))
 
+;; NONBLOCKING defaults to true and is passed to socketpair(2) at creation.  Both
+;; descriptors are closed on exit, and the bindings are IGNORABLE so a test may
+;; use only one end.
 (defmacro with-socket-pair ((writer reader &key (nonblocking t)) &body body)
   (let ((w (gensym "WRITER")) (r (gensym "READER")))
     `(multiple-value-bind (,w ,r) (ffi:make-socket-pair :nonblocking ,nonblocking)
@@ -39,17 +46,25 @@
            (ffi:close-fd ,w)
            (ffi:close-fd ,r))))))
 
+;; NAME is only the label visible in /proc/self/fd; the descriptor is closed on
+;; exit, whatever BODY does.
 (defmacro with-memfd ((var &optional (name "cl-wayland-test")) &body body)
   `(let ((,var (ffi:memfd-create ,name)))
      (unwind-protect (progn ,@body)
        (ffi:close-fd ,var))))
 
+;; The caller owns the descriptors and closes them with CLOSE-DESCRIPTORS, which
+;; matters when a test signals before it reaches its own cleanup.
 (defun make-descriptors (count)
   (loop repeat count collect (ffi:memfd-create "cl-wayland-test")))
 
 (defun close-descriptors (descriptors)
   (dolist (fd descriptors) (ffi:close-fd fd)))
 
+;; FDS-MAX bounds how many descriptors one receive may collect; 28 is the window
+;; this suite's input buffers are sized for.  Returns the four values of
+;; WAYLAND.FFI:RECEIVE-WITH-ANCILLARY: octet count, descriptor list, TRUNCATED-P
+;; and EOF-P.
 (defun receive-all (reader octets &key (fds-max 28))
   (ffi:receive-with-ancillary reader octets 0 (length octets) :fds-max fds-max))
 
@@ -107,14 +122,14 @@
            (octets (buffer-contents buffer))
            (input (io:make-input-buffer :capacity 256))
            (seen '()))
-      ;; Six octets of a twelve-octet message: a header that is not complete.
+      ;; Six octets of a twelve-octet message leave the header incomplete.
       (ok (eql 6 (ffi:send-with-ancillary writer octets 0 6 '())))
       (ok (zerop (io:pump reader input
                           (lambda (&rest arguments)
                             (declare (ignore arguments))
                             (push :dispatched seen)))))
       (ok (eql 6 (io:input-buffer-pending-octets input)))
-      ;; The rest of it.
+      ;; The remaining six octets complete the message.
       (ok (eql 6 (ffi:send-with-ancillary writer octets 6 12 '())))
       (ok (eql 1 (io:pump reader input
                           (lambda (object-id opcode message)
@@ -144,8 +159,8 @@
       (ok (equal '((1 0 1) (2 3 2)) (nreverse seen))))))
 
 (deftest large-buffer-pages-through-partial-writes
-  ;; Five 60 KB messages are more than an AF_UNIX socket buffer will take at
-  ;; once, so flush-buffer must write a prefix, trim, and be called again --
+  ;; Five 60 KB messages are more than an AF_UNIX socket buffer accepts at once,
+  ;; so flush-buffer writes a prefix, trims the buffer and must be called again --
   ;; interleaved with pumping, or the writer would spin on EAGAIN forever.
   (with-socket-pair (writer reader)
     (let ((input (io:make-input-buffer :capacity 131072))
@@ -233,8 +248,8 @@
         (close-descriptors received)))))
 
 (deftest descriptors-flush-in-batches-at-the-ceiling
-  ;; Twenty-nine descriptors cannot ride in one sendmsg, so the caller flushes
-  ;; twice: 28 then 1.  The receiver sees the same order.
+  ;; PUT-FD refuses a twenty-ninth descriptor in one buffer, so the sender
+  ;; flushes twice: 28 then 1.  The receiver sees the same order.
   (with-socket-pair (writer reader)
     (let ((originals (make-descriptors 29))
           (received '())
@@ -252,7 +267,7 @@
                (send-batch (subseq originals 0 28))
                (send-batch (subseq originals 28)))
              ;; Each message announces its own descriptor count, so the handler
-             ;; knows how many to claim.
+             ;; knows how many to claim from the input buffer.
              (io:pump reader input
                       (lambda (object-id opcode message)
                         (declare (ignore object-id opcode))
@@ -265,9 +280,9 @@
         (close-descriptors received)))))
 
 (deftest truncated-descriptors-are-refused
-  ;; The kernel allows 29 descriptors in one control message; the receiver only
-  ;; made room for 28.  Losing one silently would be a leak nobody could ever
-  ;; find, so this must be a hard error.
+  ;; A control message carrying 29 descriptors is legal, but the receiver made
+  ;; room for only 28.  A descriptor dropped without notice would leak where no
+  ;; later check could find it, so truncation must be a hard error.
   (with-socket-pair (writer reader)
     (let ((originals (make-descriptors 29))
           (input (io:make-input-buffer :capacity 256)))

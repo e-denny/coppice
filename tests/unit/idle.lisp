@@ -6,11 +6,12 @@
 ;;;; The policy is a function of the last activity and a time, so these tests advance it
 ;;;; by calling CF:IDLE-TICK with a timestamp rather than by sleeping; the one test that
 ;;;; sleeps is the one that checks the timer really drives it.  A recording compositor
-;;;; stands in for a lock client, because starting one is a program's job (LOCK.lisp) and
-;;;; a test image must not fork.
+;;;; stands in for a lock client, because starting one is a program's job
+;;;; (coppice/src/lock.lisp) and a test image must not fork.
 ;;;;
-;;;; The last two tests use a raw client, because "the screen is black" and "a client
-;;;; whose window was covered still gets its buffer back" are claims about a frame.
+;;;; The test under "What the screen shows" uses a raw client, because "the screen is
+;;;; black" and "a client whose window was covered still gets its buffer back" are
+;;;; claims about a frame.
 
 (in-package #:cl-user)
 
@@ -41,11 +42,21 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Everything the tests share: a runtime directory, a compositor whose lock request is
+;; counted, the macro that brings one up, and the raw-client steps the frame test needs.
+;; The compositor is 160 by 120 with a known background and no pointer, so a pixel can be
+;; compared against a colour rather than against a picture.
 
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Return a private runtime directory for a compositor fixture.
+
+The name carries the universal time and a counter, so two fixtures in one image do not
+share a socket, and the directory is chmodded to #o700, because the socket the compositor
+puts in it must be reachable only by this user.  The path comes back with its trailing
+slash, as the compositor's runtime directory expects."
   (let ((path (format nil "/tmp/cl-wayland-idle-clock-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -58,20 +69,35 @@
   (:documentation
    "A compositor whose lock request is counted and whose inhibition is a slot.
 
-Both are policy stand-ins: a real lock request starts a program, and the real
-inhibition walks the mapped surfaces (IDLE-INHIBIT.LISP has its own tests)."))
+Both are policy stand-ins.  RECORDING-LOCK-REQUESTS counts the idle policy's attempts,
+where a real request starts a lock program, and RECORDING-INHIBITED stands in for the
+real inhibition, which walks the mapped surfaces and asks whether any of them holds the
+session open (tests/unit/idle-inhibit.lisp has its own tests)."))
 
 (defmethod cf:request-session-lock ((compositor recording-idle-compositor))
-  "Count the request and say a lock client is on its way."
+  "Count the request and answer true, as a compositor with a lock client would.
+
+The idle policy records its attempt before this runs, so the fixture needs only the
+count to tell one idle period's request from the next; a real method would start the
+client and could answer before it connected."
   (incf (recording-lock-requests compositor))
   t)
 
 (defmethod cf:idle-inhibited-p ((compositor recording-idle-compositor))
-  "The slot, so a test can say a client is holding the session open."
+  "Return the inhibition slot, so a test can say a client is holding the session open.
+
+The slot is the whole state: setting it is how the fixture models an inhibitor, and
+nothing here inspects a surface."
   (recording-inhibited compositor))
 
 (defmacro with-idle-compositor ((compositor &key (background #xFFFF0000)) &body body)
-  "A headless compositor of the recording class on a private socket, and a quiet server."
+  "Run BODY with COMPOSITOR bound to a recording compositor on a private socket.
+
+COMPOSITOR is a headless compositor of class RECORDING-IDLE-COMPOSITOR, 160 by 120, with
+BACKGROUND as the clear colour in 0xAARRGGBB and with the pointer hidden so pixel tests
+never sample the arrow.  The server's log level is :WARN, so the compositor's progress
+log does not bury a test's own output.  The display is closed and the runtime directory
+removed afterwards, whether BODY returns or signals; the value of BODY is returned."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -89,15 +115,20 @@ inhibition walks the mapped surfaces (IDLE-INHIBIT.LISP has its own tests)."))
                                                     :validate t))))))
 
 (defun start (compositor)
-  "The idle clock's own start: the moment the policy was installed."
+  "Return the moment COMPOSITOR's idle clock is measuring from.
+
+This is the monotonic time the policy was installed at, or the last input after that, so
+a test that adds an offset to it measures from the same origin the policy uses.  It is
+NIL when no policy is running."
   (cf:compositor-idle-since compositor))
 
 (defun announced-globals (events)
-  "A list of (INTERFACE NAME VERSION) built from the registry's EVENTS.
+  "Return the globals announced in EVENTS as a list of (INTERFACE NAME VERSION).
 
-Each event is (OBJECT OPCODE READER), and a global's arguments are read from its reader;
-reading them here is what lets the fixture bind by name rather than by an order that a
-compositor with more globals would change."
+EVENTS is what READ-EVENTS returned, each event being (OBJECT OPCODE READER).  A
+global's arguments are read out of its reader here, which is what lets the fixture look a
+global up by name rather than by a position that a compositor offering more globals
+would change."
   (loop for (id opcode reader) in events
         when (and (= 2 id) (= 0 opcode))
           collect (let* ((name (wire:read-uint reader))
@@ -107,7 +138,13 @@ compositor with more globals would change."
 
 (defun bind-shm-and-compositor (display socket &key (shm-id 33) (compositor-id 30)
                                                 (surface-id 31))
-  "Bind wl_shm and wl_compositor, then create one surface."
+  "Bind wl_shm and wl_compositor on SOCKET and create one wl_surface.
+
+DISPLAY is run after each request, so the registry's globals and the new object exist
+before the next step.  SHM-ID, COMPOSITOR-ID and SURFACE-ID are the client-side ids to
+use, and the version bound is the lower of 1 and what the server offers.  The wl_shm
+format events the bind produces are drained, so the caller starts with an empty queue.
+Returns SOCKET."
   (send-get-registry socket 2)
   (run-server display)
   (let ((globals (announced-globals (read-events socket))))
@@ -122,12 +159,18 @@ compositor with more globals would change."
   (send-message socket compositor-id 0
                 (lambda (buffer) (wire:put-new-id buffer surface-id)))
   (run-server display)
-  (read-events socket)                          ; the two shm format events
+  (read-events socket)                          ; the two wl_shm.format events
   socket)
 
 (defun map-surface (display socket &key (shm-id 33) (surface-id 31)
                                       (pool-id 20) (buffer-id 21))
-  "Give SURFACE an 8x4 ARGB8888 buffer and commit it, so it maps."
+  "Give surface SURFACE-ID an 8x4 ARGB8888 buffer and commit it, so the surface maps.
+
+DISPLAY is run after each request.  SHM-ID names the wl_shm the pool is made on, and
+POOL-ID and BUFFER-ID are the client-side ids for the pool and the buffer.  The pool's
+descriptor is closed as soon as the server has taken the buffer, so the descriptor does
+not outlive the assertion.  The buffer is filled with green, which is the pixel the frame
+test looks for.  Returns NIL."
   (multiple-value-bind (fd size) (make-client-pool 8 4 #xFF00FF00)
     (unwind-protect
          (progn
@@ -143,13 +186,20 @@ compositor with more globals would change."
   nil)
 
 (defun mapped-surface-of (compositor)
-  "The server's own surface for the fixture's raw client, or NIL."
+  "Return the first mapped surface in COMPOSITOR's scene, or NIL.
+
+The fixture has one client, so the answer is that client's surface when the commit took
+effect; NIL is what a map that failed looks like."
   (find-if (lambda (surface) (srv:surface-mapped-p surface))
            (cf:compositor-surfaces compositor)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The clock
 ;;; ---------------------------------------------------------------------------
+;;
+;; Each test installs a policy, ticks the clock by hand and then asks what the phase and
+;; the counted lock requests say.  The phases are the policy's whole visible answer:
+;; :ACTIVE, :IDLE for a lock that has been asked for, and :BLANKED for a dark screen.
 
 (deftest the-timeout-asks-for-a-lock-once
   (with-idle-compositor (compositor)
@@ -275,6 +325,10 @@ compositor with more globals would change."
 ;;; ---------------------------------------------------------------------------
 ;;; What the screen shows
 ;;; ---------------------------------------------------------------------------
+;;
+;; A blank that only sets a slot is not a blank, and a window covered by one must still
+;; get its buffer back.  Both are claims about pixels, so this section drives a raw client
+;; and reads the frame.
 
 (deftest a-blank-screen-is-black-and-a-client-is-still-released
   (with-idle-compositor (compositor)

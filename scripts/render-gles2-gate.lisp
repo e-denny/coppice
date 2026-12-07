@@ -1,8 +1,8 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-5 gate (clause 26): a GPU renderer is openable, and what it can do is
-;;;; asked rather than assumed (D69).
+;;;; The GPU renderer gate (clause 26): a GPU renderer is openable, and what it can do
+;;;; is asked rather than assumed.
 ;;;;
 ;;;; Run by scripts/render-gles2-gate.sh.  Three things are checked, and they fail
 ;;;; for different reasons:
@@ -16,8 +16,9 @@
 ;;;;     context that cannot be made twice is a context that leaks once.
 ;;;;
 ;;;; It also records where libwayland comes from: none of it is mapped before the
-;;;; first context, and creating one maps the driver's own copy.  That is the fact
-;;;; D69 states, and a gate is a better place to see it than a decision record.
+;;;; first context, and creating one maps the driver's own copy.  A gate is a better
+;;;; place to see that than a design note, because the mapping is a fact about the
+;;;; running process rather than an intention.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -27,7 +28,11 @@
 (defparameter *checks* 0)
 
 (defun check (value description &optional (detail ""))
-  "Count and report one check; VALUE is what the check answers, DETAIL is its evidence."
+  "Count and report one check.
+
+VALUE is the assertion's outcome, DESCRIPTION names the check, and DETAIL is evidence
+appended to the line when it is a non-empty string.  A failed check increments
+*FAILURES*."
   (incf *checks*)
   (if value
       (format t "  ok   ~A~@[ — ~A~]~%" description (and (plusp (length detail)) detail))
@@ -36,7 +41,7 @@
         (format t "  FAIL ~A~@[ — ~A~]~%" description (and (plusp (length detail)) detail)))))
 
 (defun wayland-mappings ()
-  "How many /proc/self/maps lines name libwayland."
+  "Return the number of /proc/self/maps lines that name libwayland."
   (let ((count 0))
     (with-open-file (maps "/proc/self/maps" :external-format :ascii)
       (loop for line = (read-line maps nil nil)
@@ -81,10 +86,10 @@
                     "the context is GLES, not desktop GL"
                     (cf.render.gles2:gles2-renderer-gl-version renderer))
              ;; A client's pixel is a little-endian 0xAARRGGBB word, so its first byte
-             ;; in memory is blue.  Without a way to upload it as BGRA every frame would
-             ;; reach the screen with red and blue exchanged -- the renderer refuses to
-             ;; be created without it, so this check is also the answer to "could it be
-             ;; created at all" (D76).
+             ;; in memory is blue.  Without a way to upload it as BGRA, every frame would
+             ;; reach the screen with red and blue exchanged.  The renderer refuses to be
+             ;; created without that, so this check also answers whether it could be
+             ;; created at all.
              (check (cf.render.gles2:renderer-bgra-p renderer)
                     "the driver takes a client's pixel order (GL_BGRA, or GLES3)"
                     (if (cf.render.gles2:renderer-bgra-p renderer)
@@ -111,10 +116,10 @@
                        (cf.render.gles2:fourcc-string #x34325241)))
              (check (cf.render.gles2:check-gles2-renderer renderer)
                     "the renderer answers yes to the three things phase 5 needs")
-             ;; D136: the card's own cost of a frame.  A driver without a timer query is
-             ;; not a failure -- the frame log then has no `gpu=' and the startup line
-             ;; says why -- but a driver that has one must produce a positive number, and
-             ;; it must be positive *after* a frame rather than on the first ask.
+             ;; The card's own cost of a frame.  A driver without a timer query is not a
+             ;; failure -- the frame log then has no `gpu=' and the startup line says why
+             ;; -- but a driver that has one must produce a positive number, and it must
+             ;; be positive *after* a frame rather than on the first ask.
              (when (cf.render:gpu-timing-available-p renderer)
                (check (not (cf.render:gpu-frame-seconds renderer))
                       "no GPU measurement exists before a frame has been drawn")
@@ -132,8 +137,9 @@
                         "and a drawn frame has one, measured on the card"
                         (format nil "~,3F ms" (* 1000.0 (or seconds 0))))))
              ;; Rounded rectangles are the GPU's own shader, not a path shared with
-             ;; pixman, so the pixels are checked here rather than compared: a corner
-             ;; outside the shape, an edge inside it, and a border band with a hole.
+             ;; pixman, so their pixels are checked by construction rather than compared
+             ;; against the reference renderer: a corner outside the shape, an edge inside
+             ;; it, and a border band with a hole.
              (let ((target (cf.render:make-target 80 80 :renderer renderer)))
                (unwind-protect
                     (progn

@@ -1,13 +1,13 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The performance gate (docs/testing.md §9): the frame costs phase 5's exit gate names.
+;;;; The performance gate (docs/testing.md §9): what a frame costs on a scene of a given
+;;;; size, on both renderers, often enough for a percentile, held against the thresholds
+;;;; §9 gives for each case.
 ;;;;
-;;;; Phase 5's exit gate says "measured: frame time, CPU time, GPU time".  The frame log
-;;;; answers "what did *this* frame cost" one frame at a time (D113's instrument); this
-;;;; answers the other question -- what a frame costs on a scene of a given size, on both
-;;;; renderers, often enough for a percentile -- and holds it against the thresholds §9
-;;;; has carried since phase 2 with nothing enforcing them.
+;;;; The frame log answers "what did *this* frame cost", one frame at a time; this answers
+;;;; the other question -- what a frame costs on a scene of a given size -- and counts a case
+;;;; as a failure when it crosses its threshold.
 ;;;;
 ;;;; What it does, and why each number is the one it is:
 ;;;;
@@ -22,9 +22,9 @@
 ;;;;
 ;;;; The frame cost measured here is the compositor's CPU time to *draw and submit* the
 ;;;; frame -- what a person waiting for the next frame pays before the card does anything.
-;;;; GPU time is not in this file: it needs a timer query around the frame, and this
-;;;; compositor's renderer does not ask for one yet (a card walk with `gpu=` in the frame
-;;;; log is the answer to that half, D136).
+;;;; GPU time is not in this file: it needs a timer query around the frame, and that
+;;;; measurement lives in the frame log's `gpu=` field (GL_EXT_disjoint_timer_query), where a
+;;;; card walk reports it.
 ;;;;
 ;;;; The windows are built here rather than by a client process, for the same reason the
 ;;;; scene gate does it: a benchmark that measures the client's scheduling is a benchmark
@@ -45,25 +45,38 @@
 
 (in-package #:perf-gate)
 
+;; The runtime directory the headless compositor puts its socket in, from XDG_RUNTIME_DIR,
+;; and the compositor the current case renders into.
 (defparameter *directory* nil)
 (defparameter *compositor* nil
-  "The compositor being measured; PUMP and the roundtrip serve it too.")
+  "The compositor being measured.
+
+PUMP serves this compositor while it waits on a client, and the roundtrip benchmark is a
+client of it.")
 
 (defparameter *checks* 0)
 (defparameter *failures* 0)
 (defparameter *frames* (or (ignore-errors
                              (parse-integer (uiop:getenv "PERF_GATE_FRAMES")))
                            60)
-  "Frames per case after the warm-up.  Sixty is a tenth of a second of a 60 Hz session's
-worth of work and enough for a p95 that means something; a benchmark that takes minutes is
-a benchmark nobody runs.")
+  "Frames per case after the warm-up; sixty unless PERF_GATE_FRAMES says otherwise.
+
+Sixty frames is a second of a 60 Hz session's work and enough samples for a p95 that means
+something; a benchmark that takes minutes is a benchmark nobody runs.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; The scene: N opaque windows with real shared memory behind them
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every case starts from a fresh compositor and this scene: opaque windows tiled over a
+;; whole output, their pixels in a memfd, so both renderers draw the same thing and the
+;; numbers are comparable between cases.
 
 (defun make-mapped-pool (width height)
-  "A wl_shm pool over a memfd, mapped read-write, big enough for one WIDTH x HEIGHT buffer."
+  "A wl_shm pool over a memfd, mapped read-write, big enough for one WIDTH x HEIGHT buffer.
+
+Buffers are four bytes to the pixel, the format MAKE-WINDOW-BUFFER asks for.  Returns the
+pool, with its mapping in place so the pixels can be written through it."
   (let* ((size (* width height 4))
          (fd (ffi:memfd-create "cl-wayland-perf")))
     (ffi:set-file-size fd size)
@@ -74,7 +87,10 @@ a benchmark nobody runs.")
       pool)))
 
 (defun make-window-buffer (width height colour)
-  "A drawable shm buffer of WIDTH x HEIGHT, filled with COLOUR (0xAARRGGBB)."
+  "A drawable shm buffer of WIDTH x HEIGHT, filled with COLOUR (0xAARRGGBB).
+
+Returns the buffer, with its pool, offset, stride and format set, so a surface can carry it
+as its current buffer with no client on the other end."
   (let* ((pool (make-mapped-pool width height))
          (buffer (make-instance 'srv:shm-buffer :pool pool :offset 0
                                                 :width width :height height
@@ -85,7 +101,10 @@ a benchmark nobody runs.")
     buffer))
 
 (defun add-window (compositor buffer x y)
-  "A mapped window at (X, Y) whose current buffer is BUFFER; returns its surface."
+  "A mapped window at (X, Y) whose current buffer is BUFFER; returns its surface.
+
+The client behind it is a stand-in with no socket (fd -1), because nothing here dispatches
+a request from it: being mapped, current and placed is all a frame asks of a surface."
   (let* ((display (cf:compositor-display compositor))
          (client (make-instance 'srv:client :id 90 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface :client client :id 91
@@ -101,8 +120,9 @@ a benchmark nobody runs.")
 (defun populate (compositor count)
   "COUNT opaque windows tiled over the whole output, so a full repaint draws all of them.
 
-Each window is a whole cell of the tiling: a frame of this scene reads every pixel from a
-client's buffer, which is what makes the number comparable between one surface and twenty."
+The tiling is as square as COUNT allows, and each window is a whole cell of it: a frame of
+this scene reads every pixel from a client's buffer, which is what makes the number
+comparable between one surface and twenty.  Returns the surfaces."
   (let* ((output-width (cf:compositor-width compositor))
          (output-height (cf:compositor-height compositor))
          (columns (ceiling (sqrt count)))
@@ -114,8 +134,9 @@ client's buffer, which is what makes the number comparable between one surface a
           for row = (floor index columns)
           collect (add-window compositor
                               (make-window-buffer cell-width cell-height
-                                                  ;; Opaque and distinct: a frame of
-                                                  ;; translucent windows is another cost.
+                                                  ;; Opaque, and a different colour per
+                                                  ;; window: a frame of translucent windows
+                                                  ;; is another cost.
                                                   (logior #xFF000000
                                                           (ldb (byte 24 0)
                                                                (* #x2A3B4C (1+ index)))))
@@ -125,9 +146,15 @@ client's buffer, which is what makes the number comparable between one surface a
 ;;; ---------------------------------------------------------------------------
 ;;; Timing
 ;;; ---------------------------------------------------------------------------
+;;
+;; Two clocks, one per question: the monotonic clock around a single frame, and the
+;; kernel's own accounting over a span for the idle cost, which no single frame shows.
 
 (defun percentile (sorted fraction)
-  "The FRACTION quantile of SORTED (a sorted list), by nearest rank."
+  "The FRACTION quantile of SORTED, a list of numbers in ascending order, by nearest rank.
+
+Returns the element at rank (FRACTION x length), capped at the last one, so a small sample
+yields the largest value instead of running off the end."
   (let* ((count (length sorted))
          (index (min (1- count) (max 0 (floor (* fraction count))))))
     (nth index sorted)))
@@ -135,9 +162,10 @@ client's buffer, which is what makes the number comparable between one surface a
 (defun measure-frames (compositor frames)
   "Render FRAMES whole-screen frames; return (values p50 p95 mean) in milliseconds.
 
-INVALIDATE-OUTPUT before each frame asks for the whole screen, which is the cost the
-thresholds are about -- a partial frame is the *normal* cost and the frame log already
-reports it per frame (D113)."
+Three frames are drawn before the timed ones, so whatever a renderer sets up on its first
+frame stays out of the sample.  INVALIDATE-OUTPUT before each frame asks for the whole
+screen, which is the cost the thresholds are about -- a partial frame is the *normal* cost,
+and the frame log reports it per frame."
   (dotimes (warmup 3)
     (cf:invalidate-output compositor)
     (cf:render-frame compositor))
@@ -154,18 +182,24 @@ reports it per frame (D113)."
               (/ (reduce #'+ times) (length times))))))
 
 (defun process-cpu-seconds ()
-  "This process's user plus system CPU time, from /proc/self/stat."
+  "CPU time this process has spent in user and system mode, from /proc/self/stat.
+
+Returns a float.  Only the difference between two readings is used, so the scale matters
+and the absolute value does not."
   (with-open-file (stream "/proc/self/stat")
     (let* ((line (read-line stream))
            (close (position #\) line))
            (fields (uiop:split-string (subseq line (+ close 2)) :separator '(#\Space))))
-      ;; Fields from the state letter: utime is the 12th, stime the 13th.
+      ;; Counting from the state letter, utime is the 12th field and stime the 13th.
       (/ (+ (parse-integer (nth 11 fields))
             (parse-integer (nth 12 fields)))
          (float internal-time-units-per-second)))))
 
 (defun measure-idle (compositor seconds)
-  "CPU time the compositor spends running with nothing to draw, as a percentage."
+  "Idle cost of COMPOSITOR as a percentage of one core.
+
+SECONDS is how long the display is run with nothing to draw, which is what makes the figure
+the reactor's own cost -- the poll loop and its timers -- and not a frame's."
   (let* ((display (cf:compositor-display compositor))
          (started (process-cpu-seconds))
          (deadline (+ (ffi:monotonic-seconds) seconds)))
@@ -176,9 +210,17 @@ reports it per frame (D113)."
 ;;; ---------------------------------------------------------------------------
 ;;; Roundtrip: a real client socket to the compositor in this process
 ;;; ---------------------------------------------------------------------------
+;;
+;; The one number that is about the protocol rather than the renderer, so it is taken over
+;; a connection a real client would recognise, alive for the length of the measurement.
 
 (defun pump (display predicate &key (seconds 5))
-  "Serve the compositor and dispatch the client until PREDICATE; true when it did."
+  "Serve the compositor and the client until PREDICATE returns true.
+
+DISPLAY is the client connection to dispatch and *compositor* supplies the compositor side;
+neither call blocks, so both sides make progress in the same loop.  SECONDS bounds the wait,
+so a lost event fails the caller rather than hanging it.  Returns true when PREDICATE
+returned true, NIL when SECONDS ran out first."
   (let ((compositor-display (cf:compositor-display *compositor*))
         (deadline (+ (ffi:monotonic-seconds) seconds)))
     (loop
@@ -188,11 +230,12 @@ reports it per frame (D113)."
       (wc:dispatch display :timeout 0))))
 
 (defun measure-roundtrip (iterations)
-  "Median microseconds of a wl_display.sync roundtrip, through the compositor's socket.
+  "Median and p95 microseconds of a wl_display.sync roundtrip, through the compositor's
+socket.
 
-The client is this process, the socket is the one a real client would use, and the
-compositor is the one under test: what is measured is the protocol's own cost, not a
-process switch."
+ITERATIONS syncs are timed; returns (values p50 p95) in microseconds.  The client is this
+process, the socket is the one a real client would use, and the compositor is the one under
+test: what is measured is the protocol's own cost, not a process switch."
   (let* ((display (wc:connect))
          (times '()))
     (unwind-protect
@@ -217,7 +260,15 @@ process switch."
 ;;; ---------------------------------------------------------------------------
 ;;; One renderer's row
 ;;; ---------------------------------------------------------------------------
+;;
+;; The plumbing every case shares: a headless compositor on one renderer, and the report
+;; line that turns its numbers into a pass or a fail.
 
+;; A headless WIDTH x HEIGHT compositor with BODY called inside it, which is how every case
+;; gets its own scene; RENDERER is a renderer instance, or NIL for the compositor's own
+;; default.  *compositor* is bound for BODY, and the display is closed on the way out
+;; whichever way BODY leaves, so one case cannot leak into the next.  Returns whatever BODY
+;; returns.
 (defun call-with-compositor (width height renderer body)
   (let ((*compositor* (cf:make-headless-compositor
                        :width width :height height :scale 1
@@ -227,7 +278,11 @@ process switch."
       (srv:close-display (cf:compositor-display *compositor*)))))
 
 (defun report (name value threshold unit &key (enforce t))
-  "One benchmark's line; returns true when it is within THRESHOLD (or not enforced)."
+  "Print one benchmark's line; return true when VALUE is within THRESHOLD.
+
+NAME labels the line, and VALUE and THRESHOLD are both in UNIT.  ENFORCE NIL prints the
+line as reported and never fails on it.  Every line counts towards *checks*, and a failed
+one towards *failures*, which is what the exit status is made of."
   (incf *checks*)
   (let ((ok (or (not enforce) (<= value threshold))))
     (format t "  ~:[FAIL~;ok  ~] ~28A ~8,2F ~A (threshold ~8,2F~@[ ~A~])~%"
@@ -237,7 +292,9 @@ process switch."
     ok))
 
 (defun renderer-case (width height renderer count)
-  "Populate a fresh compositor and time FRAMES whole-screen frames; (values p50 p95 mean)."
+  "Time COUNT windows on a fresh WIDTH x HEIGHT compositor running RENDERER.
+
+Returns (values p50 p95 mean) in milliseconds, measured as MEASURE-FRAMES does."
   (call-with-compositor
     width height renderer
     (lambda ()
@@ -245,11 +302,12 @@ process switch."
       (measure-frames *compositor* *frames*))))
 
 (defun benchmark-renderer (label renderer &key (4k-threshold-enforced t))
-  "Run the frame benchmarks for one renderer; print one line per case.
+  "Run the frame benchmarks for RENDERER and print one line per case.
 
-P95 is what is enforced: a threshold about `a frame' is about the frames a person
-notices, and a mean hides them.  The 4K row is the GPU path's promise (docs/testing.md
-§9), so a pixman session prints it for the comparison and does not fail on it."
+LABEL heads the group.  4K-THRESHOLD-ENFORCED NIL reports the 4K row without failing on it.
+P95 is what is enforced: a threshold about `a frame' is about the frames a person notices,
+and a mean hides them.  The 4K row is the GPU path's promise (docs/testing.md §9), so a
+pixman session prints it for the comparison and does not fail on it.  Returns no values."
   (format t "~%~A~%" label)
   (flet ((report-case (name width height count threshold)
            (multiple-value-bind (p50 p95 mean)
@@ -268,7 +326,14 @@ notices, and a mean hides them.  The 4K row is the GPU path's promise (docs/test
 ;;; ---------------------------------------------------------------------------
 ;;; Main
 ;;; ---------------------------------------------------------------------------
+;;
+;; The order is the argument: pixman, the fallback every machine has, first; the GPU path
+;; next, skipped with a note rather than a failure when the machine has no renderer; and
+;; the two numbers no renderer enters last, in a compositor of their own.
 
+;; Runs every benchmark and exits with status 0 when it printed a line and none failed.
+;; A missing XDG_RUNTIME_DIR is a failure of the harness, not of the compositor, and stops
+;; the gate before it can measure anything.
 (defun main ()
   (setf *directory* (uiop:getenv "XDG_RUNTIME_DIR"))
   (unless (and *directory* (plusp (length *directory*)))
@@ -277,8 +342,8 @@ notices, and a mean hides them.  The 4K row is the GPU path's promise (docs/test
   (format t "perf-gate: the frame costs phase 5's exit gate names (docs/testing.md §9)~%")
   (format t "~&  frames per case: ~D, after 3 warm-up frames; p95 is what is enforced~%"
           *frames*)
-  ;; Pixman first: it is the fallback every image has, and the number the GPU path has to
-  ;; be compared against (phase 5's gate sentence).
+  ;; Pixman first: it is the fallback every machine has, and the number the GPU path is
+  ;; compared against.
   (benchmark-renderer "pixman (the fallback; the 4K row is reported, not enforced)" nil
                      :4k-threshold-enforced nil)
   (handler-case
@@ -289,7 +354,8 @@ notices, and a mean hides them.  The 4K row is the GPU path's promise (docs/test
     (cf.render.gles2:gles2-error (condition)
       (format t "  skip  no GPU renderer on this machine: ~A~%"
               (cf.render.gles2:gles2-error-detail condition))))
-  ;; The two renderer-independent numbers.
+  ;; The two numbers no renderer enters: idle CPU and the roundtrip, both measured in the
+  ;; default compositor.
   (call-with-compositor
     1920 1080 nil
     (lambda ()

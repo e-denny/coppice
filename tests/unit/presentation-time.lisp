@@ -2,12 +2,12 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; presentation-time: the clock announcement, feedback arming, the presented
-;;;; timestamp, discard on supersession/unmap/destroy, and the compositor's
+;;;; timestamp, discard on supersession, unmap and destroy, and the compositor's
 ;;;; sync_output.
 ;;;;
 ;;;; The wire tests are raw connections in the style of tests/unit/idle-inhibit.lisp:
 ;;;; a presentation is triggered by calling the server's own SURFACE-PRESENTED, which
-;;;; is the contract a compositor fulfils from its frame path.  The last test uses a
+;;;; is the contract a compositor fulfils from its frame path.  The final test uses a
 ;;;; headless compositor, so the feedback is answered by a real render and names the
 ;;;; output the client bound.
 
@@ -35,18 +35,31 @@
                 #:attach-buffer
                 #:server-object)
   (:documentation
-   "Tests for presentation-time: feedback lifetime, timestamps and sync_output."))
+   "Tests for presentation-time: the clock announcement, feedback lifetime, the
+presented timestamp and the compositor's sync_output."))
 
 (in-package #:wayland.test.presentation-time)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every wire test opens the same way: a display carrying the globals it needs, a
+;; registry read, then the binds.  These helpers fix the client-side object ids --
+;; shm 33, compositor 30, presentation 5, surface 31 and feedback 40 or 41 -- so an
+;; assertion can reach the matching server object by number and compare the state
+;; machine directly.
 
+;; Distinguishes two fixtures that start within the same second, whose directory
+;; names would otherwise collide.
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Create and return a private runtime directory for a compositor fixture.
+
+The name carries the universal time and a counter, so two fixtures started in the
+same second do not share a directory.  The directory is chmodded to 0700, so the
+compositor's socket is not reachable by other users.  The caller deletes it."
   (let ((path (format nil "/tmp/cl-wayland-presentation-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -54,7 +67,11 @@
     path))
 
 (defmacro with-presentation-display ((display) &body body)
-  "A display offering wl_shm (1), wl_compositor (2) and wp_presentation (3)."
+  "Run BODY on a display offering wl_shm (1), wl_compositor (2) and wp_presentation
+(3).
+
+The numbers are the globals' advertised names, which is how the tests below bind
+them.  DISPLAY is bound to the display."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -69,7 +86,12 @@
      (locally ,@body)))
 
 (defmacro with-presentation-compositor ((compositor) &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Run BODY with COMPOSITOR bound to an 800 by 600 headless compositor on a private
+socket.
+
+The display is named presentation-test-0 and the server logs at :warn, so a passing
+test prints nothing.  The display is closed and the runtime directory deleted when
+BODY exits."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -85,13 +107,15 @@
 
 (defun bind-presentation (display socket &key (shm-id 33) (compositor-id 30)
                                            (presentation-id 5) (surface-id 31))
-  "Bind the fixture's globals and make a surface; returns the events the binds sent.
+  "Run get_registry and bind the fixture's globals, then create one surface.
 
-The events are the two wl_shm formats and the presentation clock announcement, in
-that order."
+SHM-ID, COMPOSITOR-ID, PRESENTATION-ID and SURFACE-ID are the client-side ids claimed
+for the four objects.  The registry's three global announcements are read and
+discarded.  Returns the events the binds sent: the two wl_shm formats and the
+presentation clock announcement, in that order."
   (send-get-registry socket 2)
   (run-server display)
-  (read-events socket)                          ; three global announcements
+  (read-events socket)                          ; the three global announcements
   (send-bind socket 2 1 "wl_shm" 1 shm-id)
   (send-bind socket 2 2 "wl_compositor" 1 compositor-id)
   (send-bind socket 2 3 "wp_presentation" 1 presentation-id)
@@ -102,7 +126,11 @@ that order."
 
 (defun request-feedback (display socket &key (presentation-id 5) (surface-id 31)
                                           (feedback-id 40))
-  "wp_presentation.feedback (opcode 1): the surface first, then the new id."
+  "Send wp_presentation.feedback (opcode 1) for SURFACE-ID and run the server.
+
+PRESENTATION-ID is the presentation object's client-side id, SURFACE-ID the surface
+the feedback times, and FEEDBACK-ID the id claimed for the new feedback.  Returns
+NIL."
   (send-message socket presentation-id 1
                 (lambda (buffer)
                   (wire:put-object buffer surface-id)
@@ -110,12 +138,18 @@ that order."
   (run-server display))
 
 (defun commit-surface (display socket &optional (surface-id 31))
-  "wl_surface.commit (opcode 6)."
+  "Send wl_surface.commit (opcode 6) on SURFACE-ID and run the server.
+
+SURFACE-ID is the client-side id of the surface.  Returns NIL."
   (send-message socket surface-id 6 nil)
   (run-server display))
 
 (defun detach-surface (socket &optional (surface-id 31))
-  "Attach the null buffer, which unmaps the surface at the next commit."
+  "Send wl_surface.attach (opcode 1) with the null buffer, which unmaps the surface at
+the next commit.
+
+The server is not run here: the caller commits afterwards.  SURFACE-ID is the
+client-side id of the surface.  Returns NIL."
   (send-message socket surface-id 1
                 (lambda (buffer)
                   (wire:put-object buffer nil)
@@ -124,7 +158,12 @@ that order."
 
 (defun map-surface (display socket &key (shm-id 33) (surface-id 31)
                                       (pool-id 20) (buffer-id 21))
-  "Give SURFACE an 8x4 ARGB8888 buffer and commit it, so it maps."
+  "Give the surface an 8 by 4 ARGB8888 buffer and commit it, so it maps.
+
+The buffer is filled with opaque green, and the pool's file descriptor is closed once
+the buffer exists.  SHM-ID, SURFACE-ID, POOL-ID and BUFFER-ID are the client-side
+ids, and the width and height are fixed at 8 and 4.  The server is run after each
+request, so the surface has mapped by the time this returns."
   (multiple-value-bind (fd size) (make-client-pool 8 4 #xFF00FF00)
     (unwind-protect
          (progn
@@ -138,30 +177,48 @@ that order."
   (commit-surface display socket surface-id))
 
 (defun global-named (display interface)
-  "The GLOBAL DISPLAY advertises for INTERFACE, or NIL."
+  "Return the global DISPLAY advertises for INTERFACE, or NIL when there is none.
+
+INTERFACE is compared with the advertised interface name as a string, so the caller
+passes the protocol name."
   (find interface (srv:display-globals display)
         :key #'srv:global-interface :test #'string=))
 
 (defun messages-on (events object-id &optional opcode)
-  "The messages in EVENTS that arrived on OBJECT-ID, optionally only OPCODE."
+  "Return the messages in EVENTS that arrived on OBJECT-ID.
+
+When OPCODE is non-NIL, only messages carrying that opcode are kept.  Each event is
+a list of object id, opcode and payload reader."
   (remove-if-not (lambda (event)
                    (and (= object-id (first event))
                         (or (null opcode) (= opcode (second event)))))
                  events))
 
 (defun presented-arguments (event)
-  "EVENT's seven presented arguments as a list."
+  "Return EVENT's seven presented arguments as a list.
+
+The seven, in wire order, are the high and low halves of tv_sec, tv_nsec, refresh,
+the high and low halves of the sequence number, and the flags word.  EVENT's reader
+is advanced past them."
   (let ((reader (third event)))
     (loop repeat 7 collect (wire:read-uint reader))))
 
 (defun present-surface (display)
-  "Tell the server the frame holding surface 31 has been presented."
+  "Tell the server that the frame holding surface 31 has been presented.
+
+This calls the server's own SURFACE-PRESENTED, the contract a compositor fulfils from
+its frame path, and runs the server so the presented event is queued.  Returns NIL."
   (srv:surface-presented (server-object display 31))
   (run-server display))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The global and the clock
 ;;; ---------------------------------------------------------------------------
+;;
+;; The global is advertised at version 3, and its bind answer is not a format list
+;; but one clock_id.  The value must be CLOCK_MONOTONIC because that is the epoch the
+;; event loop already uses for every deadline and the one the client's clock_gettime
+;; reports.
 
 (deftest the-presentation-global-announces-the-monotonic-clock
   (with-presentation-display (display)
@@ -181,6 +238,12 @@ that order."
 ;;; ---------------------------------------------------------------------------
 ;;; Arming and presenting
 ;;; ---------------------------------------------------------------------------
+;;
+;; A feedback times the next commit rather than a frame in the abstract, so the state
+;; machine is checked at each boundary: armed on the request, submitted by the commit
+;; that follows, presented once the frame is, and superseded by a newer commit.
+;; Several feedbacks may belong to one submission, and every one of them must carry
+;; the same seven values.
 
 (deftest a-feedback-is-armed-until-the-next-commit
   (with-presentation-display (display)
@@ -267,12 +330,12 @@ that order."
       (unwind-protect
            (progn
              (bind-presentation display socket)
-             (map-surface display socket)        ; mapped by a first frame
-             (read-events socket)                ; the wl_buffer.release, if any
+             (map-surface display socket)        ; a first frame maps the surface
+             (read-events socket)                ; the wl_buffer.release, if sent
              (request-feedback display socket :feedback-id 40)
-             (commit-surface display socket)     ; first submission
+             (commit-surface display socket)     ; the first submission
              (request-feedback display socket :feedback-id 41)
-             (commit-surface display socket)     ; supersedes the first
+             (commit-surface display socket)     ; supersedes the first submission
              (let ((events (read-events socket)))
                (ok (messages-on events 40 2)
                    "the superseded feedback is answered with discarded")
@@ -306,6 +369,12 @@ that order."
 ;;; ---------------------------------------------------------------------------
 ;;; Discard
 ;;; ---------------------------------------------------------------------------
+;;
+;; Discard is the other destructor event: a feedback whose pixels will never be seen
+;; is answered discarded and its client-side id released.  An unmapping commit
+;; presents nothing, destroying the surface answers both its armed and its submitted
+;; feedback, and destroying the manager leaves existing feedback working, which the
+;; spec requires.
 
 (deftest an-unmapping-commit-discards-the-feedback
   (with-presentation-display (display)
@@ -334,8 +403,8 @@ that order."
              (map-surface display socket)
              (read-events socket)
              (request-feedback display socket :feedback-id 40)
-             (commit-surface display socket)     ; 40 becomes submitted
-             (request-feedback display socket :feedback-id 41) ; 41 stays armed
+             (commit-surface display socket)     ; feedback 40 becomes submitted
+             (request-feedback display socket :feedback-id 41) ; feedback 41 stays armed
              (send-message socket 31 0 nil)      ; wl_surface.destroy
              (run-server display)
              (let ((events (read-events socket)))
@@ -383,6 +452,11 @@ that order."
 ;;; ---------------------------------------------------------------------------
 ;;; A real frame, and the output it names
 ;;; ---------------------------------------------------------------------------
+;;
+;; Answering sync_output needs a real frame: the server does not know which output a
+;; surface was shown on, so it asks the compositor's presentation-sync-outputs hook,
+;; which names the wl_output instance the client bound.  The presented event destroys
+;; the feedback, so the last assertion checks that the object is gone.
 
 (deftest the-headless-compositor-names-its-output-before-presenting
   (with-presentation-compositor (compositor)
@@ -410,7 +484,7 @@ that order."
                (send-message socket 30 0
                              (lambda (buffer) (wire:put-new-id buffer 31)))
                (run-server display)
-               (read-events socket)            ; binds: formats, clock, output
+               (read-events socket)            ; binds: formats, clock and output
                (request-feedback display socket)
                (map-surface display socket :shm-id 33 :surface-id 31)
                (cf:render-frame compositor)

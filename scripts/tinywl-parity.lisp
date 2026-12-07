@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-3 exit gate: the tinywl parity script, run twice.
+;;;; The tinywl parity gate: one scenario, run twice.
 ;;;;
 ;;;; Run by scripts/tinywl-parity.sh, once with TINYWL_MODE=headless and once with
 ;;;; TINYWL_MODE=nested.  The scenario is identical in both, and that is the point:
@@ -9,8 +9,9 @@
 ;;;; compositor is a compositor whose policy is in the wrong layer.
 ;;;;
 ;;;;   headless   tinywl's own display; input injected straight into it
-;;;;   nested     tinywl inside our headless compositor; input injected into the
-;;;;              *parent* and translated by cf.backend.nested into tinywl's seat
+;;;;   nested     tinywl nested inside the framework's headless compositor; input
+;;;;              injected into the *parent* and translated by cf.backend.nested
+;;;;              into tinywl's seat
 ;;;;
 ;;;; Two real libwayland clients, each with its own xdg-shell:
 ;;;;
@@ -22,7 +23,7 @@
 ;;;;      A uniform #xFF3C8C3C window, which is what makes "the pixels moved with
 ;;;;      the window" a pixel comparison rather than a guess.
 ;;;;
-;;;; What each assertion is for (PLAN.md §5, phase 3 exit gate):
+;;;; What each assertion is for:
 ;;;;
 ;;;;   1. a real client starts, maps and is drawn -- by cl-tinywl's own placement
 ;;;;      (every window at the origin, tinywl.c's rule), not the framework's;
@@ -40,16 +41,16 @@
 ;;;;   8. WAYLAND_DEBUG=1 on B is an ordered, valid event stream: a configure was
 ;;;;      acked after it arrived and no error was sent either way;
 ;;;;   9. the frame the nested presenter commits has already been painted.  Nested
-;;;;      only, because the presenter exists only there: it attaches our target
-;;;;      into the parent, which composites that shared memory whenever it likes.
-;;;;      A presenter that runs before the draw commits the background paint alone,
-;;;;      and the window in the parent is black or half-drawn -- the flicker the
-;;;;      manual test found (D38).
+;;;;      only, because the presenter exists only there: it attaches the session's
+;;;;      target into the parent, which composites that shared memory whenever it
+;;;;      likes.  A presenter that runs before the draw commits the background paint
+;;;;      alone, and the window in the parent is black or half-drawn: the flicker a
+;;;;      manual test shows.
 ;;;;  10. the pointer's picture follows the *client*: over the terminal's text area the
 ;;;;      scene draws the image that client installed, with that client's hotspot, and
 ;;;;      a nested session tells the parent to draw no pointer while it does -- then
 ;;;;      gives the pointer back at a bare-output spot, with nothing of its own drawn
-;;;;      there (D39, D41).
+;;;;      there.
 ;;;;
 ;;;; The nested run's parent is a harness, not the thing under test, so its two
 ;;;; keybindings (Alt+Esc, Alt+F1 -- the framework's defaults) are cleared: a parent
@@ -61,8 +62,8 @@
 (in-package #:cl-user)
 
 (defparameter *background* #xFF000000)
-(defparameter *move-colour* #xFF3C8C3C "wayland-move-client's uniform window.")
-(defparameter *pointer-park-x* 480 "Where the pointer waits when it is not being used.")
+(defparameter *move-colour* #xFF3C8C3C "The colour of wayland-move-client's uniform window.")
+(defparameter *pointer-park-x* 480 "Where the pointer waits while it is not in use.")
 (defparameter *pointer-park-y* 480)
 
 (defvar *mode* :headless)
@@ -78,6 +79,8 @@
 (defvar *process-a* nil)
 (defvar *process-b* nil)
 
+;; One assertion, tagged with the mode it ran in.  A failure clears *ok* so that the
+;; exit status carries it, and CONDITION is returned so that a caller can chain on it.
 (defun check (condition control &rest arguments)
   (if condition
       (format t "  ok   [~(~A~)] ~?~%" *mode* control arguments)
@@ -89,11 +92,16 @@
 ;;; Driving the session and reading the clients
 ;;; ---------------------------------------------------------------------------
 
-(defun drain (pty lines-symbol)
-  "Read whatever PTY has printed into the special variable LINES-SYMBOL.
+;; A client speaks only through its pty, and that pty has to be read while the
+;; compositor is advanced.  The helpers here tie the two together, so no assertion sleeps
+;; for a fixed time when it could have waited for a fact.
 
-A pty whose process has exited raises EIO from LISTEN; that is the normal end of a
-drain, not an error."
+(defun drain (pty lines-symbol)
+  "Read whatever PTY has printed into the list held by LINES-SYMBOL.
+
+LINES-SYMBOL names the special variable that accumulates the client's lines; every line
+read is appended to it.  A pty whose process has exited raises EIO from LISTEN, and that
+is the normal end of a drain rather than an error."
   (handler-case
       (loop while (and pty (listen pty))
             do (let ((line (read-line pty nil nil)))
@@ -103,7 +111,11 @@ drain, not an error."
     (error () nil)))
 
 (defun pump (seconds &key until)
-  "Advance tinywl (and the nested parent) until UNTIL is true or SECONDS pass."
+  "Advance tinywl (and the nested parent) until UNTIL returns non-NIL or SECONDS pass.
+
+SECONDS bounds the waiting.  UNTIL, when given, is a function of no arguments that is
+called between frames.  Returns the first non-NIL value UNTIL returns, or NIL when the
+deadline arrives first.  Every frame also drains the ptys of both clients."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
     (loop
@@ -116,12 +128,19 @@ drain, not an error."
       (drain *pty-b* '*lines-b*))))
 
 (defun await-line (lines-symbol needle seconds)
-  "Wait until the client printing into LINES-SYMBOL printed NEEDLE; return the line."
+  "Wait until the client printing into LINES-SYMBOL has printed NEEDLE, and return it.
+
+NEEDLE is matched with SEARCH, so it may be any substring of a line.  Returns the first
+matching line, or NIL when none arrives within SECONDS -- the whole line, not just the
+match."
   (or (find needle (symbol-value lines-symbol) :test #'search)
       (pump seconds
             :until (lambda ()
                      (find needle (symbol-value lines-symbol) :test #'search)))))
 
+;; Assert that a client printed NEEDLE within SECONDS, and return the matching line.
+;; LABEL names the expectation in the output, defaulting to the needle itself; trailing
+;; carriage returns and newlines are trimmed before the line is reported.
 (defun expect (lines-symbol needle &key (seconds 10) (label nil))
   (let ((line (await-line lines-symbol needle seconds)))
     (check line "the client printed ~S~@[: ~A~]" (or label needle)
@@ -132,8 +151,8 @@ drain, not an error."
   "LINE with libwayland's ANSI colour codes removed.
 
 WAYLAND_DEBUG colours its output whenever stderr is a terminal, and a pty is one:
-`xdg_surface#8.configure' arrives as three runs with escape sequences between them.
-So the debug assertions search the text, not the colouring."
+`xdg_surface#8.configure' arrives as several runs with escape sequences between them.
+The debug assertions therefore search the stripped text rather than the colouring."
   (with-output-to-string (out)
     (loop with i = 0
           while (< i (length line))
@@ -156,23 +175,25 @@ So the debug assertions search the text, not the colouring."
 (defun settle ()
   "Let injected input reach the inner compositor before looking at it.
 
-In a nested session input is injected into the *parent* and travels to us over a
-socket, so the inner compositor has not seen a press when the call returns; a
-headless injection is already synchronous.  Anything that asserts on the
-compositor's reaction to an input calls this first -- and that asymmetry is itself
-worth knowing: the nested input path is a real protocol round trip."
+In a nested session input is injected into the *parent* and travels back over a socket,
+so the inner compositor has not seen a press when the injection call returns, whereas a
+headless injection is already synchronous.  Anything asserting on the compositor's
+reaction to an input calls this first -- and that asymmetry is worth knowing in itself:
+the nested input path is a real protocol round trip."
   (when *parent*
     (pump 0.2)))
 
+;; The input injection helpers.  Their events go to *input*: the parent in a nested
+;; session, the session itself when headless.
 (defun moves (x y) (cf:inject-pointer-motion *input* x y))
 
 (defun pointer-leave ()
   "Say that the pointer is gone, the way each mode's backend says it.
 
-A nested session learns it as wl_pointer.leave from its parent -- which is what moving
-the *parent's* pointer off our window produces -- and a headless one has no parent, so
-it says it directly.  The distinction matters: a position outside the output is clamped
-for a grab, a leave ends it (D47)."
+A nested session learns it as wl_pointer.leave from its parent, which is what moving
+the *parent's* pointer off the session's window produces; a headless one has no parent
+and says it directly.  The distinction matters because a position outside the output is
+clamped for a grab, whereas a leave ends the grab."
   (if *parent*
       (moves -1 -1)
       (cf:inject-pointer-leave *inner*)))
@@ -183,21 +204,28 @@ for a grab, a leave ends it (D47)."
 ;;; Reading the compositor's state
 ;;; ---------------------------------------------------------------------------
 
+;; Every claim the assertions make about the session is read through these accessors,
+;; so a change in the framework's naming costs one edit here instead of one per
+;; assertion.
+
 (defun resources-of-type (compositor type)
+  ;; Every resource of TYPE that any client of COMPOSITOR holds, in client order.
   (loop for client in (wayland.server:display-clients (cf:compositor-display compositor))
         append (remove-if-not (lambda (resource) (typep resource type))
                               (wayland.server:client-resources client))))
 
 (defun mapped-surfaces (compositor)
+  ;; The surfaces that have a scene node, which is what "mapped" means here.
   (remove-if-not (lambda (surface) (cf:surface-scene-node surface))
                  (cf:compositor-surfaces compositor)))
 
 (defun lit-pixel-count (compositor)
   "Sampled pixels of COMPOSITOR's current target that are not the black background.
 
-A target that has been drawn into has some; a target holding only the background
-paint has none.  That is the whole distinction clause 9 needs, in one number:
-"presented before the draw" and 'presented after it' cannot be confused."
+Every fourth pixel in each direction is sampled.  A target that has been drawn into has
+some lit pixels; a target holding only the background paint has none.  That is the whole
+distinction the presenter assertion needs, in one number: \"presented before the draw\"
+and \"presented after it\" cannot be confused."
   (let ((width (cf:compositor-width compositor))
         (height (cf:compositor-height compositor)))
     (loop for y from 0 below height by 4
@@ -207,9 +235,9 @@ paint has none.  That is the whole distinction clause 9 needs, in one number:
 (defun surface-of-process (compositor process)
   "The window PROCESS mapped: the surface whose client has that pid (SO_PEERCRED).
 
-By pid and not by title or by order: a client's title is the client's to omit (weston's
-eventdemo sets none), and the first surface to map would make the gate depend on
-whichever client won a race.  The pid is what the server knows and the test knows."
+By pid and not by title or by order: a client's title is the client's to omit, and
+taking the first surface to map would make the gate depend on whichever client won a
+race.  The pid is what the server knows and what the script knows."
   (let ((pid (sb-ext:process-pid process)))
     (find-if (lambda (surface)
                (let ((client (wayland.server:resource-client surface)))
@@ -230,8 +258,8 @@ whichever client won a race.  The pid is what the server knows and the test know
 (defun park-pointer ()
   "Move the pointer out of the way and let the frame catch up.
 
-The compositor draws its own cursor at the pointer, so a pixel assertion taken under
-it is an assertion about the cursor."
+The compositor draws its own cursor at the pointer, so a pixel assertion taken under it
+would be an assertion about the cursor instead of the window."
   (moves *pointer-park-x* *pointer-park-y*)
   (pump 0.3))
 
@@ -248,23 +276,30 @@ role, and it is not something a compositor raises."
                   (cf.scene:scene-root (cf:compositor-scene compositor)))))
 
 (defun top-window (compositor)
+  ;; The topmost window node, or NIL when the scene holds none.
   (car (last (window-nodes compositor))))
 
 (defun keyboard-focus (compositor)
+  ;; The surface holding the keyboard, as the seat records it.
   (wayland.server:seat-keyboard-focus (cf:compositor-seat compositor)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The run
 ;;; ---------------------------------------------------------------------------
 
-(defvar *client-display* nil "The name of our socket, for the clients' environment.")
+;; The scenario: one pass through tinywl's behaviour in the same order in both modes, so
+;; that the two runs differ only in where the input enters.
+
+(defvar *client-display* nil "The name of the session's socket, for the clients' environment.")
 
 (defun parity-client (path arguments)
-  "Start a client against our own socket, with libwayland's debug stream on.
+  "Start a client against the session's own socket, with libwayland's debug stream on.
 
-Return (values process pty).  WAYLAND_DEBUG=1 is part of the gate (clause 6): the
-client's own log of the protocol is the only place an *ordered* event stream can be
-inspected, and it costs nothing when the client is already printing."
+Returns two values, the process and its pty.  PATH names the client binary and
+ARGUMENTS are passed to it unchanged.  WAYLAND_DEBUG=1 is part of the gate, and the
+debug-stream assertion reads it: the client's own log of the protocol is the only place
+an *ordered* event stream can be inspected, and it costs nothing when the client is
+already printing."
   (let ((process (sb-ext:run-program
                   path arguments
                   :wait nil :pty t :search t :error :output
@@ -279,8 +314,9 @@ inspected, and it costs nothing when the client is already printing."
 (defun start-parent (width height)
   "The nested run's parent: a compositor that forwards what it is given.
 
-Its keybindings are cleared on purpose (see the header): a parent that binds
-Alt+Esc would swallow the key before its client -- us -- ever saw it."
+WIDTH and HEIGHT size its output.  The parent's keybindings are cleared on purpose
+(see the header): a parent that bound Alt+Esc would swallow the key before its client --
+this session -- ever saw it."
   (let ((parent (cf:make-headless-compositor :width width :height height
                                              :display-name "parity-parent"
                                              :runtime-dir (uiop:getenv "XDG_RUNTIME_DIR")
@@ -292,8 +328,8 @@ Alt+Esc would swallow the key before its client -- us -- ever saw it."
 (defun report-failure ()
   "The last lines each client printed, which is where a failure is explained.
 
-The tail, not everything: B runs with WAYLAND_DEBUG=1 and a healthy run is hundreds
-of lines of protocol."
+The tail and not the whole log: B runs with WAYLAND_DEBUG=1, and a healthy run is
+hundreds of lines of protocol."
   (format t "~&clients printed:~%")
   (dolist (pair (list (cons "A" *lines-a*) (cons "B" *lines-b*)))
     (format t "  ~A (last 40 lines):~%" (car pair))
@@ -317,7 +353,7 @@ of lines of protocol."
        ;; broken gate says FAILED instead of leaving a socket behind and exiting 0.
        (handler-case
        (progn
-         ;; 0. A session, in the mode this run is about.
+         ;; 0. A session in the mode this run is about.
          (when (eq *mode* :nested)
            (setf *parent* (start-parent 512 512)))
          (setf *session*
@@ -328,9 +364,9 @@ of lines of protocol."
                                                (cf:compositor-display *parent*))
                                  :display-name "parity-inner"
                                  :runtime-dir runtime-dir
-                                 ;; The parent is in this image, so something has
+                                 ;; The parent lives in this image, so something has
                                  ;; to run its reactor while the nested backend
-                                 ;; waits (D34.10).
+                                 ;; waits for it.
                                  :pump (lambda (seconds)
                                          (wayland.server:run-once
                                           (cf:compositor-display *parent*)
@@ -342,8 +378,8 @@ of lines of protocol."
                                  :background *background*)))
          (setf *inner* (tinywl:session-compositor *session*)
                ;; Input goes to the *parent* in a nested session: it is the
-               ;; compositor a person's mouse is over, and everything from there is
-               ;; cf.backend.nested's translation.
+               ;; compositor a person's mouse is over, so everything the session
+               ;; sees arrives through cf.backend.nested's translation.
                *input* (or *parent* *inner*))
          (let ((our-socket (wayland.server:display-socket-path
                             (cf:compositor-display *inner*))))
@@ -372,7 +408,7 @@ of lines of protocol."
                     "the window's pixels are in the frame (#x~8,'0X)" (pixel 100 75))))
 
          ;; 2. A second client maps on top -- at the origin too, because tinywl
-         ;;    does not place anything.
+         ;;    places every window there.
          (multiple-value-bind (process pty)
              (parity-client client-b (list "--width" "200" "--height" "150"))
            (setf *process-b* process *pty-b* pty))
@@ -469,8 +505,8 @@ of lines of protocol."
                   "and it came back with a ~S buffer, not 240x180" (node-size surface-a))
 
            ;; 5b. A resize grabbed at the LEFT edge moves the left edge, not the
-           ;;     right one (D42): the grab anchors the edge opposite the dragged
-           ;;     one, using the size the client actually came back with.
+           ;;     right one: the grab anchors the edge opposite the dragged one, using
+           ;;     the size the client actually came back with.
            (let* ((node (cf:surface-scene-node surface-a))
                   (right-before (+ (cf.scene:node-x node) (cf.scene:node-width node))))
              (moves 5 75)
@@ -495,10 +531,10 @@ of lines of protocol."
                     "and its right edge did not move (~D -> ~D)"
                     right-before (+ (cf.scene:node-x node) (cf.scene:node-width node))))
 
-           ;; 5c. The dragged edge follows the *pointer*, not the client's answer
-           ;;     (D53): one motion places the window at once, at the size the drag
-           ;;     asked for, while the buffer is still the size the client last
-           ;;     committed -- and the anchor is exact again as soon as it answers.
+           ;; 5c. The dragged edge follows the *pointer*, not the client's answer:
+           ;;     one motion places the window at once, at the size the drag asked
+           ;;     for, while the buffer is still the size the client last committed
+           ;;     -- and the anchor is exact again as soon as the client answers.
            ;;     Headless only: in a nested session the motion is itself a protocol
            ;;     round trip, so "before the client answered" is not a state the gate
            ;;     can stand in (the placement is the same code either way).
@@ -545,9 +581,8 @@ of lines of protocol."
              (check (eq surface-b (keyboard-focus *inner*))
                     "and gave it the keyboard"))
 
-           ;; 6b. A move is clamped to the output (D43): a window dragged past the
-           ;;     edge stops there, because a window you cannot see is a window you
-           ;;     cannot get back.
+           ;; 6b. A move is clamped to the output: a window dragged past the edge
+           ;;     stops there, because a window out of sight cannot be brought back.
            (moves 300 225)
            (pump 0.1)
            (key "Alt_L" :pressed)
@@ -567,9 +602,9 @@ of lines of protocol."
            (button :left :released)
            (key "Alt_L" :released)
            (pump 0.3)
-           ;; And a drag whose pointer leaves the output ends there rather than
-           ;; dragging on unseen (D43) -- which is what a nested session does when
-           ;; the outer pointer walks off its window.
+           ;; A drag whose pointer leaves the output ends there rather than dragging on
+           ;; unseen, which is what a nested session does when the outer pointer walks
+           ;; off its window.
            (key "Alt_L" :pressed)
            (button :left :pressed)
            (settle)
@@ -582,7 +617,7 @@ of lines of protocol."
            (button :left :released)
            (key "Alt_L" :released)))
 
-         ;; 7. The parent decides how much space we have and we follow it (D37).
+         ;; 7. The parent decides how much space there is and the session follows.
          ;;    Nested only: a headless output has nobody to configure it.
          (when *parent*
            (let ((toplevel (find-if (lambda (resource)
@@ -613,10 +648,10 @@ of lines of protocol."
                         "and the window inside is still drawn there (#x~8,'0X)"
                         (cf:frame-pixel *inner* 100 75))
 
-                 ;; 7b. And the parent can take space *away*.  A shrunk output used to
-                 ;;     leave its windows where they were, half outside it and
-                 ;;     unreachable (D37's open question): the same clamp a drag obeys
-                 ;;     is applied to every window when the output changes size (D46).
+                 ;; 7b. And the parent can take space *away*: every window is
+                 ;;     re-clamped when the output changes size, by the same clamp a
+                 ;;     drag obeys, so shrinking the output does not strand a window
+                 ;;     half outside it and out of reach.
                  (wayland.server:request-toplevel-size toplevel 400 300)
                  (pump 10 :until (lambda ()
                                    (and (= 400 (cf:compositor-width *inner*))
@@ -644,14 +679,14 @@ of lines of protocol."
                    (check (null outside)
                           "and every window was re-clamped inside it (~S outside)"
                           outside))
-                 ;; Put the space back: re-clamping only ever pulls in, and the rest of
-                 ;; the run wants room to launch a client into.
+                 ;; Put the space back: re-clamping only ever pulls windows in, and the
+                 ;; rest of the run needs room to launch a client into.
                  (wayland.server:request-toplevel-size toplevel 800 600)
                  (pump 10 :until (lambda () (= 800 (cf:compositor-width *inner*))))))))
 
-         ;; 8. Alt+Shift+Return starts a client on *our* display, which is the one
-         ;;    thing a nested session cannot do for itself from the outside: the
-         ;;    environment's WAYLAND_DISPLAY names the parent, so a client started
+         ;; 8. Alt+Shift+Return starts a client on the session's own display, which is
+         ;;    the one thing a nested session cannot do for itself from the outside:
+         ;;    the environment's WAYLAND_DISPLAY names the parent, so a client started
          ;;    from a shell lands in the wrong compositor.
          (let ((before (length (wayland.server:display-clients
                                 (cf:compositor-display *inner*)))))
@@ -676,14 +711,13 @@ of lines of protocol."
                     (length (wayland.server:display-clients
                              (cf:compositor-display *inner*))))))
 
-         ;; 9. The frame the presenter commits has already been painted (D38).
+         ;; 9. The frame the presenter commits has already been painted.
          ;;
-         ;;    Nested only: the presenter is the seam that attaches our target into
-         ;;    the parent, and the parent reads that memory at a moment of its own
-         ;;    choosing -- so "the frame was drawn before it was committed" is not
-         ;;    a detail, it is the difference between a window and a black
-         ;;    rectangle.  Measured by wrapping the presenter, which is exactly how
-         ;;    the bug was found.
+         ;;    Nested only: the presenter is the seam that attaches the session's
+         ;;    target into the parent, and the parent reads that memory at a moment
+         ;;    of its own choosing, so "the frame was drawn before it was committed"
+         ;;    is not a detail but the difference between a window and a black
+         ;;    rectangle.  Measured by wrapping the presenter.
          (when *parent*
            (let* ((compositor *inner*)
                   (presenter (cf.backend.headless:compositor-frame-presenter compositor))
@@ -706,14 +740,13 @@ of lines of protocol."
                (setf (cf.backend.headless:compositor-frame-presenter compositor)
                      presenter))))
 
-         ;; 10. The pointer's picture follows the client (D41).
+         ;; 10. The pointer's picture follows the client.
          ;;
          ;;     Over the terminal's text area the scene draws the image that client
          ;;     installed -- the I-beam, hotspot and all -- and then forgets it again
-         ;;     when the pointer leaves.  This is the half that was missing while a
-         ;;     session relied on somebody else's pointer: a client saying "the
-         ;;     pointer means *this* here" is the client's whole contribution to the
-         ;;     cursor.
+         ;;     when the pointer leaves.  That is the client's whole contribution to
+         ;;     the cursor: a client saying "the pointer means *this* here", and a
+         ;;     session that draws somebody else's pointer carries none of it.
          (moves 400 300)
          (settle)
          ;; The scene learns which image to draw *during* a frame, so wait for the
@@ -737,14 +770,15 @@ of lines of protocol."
                     (cf.scene:scene-cursor-hotspot-x scene)
                     (cf.scene:scene-cursor-hotspot-y scene))))
 
-         ;; 11. ... and the parent's pointer is put down and picked back up (D39, D41).
+         ;; 11. ... and the parent's pointer is put down and picked back up.
          ;;
          ;;     Nested only, and the pixel is the point: a parent compositor draws its
-         ;;     cursor over *our* surface, so while we draw the client's image the
-         ;;     parent must be told to draw none -- with a 1x1 transparent image of our
-         ;;     own -- and at a bare-output spot it must get its pointer back, with
-         ;;     nothing of ours drawn there.  (That a session with no parent draws its
-         ;;     own arrow is the scene gate's check: "cursor: white body at (38,40)".)
+         ;;     cursor over the session's surface, so while the session draws the
+         ;;     client's image the parent must be told to draw none -- with a 1x1
+         ;;     transparent image of the session's own -- and at a bare-output spot it
+         ;;     must get its pointer back, with nothing of the session's drawn there.
+         ;;     (That a session with no parent draws its own arrow is the scene gate's
+         ;;     check: "cursor: white body at (38,40)".)
          (when *parent*
            (let ((parent-pointer (find-if (lambda (resource)
                                             (typep resource 'wayland.server:pointer))
@@ -762,8 +796,8 @@ of lines of protocol."
                            (eql 1 (wayland.server:shm-buffer-height
                                    (wayland.server:surface-current-buffer blank)))))
                     "with a 1x1 transparent image, so only the client's is visible")
-             ;; Below the terminal (806x563 at the origin) is bare output in an
-             ;; 800x600 output: no client image, so the parent's cursor comes back.
+             ;; Below the terminal (806x563 at the origin) the output is bare: no client
+             ;; image there, so the parent's cursor comes back.
              (moves 790 590)
              (settle)
              (cf:request-frame *inner*)
@@ -773,9 +807,9 @@ of lines of protocol."
              (check (null (cf.scene:scene-cursor-surface (cf:compositor-scene *inner*)))
                     "over the bare output there is no client image")
              ;; The session's own arrow is the fallback: with no client image there
-             ;; must still be a pointer, and handing the parent's back does not work
-             ;; -- set_cursor with no surface means "hide" to a compositor, which is
-             ;; the vanishing arrow the sixth manual test found (D41, revised).
+             ;; must still be a pointer, and handing the parent's back does not work,
+             ;; because set_cursor with no surface means "hide" to a compositor --
+             ;; the vanishing arrow of a manual test.
              (check (= #xFFFFFFFF (cf:frame-pixel *inner* 793 596))
                     "with no client image this session draws its own arrow (#x~8,'0X)"
                     (cf:frame-pixel *inner* 793 596))
@@ -788,8 +822,8 @@ of lines of protocol."
                     "and the parent is still told to draw none, so one pointer shows")))
 
          ;; 12. A client's cursor image is a surface the client names, and naming it
-         ;;     keeps it out of the scene for good (D40).  The terminal started in
-         ;;     clause 8 sets one as soon as the pointer is over it.
+         ;;     keeps it out of the scene for good.  The terminal started by
+         ;;     Alt+Shift+Return sets one as soon as the pointer is over it.
          (let* ((surfaces (cf:compositor-surfaces *inner*))
                 (images (remove-if-not #'cf.backend.headless:surface-pointer-image-p
                                        surfaces))
@@ -799,13 +833,13 @@ of lines of protocol."
            (check (null drawn) "and none of it is drawn (~D with a scene node)"
                   (length drawn)))
 
-         ;; 12b. A decorated window resizes about its *visible* edge (D43).
+         ;; 12b. A decorated window resizes about its *visible* edge.
          ;;
          ;;      An xdg_toplevel.configure's size is the window geometry, not the
          ;;      buffer, so a buffer-size request makes a client with client-side
-         ;;      decorations answer 68 pixels wider than asked -- a jump on the
-         ;;      first motion and a 1:1 drag afterwards.  Measured on the terminal,
-         ;;      whose geometry is 32 pixels inside its buffer on every side.
+         ;;      decorations answer 68 pixels wider than asked -- a jump on the first
+         ;;      motion and a 1:1 drag afterwards.  Measured on the terminal, whose
+         ;;      geometry sits 32 pixels inside its buffer on every side.
          (let* ((node (top-window *inner*))
                 (before (multiple-value-list (cf.grab:node-geometry node)))
                 (geometry-x (first before))
@@ -872,10 +906,10 @@ of lines of protocol."
 
          ;; 14. B ran with WAYLAND_DEBUG=1: an ordered, valid event stream.
          ;;
-         ;; libwayland writes `-> interface#id.request(args)' for what the client
-         ;; sent and a bare `interface#id.event(args)' for what arrived, so "did it
-         ;; ack the configure it was sent" is a comparison of two positions in the
-         ;; client's own log.
+         ;; libwayland writes `-> interface#id.request(args)' for what the client sent
+         ;; and a bare `interface#id.event(args)' for what arrived, so "did it ack the
+         ;; configure it was sent" is a comparison of two positions in the client's own
+         ;; log.
          (let* ((lines (mapcar #'plain *lines-b*))
                 (registry (position-if (lambda (line) (search "get_registry" line)) lines))
                 (configure (position-if (lambda (line)
@@ -901,8 +935,8 @@ of lines of protocol."
            (setf *ok* nil)
            (format t "  FAIL [~(~A~)] the run aborted: ~A~%" *mode* condition)))
 
-    ;; Teardown.  Stop the clients, then the session, then the parent, and prove a
-    ;; nested session left the parent with nothing of ours behind.
+    ;; Teardown.  Stop the clients, then the session, then the parent, and prove that a
+    ;; nested session left the parent with nothing of its own behind.
     (dolist (process (list *process-a* *process-b*))
       (when (and process (sb-ext:process-alive-p process))
         (ignore-errors (sb-ext:process-kill process 15))))
@@ -913,8 +947,8 @@ of lines of protocol."
     (dolist (process (list *process-a* *process-b*))
       (when process (ignore-errors (sb-ext:process-close process))))
     (when *parent*
-      ;; The parent has to run to notice that our socket closed: its reactor is the
-      ;; only thing that turns our disconnect into a teardown.
+      ;; The parent has to run to notice that the session's socket closed: its reactor
+      ;; is the only thing that turns a disconnect into a teardown.
       (dotimes (i 100)
         (wayland.server:run-once (cf:compositor-display *parent*) :timeout 0.01))
       (let ((toplevels (resources-of-type *parent* 'wayland.server:xdg-toplevel))

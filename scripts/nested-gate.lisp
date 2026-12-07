@@ -1,34 +1,37 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-3 nested gate (clause 15): a real client inside a real nested
-;;;; session, inside our own compositor, in one image and two sockets.
+;;;; A real client inside a real nested session, inside the project's own
+;;;; compositor, in one image and two sockets.
 ;;;;
 ;;;; Run by scripts/nested-gate.sh.  The environment carries NESTED_CLIENT
-;;;; (normally weston-eventdemo) and FRAME_PNG.
+;;;; (normally weston-eventdemo), FRAME_PNG and XDG_RUNTIME_DIR.
 ;;;;
 ;;;; The picture, from the inside out:
 ;;;;
 ;;;;   weston-eventdemo  --(wayland)-->  nested compositor  --(wayland)-->  parent
-;;;;        real client                  our compositor,             our compositor,
-;;;;                                    our client library          headless 256x256
+;;;;        real client                  the compositor,             the compositor,
+;;;;                                    the client library          headless 256x256
 ;;;;
-;;;; Every arrow is a real socket with real messages, and the two compositors are
-;;;; the same image.  What each assertion proves:
+;;;; Every arrow is a real socket carrying real messages, and the two compositors
+;;;; are the same image.  What each assertion proves:
 ;;;;
-;;;;   1. the parent sees our nested output as an ordinary xdg_toplevel: mapped,
+;;;;   1. the parent sees the nested output as an ordinary xdg_toplevel: mapped,
 ;;;;      titled, activated -- so surface creation, the xdg handshake, shm pools and
 ;;;;      buffers, attach/commit and the parent-side input region all work;
-;;;;   2. the parent's pixels equal the nested compositor's own target over a grid
+;;;;   2. the client inside the nested session maps a window there and takes the
+;;;;      keyboard, so the nested session is a working compositor in its own right;
+;;;;   3. the parent's pixels equal the nested compositor's own target over a grid
 ;;;;      of points -- so the frame was rendered *into the parent's buffer*, not
 ;;;;      merely committed;
-;;;;   3. a pointer motion injected into the parent arrives in the nested session
+;;;;   4. a pointer motion injected into the parent arrives in the nested session
 ;;;;      as a motion at the same coordinates, printed by the client;
-;;;;   4. a key injected into the parent arrives as the same key, with the same
+;;;;   5. a key injected into the parent arrives as the same key, with the same
 ;;;;      modifier state, printed by the client (the evdev code was translated to a
-;;;;      key name and back through our own keymap);
-;;;;   5. the parent sent a keymap descriptor to our client and it was read;
-;;;;   6. closing the nested session removes the parent's toplevel and leaves no
+;;;;      key name and back through the compositor's own keymap);
+;;;;   6. the crossing is counted as well as inferred: pointer events, key events and
+;;;;      the octets of the parent's keymap descriptor;
+;;;;   7. closing the nested session removes the parent's toplevel and leaves no
 ;;;;      clients behind.
 ;;;;
 ;;;; The parent's pointer is parked in a corner before the pixel comparison: the
@@ -55,11 +58,12 @@
                               (wayland.server:client-resources client))))
 
 (defun parent-frame-has-content-p (compositor)
-  "Some pixel of the parent's frame is not the background colour.
+  "Returns true when some pixel of the parent's frame is not the background colour.
 
-Scans inside (0,0)-(192,192), which excludes the parent's own cursor (parked at
-240,240): the cursor is drawn by the parent and is deliberately not part of the
-nested output, so it must not be able to satisfy this check."
+COMPOSITOR is the parent.  Scans a grid inside (0,0)-(192,192), which excludes the
+parent's own cursor parked at (240,240): the parent draws that cursor and it is
+deliberately not part of the nested output, so it must not be able to satisfy this
+check."
   (loop for y from 0 below 192 by 8
         thereis (loop for x from 0 below 192 by 8
                       thereis (/= (cf:frame-pixel compositor x y) *background*))))
@@ -73,9 +77,11 @@ nested output, so it must not be able to satisfy this check."
 (defun pump-world (parent nested pty seconds &key until)
   "Advance every loop in this image until UNTIL is true or SECONDS pass.
 
-Three reactors: the parent's, the nested compositor's, and the parent connection the
-nested backend holds.  The client's pty is drained every iteration, because its
-output is the evidence for the input assertions."
+PARENT and NESTED are the two compositors; PTY is the nested client's terminal, or
+NIL while no client runs.  Three reactors advance: the parent's, the nested
+compositor's, and the parent connection the nested backend holds.  The client's pty
+is drained on every iteration, because its output is the evidence for the input
+assertions.  Returns UNTIL's value when it becomes true, or NIL when SECONDS expire."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
     (loop
@@ -128,8 +134,9 @@ output is the evidence for the input assertions."
                          :width 256 :height 256
                          :display-name "nested-child"
                          :runtime-dir runtime-dir
-                         ;; In this image the parent must be pumped by us; in a real
-                         ;; session the parent is another process and this is nil.
+                         ;; In this image the parent's reactor has to be pumped from
+                         ;; here; in a real session the parent is another process and
+                         ;; this argument is NIL.
                          :pump (lambda (seconds)
                                  (wayland.server:run-once parent-display
                                                           :timeout seconds))))
@@ -139,10 +146,10 @@ output is the evidence for the input assertions."
              (format t "parent saw: ~D toplevel~:P~%"
                      (length (resources-of-type parent 'wayland.server:xdg-toplevel))))
 
-           ;; 1. The parent sees an ordinary window, focused, with our title.
-           ;;    The first commit is scheduled by START-NESTED and happens on the
-           ;;    nested reactor's next idle, so wait for the map instead of
-           ;;    assuming it.
+           ;; 1. The parent sees an ordinary window, focused, carrying the nested
+           ;;    window's title and app-id.  The first commit is scheduled by
+           ;;    START-NESTED and happens on the nested reactor's next idle, so wait
+           ;;    for the map instead of assuming it.
            (unless (pump-world parent nested nil 10
                                :until (lambda ()
                                         (find-if (lambda (r)
@@ -175,7 +182,7 @@ output is the evidence for the input assertions."
                              (wayland.server:xdg-toplevel-shell-surface toplevel)))
                   (fail "the parent's keyboard focus is not our nested surface")))))
 
-           ;; 3. The client inside the nested session draws and takes the keyboard.
+           ;; 2. The client inside the nested session draws and takes the keyboard.
            (setf process (sb-ext:run-program
                           client
                           (list "--log-key" "--log-button" "--log-motion"
@@ -199,9 +206,10 @@ output is the evidence for the input assertions."
            ;; The client's window is the nested output's first toplevel: (0,0).
            (pump-world parent nested pty 1.0)
 
-           ;; 2. Frames actually cross: the parent's buffer holds what we drew.
-           ;;    Parked first, because the parent draws its own cursor into its
-           ;;    frame and that cursor is not part of the nested output.
+           ;; 3. Frames actually cross: the parent's buffer holds what the nested
+           ;;    compositor drew.  The pointer is parked first, because the parent
+           ;;    draws its own cursor into its frame and that cursor is not part of
+           ;;    the nested output.
            (cf:inject-pointer-motion parent *parent-pointer-x* *parent-pointer-y*)
            (unless (pump-world parent nested pty 10
                                :until (lambda ()
@@ -234,8 +242,8 @@ output is the evidence for the input assertions."
                (fail "the parent frame is entirely background: nothing was presented"))
              (cf:write-frame-png parent png))
 
-           ;; 4. Parent pointer -> nested client.  Two motions for the same reason
-           ;; the seat gate needs two: the first enters, the second is a motion.
+           ;; 4. Parent pointer -> nested client.  Two motions are needed: the first
+           ;;    enters the surface, the second is delivered as a motion.
            (cf:inject-pointer-motion parent 50 60)
            (expect-line "focus x: 0, y: 0")
            (cf:inject-pointer-motion parent 50 60)
@@ -249,7 +257,7 @@ output is the evidence for the input assertions."
            (cf:inject-key parent "Shift_L" :released)
            (expect-line "key key: 16, unicode: 81, state: pressed, modifiers: 0x1")
 
-           ;; 6. What crossed the boundary, counted rather than inferred.
+           ;; 6. What crossed the boundary, counted as well as inferred.
            (format t "parent -> nested: ~D pointer event~:P, ~D key~:P, keymap ~D octets~%"
                    (cf:nested-pointer-event-count nested)
                    (cf:nested-key-count nested)
@@ -263,7 +271,7 @@ output is the evidence for the input assertions."
 
            ;; 7. Teardown: the parent's window goes away and its client list empties.
            (cf:stop-nested nested)
-           ;; The nested display is closed now; only the parent's reactor can run.
+           ;; The nested display is closed; only the parent's reactor still runs.
            (pump-world parent nested nil 5
                        :until (lambda ()
                                 (null (wayland.server:display-clients parent-display))))
@@ -273,7 +281,8 @@ output is the evidence for the input assertions."
                        (length toplevels))
                  (format t "teardown: the parent's toplevel is gone~%"))))
 
-      ;; Always: stop the client, close both displays, drain what it printed.
+      ;; Cleanup always runs: stop the client, close both displays, drain what it
+      ;; printed.
       (when (and process (sb-ext:process-alive-p process))
         (ignore-errors (sb-ext:process-kill process 15)))
       (when nested

@@ -1,29 +1,30 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The VT gate (clause 25): a card taken the way a compositor on a VT takes one --
-;;;; through a seat, not by opening the node (4d-3).
+;;;; The VT gate: a card taken the way a compositor on a VT takes one -- through a
+;;;; seat, not by opening the node.
 ;;;;
 ;;;; Run by scripts/drm-tinywl-gate.sh.  Exit status: 0 pass, 1 fail, 77 skip.
 ;;;;
-;;;; Clause 22 proves the screen can be taken when this process may open the node;
-;;;; clause 23 proves a device can be decoded; clause 24 proves the keymap is the
-;;;; session's.  This clause is the join: libseat opens the card, cf.backend.vt
+;;;; The other DRM gates between them prove that the screen can be taken when this
+;;;; process may open the node, that a device can be decoded, and that the keymap is
+;;;; the session's.  This gate is the join: libseat opens the card, cf.backend.vt
 ;;;; adopts the descriptor *without* opening the path, a scene with the cursor in it
 ;;;; is rendered into the scanout and flipped, the kernel retires the flip, and a
 ;;;; disable puts the screen back and gives the descriptor back to the seat.
 ;;;;
 ;;;; Two things make this safe on a working machine:
 ;;;;
-;;;;   * a card is only taken when it is virtual (or named twice, CL_DRM_MODESET_CARD
-;;;;     and CL_DRM_MODESET_ALLOW=1), exactly as clause 22 decides it;
+;;;;   * a card is only taken when it is virtual, or named and allowed
+;;;;     (CL_DRM_MODESET_CARD and CL_DRM_MODESET_ALLOW=1): the two-setting rule that
+;;;;     decides which screen any DRM gate may take;
 ;;;;   * a seat that somebody else controls is a SKIP, not a failure: libseat reports
-;;;;     the provider's errno from its last backend (D56 §4), which under a running
-;;;;     compositor is ENOSYS over logind's EBUSY.  The skip names it.
+;;;;     the provider's errno from its last backend, which under a running compositor
+;;;;     is ENOSYS over logind's EBUSY.  The skip names it.
 ;;;;
-;;;; The VT *switch* itself is not performed here unless CL_DRM_SWITCH_VT names a
-;;;; VT to switch to.  Switching takes the screen away from whatever is on it, which
-;;;; is a person's decision and not a gate's; the probe says so and moves on.
+;;;; The VT *switch* itself is not performed unless CL_DRM_SWITCH_VT names a VT to
+;;;; switch to.  Switching takes the screen away from whatever is on it, which is a
+;;;; person's decision and not a gate's; the probe says so and moves on.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -64,7 +65,8 @@
 Switching *back* needs this and not a constant: on a machine whose first VT runs a
 compositor, a probe on VT 2 that switched back to VT 1 would hand the screen to
 that compositor in the middle of the test -- a wrong answer, and a different one
-each run."
+each run.  XDG_VTNR is a hint from the login, so the kernel's own answer is read
+from /sys/class/tty/tty0/active when that hint is unset or unusable."
   (or (ignore-errors (parse-integer (uiop:getenv "XDG_VTNR")))
       (let ((path #p"/sys/class/tty/tty0/active"))
         (when (probe-file path)
@@ -80,9 +82,10 @@ each run."
 (defun allowed-card (path)
   "Is this gate willing to take PATH's screen?  Returns (values allowed driver).
 
-The same two-setting rule clause 22 uses: a virtual driver is a yes, and anything
-else needs the card named and the allow variable set, because taking somebody's
-screen must take two deliberate acts."
+The two-setting rule every DRM gate applies: a virtual driver is a yes, and
+anything else needs the card named in CL_DRM_MODESET_CARD with
+CL_DRM_MODESET_ALLOW set to 1, because taking somebody's screen must take two
+deliberate acts.  DRIVER is the driver's name, or NIL when PATH cannot be asked."
   (let ((driver (handler-case (cf.backend.drm:drm-driver-at path)
                   (cf.backend.drm:drm-error () nil)))
         (named (equal (uiop:getenv "CL_DRM_MODESET_CARD") path))
@@ -105,8 +108,9 @@ screen must take two deliberate acts."
 
 libseat reports the errno of the last backend it tried: seatd's socket missing is
 ENOENT and logind refusing control of a session it does not own is EBUSY, both of
-which arrive here as the no-op backend's ENOSYS (measured, D56 §4).  So the message
-names the errno it got and the two things it usually means."
+which arrive here as the no-op backend's ENOSYS (measured).  So the message names
+the errno it got and says what that errno usually means.  CONDITION is the session
+error; the return value is a sentence suitable for a skip or a log line."
   (let ((errno (seat-errno condition)))
     (cond
       ((eql errno wayland.ffi:+enosys+)
@@ -118,14 +122,14 @@ names the errno it got and the two things it usually means."
       (t (format nil "libseat failed with errno ~A" errno)))))
 
 (defun seat-device (session path)
-  "Open PATH through SESSION once, and report what the seat gave us.
+  "Open PATH through SESSION once, and report what the seat returned.
 
 Returns (values DEVICE DEVICE-ID).  This is the *only* open of the card in this
-clause, and it is deliberate: a VT seat grants DRM master to one descriptor per
-activation, so a second descriptor opened to `check' the first is a second descriptor
-that takes master away from it (measured -- a probe's descriptor was master, and the
-output's own, opened a moment later, was refused EACCES).  The output is therefore
-handed this device instead of opening its own."
+gate, and it is deliberate: a VT seat grants DRM master to one descriptor per
+activation, so a second descriptor opened to `check' the first is a second
+descriptor that takes master away from it -- measured, a probe's descriptor was
+master and the output's own, opened a moment later, was refused EACCES.  The output
+is therefore handed this device instead of opening its own."
   (multiple-value-bind (fd id) (cf.session:open-session-device session path)
     (handler-case
         (values (cf.backend.drm:open-drm-device-from-fd fd :path path) id)
@@ -137,9 +141,9 @@ handed this device instead of opening its own."
 (defun refusal-errno (condition)
   "The errno when CONDITION is a kernel refusal that means `this card is not ours'.
 
-Master is best effort at open (D59), so the refusal that stops a VT compositor is the
-CRTC programming, not SET MASTER; both are named here because a future kernel or
-backend may report either."
+Master is best effort at open, so the refusal that stops a VT compositor is the
+CRTC programming, not SET MASTER; both operations are named here because a future
+kernel or backend may report either.  Returns NIL for any other condition."
   (when (typep condition 'cf.backend.drm:drm-error)
     (let ((operation (cf.backend.drm:drm-error-operation condition)))
       (when (member operation '(:program-crtc :take-master))
@@ -178,11 +182,11 @@ another compositor's"
           (cf.session:session-name session)
           (cf.session:session-state-string session)
           card path driver)
-    ;; The card is opened *by the seat*, which is the one thing this clause adds to
-    ;; clause 22's arithmetic.  A descriptor this process opened would pass every
-    ;; other check and prove nothing about a VT.  The seat comes first because it is
-    ;; the part only a VT can answer: a session another compositor owns is a skip
-    ;; here, before any card is looked at.
+    ;; The card is opened *by the seat*, which is what this gate exists to prove: a
+    ;; descriptor this process opened would pass every other check and prove nothing
+    ;; about a VT.  The seat comes first because it is the part only a VT can
+    ;; answer: a session another compositor owns is a skip here, before any card is
+    ;; looked at.
     (let* ((output nil)
            (compositor nil))
       (unwind-protect
@@ -221,8 +225,8 @@ another compositor's"
                    ;; Master is reported, not asserted: the kernel may grant it to the
                    ;; descriptor (logind's doing) or refuse it (this machine refuses an
                    ;; unprivileged SET MASTER even on a free card), and the CRTC
-                   ;; programming above has already proved that refusal is not fatal
-                   ;; (D59).  What would be a failure is an untruthful record, and the
+                   ;; programming above has already proved that the refusal is not
+                   ;; fatal.  What would be a failure is an untruthful record, and the
                    ;; restore at the end is checked against the state read before.
                    (note "master: ~:[refused by the kernel -- the mode was programmed and the flip retired anyway (D59)~;granted on the seat's descriptor~]"
                          (cf.backend.drm:drm-scanout-master-p scanout))
@@ -231,10 +235,10 @@ another compositor's"
 
                    ;; One real frame, through the compositor's own seam: the preparer
                    ;; answers a target over the scanout buffer, the scene draws -- cursor
-                   ;; included, because there is no cursor plane (D58) -- and the
-                   ;; presenter flips and waits for the kernel's completion.
+                   ;; included, because there is no cursor plane -- and the presenter
+                   ;; flips and waits for the kernel's completion.
                    ;; A socket name of its own per run: a fixed one can collide with
-                   ;; the previous run's lock, and this clause must not fail for that.
+                   ;; the previous run's lock, and this gate must not fail for that.
                    (setf compositor (cf:make-headless-compositor
                                      :width width :height height
                                      :display-name (format nil "tinywl-vt-gate-~D-~D"
@@ -257,8 +261,8 @@ another compositor's"
                        (note "flip sequence ~D at ~D.~6,'0D"
                              (getf event :sequence) (getf event :tv-sec) (getf event :tv-usec))))
 
-                   ;; The frame was drawn through a target at the driver's pitch (D58):
-                   ;; a padded pitch is the case that shears, and it is the case a real
+                   ;; The frame was drawn through a target at the driver's pitch: a
+                   ;; padded pitch is the case that shears, and it is the case a real
                    ;; card is allowed to have.
                    (let ((pitch (cf.backend.drm:dumb-buffer-pitch
                                  (cf.backend.drm:drm-scanout-next-buffer scanout))))
@@ -267,7 +271,8 @@ another compositor's"
                      (check (>= pitch (* width 4))
                             "the driver's pitch is at least the width in pixels"))
 
-                   ;; A VT switch, only when a person named the VT to switch to.
+                   ;; A VT switch is performed only when a person names the VT to
+                   ;; switch to.
                    (let ((vt (ignore-errors (parse-integer (uiop:getenv "CL_DRM_SWITCH_VT")))))
                      (cond
                        ((null vt)
@@ -297,12 +302,12 @@ attempted: switching back to a guess is how a probe steals a compositor's VT"))
                                       "the switch disabled the seat: the seat is a subscription")
                                (check (not (cf.backend.vt:vt-output-enabled-p output))
                                       "and the output gave the screen back"))
-                             ;; The way back is the person's: polkit lets the
+                             ;; The way back belongs to the person: polkit lets the
                              ;; *active* session activate a VT, and after the switch
                              ;; this one is not active.  So the gate asks, and if the
-                             ;; ask is refused it says which keys to press and keeps
-                             ;; dispatching -- the enable it is waiting for arrives
-                             ;; from the kernel through logind either way.
+                             ;; request is refused it says which keys to press and
+                             ;; keeps dispatching -- the enable it is waiting for
+                             ;; arrives from the kernel through logind either way.
                              (note "switching back to VT ~D, this gate's own; if that
 is refused (an inactive session may not activate a VT), press Ctrl+Alt+F~D and this
 waits up to a minute for the seat to come back" here here)
@@ -351,7 +356,8 @@ waits up to a minute for the seat to come back" here here)
         ;; is worse than a gate that fails.
         (when output (ignore-errors (cf.backend.vt:close-vt-output output)))
         (ignore-errors (cf.session:close-session session))
-        ;; And its own socket, so the next run does not find this one's lock.
+        ;; The compositor's socket goes too, so the next run does not find this
+        ;; one's lock.
         (when compositor
           (ignore-errors
             (wayland.server:close-display

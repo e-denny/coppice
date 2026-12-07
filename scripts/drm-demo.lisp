@@ -2,8 +2,7 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; A visible page-flip demo: two dumb buffers, a frame painted into whichever one
-;;;; the display is not reading, a page flip, and a wait for the kernel's vblank
-;;;; (D55).
+;;;; the display is not reading, a page flip, and a wait for the kernel's vblank.
 ;;;;
 ;;;; Run by scripts/drm-demo.sh, which explains the flags.  This is the smallest
 ;;;; program that uses the screen half of cf.backend.drm the way a compositor will:
@@ -11,16 +10,18 @@
 ;;;; renderer, flip, wait, and close (which restores the CRTC and drops master).
 ;;;;
 ;;;; The picture is deliberately boring and deliberately diagnosable: a band that
-;;;; sweeps once per second, a block whose height is the frame number modulo the
-;;;; screen, and the frame number drawn in binary as sixteen squares.  A frame that
-;;;; was retired but never shown, or a flip that silently reused a buffer, changes
-;;;; what those squares say.
+;;;; sweeps once per second, a block whose vertical position follows the frame number,
+;;;; and the frame number drawn in binary as sixteen squares.  A frame that was
+;;;; retired but never shown, or a flip that silently reused a buffer, changes what
+;;;; those squares say.
 ;;;;
-;;;; Exits 0 after the requested frames, 2 when there is no card it is willing to
-;;;; take, 1 when something failed.  The CRTC is restored on the way out of every
-;;;; path this program controls; a SIGKILL is the only way to leave it set, which
-;;;; on a virtual card costs nothing and on a real one is why the last paragraph of
-;;;; the demo prints what the saved state was.
+;;;; Exits 0 after the requested frames, 2 when there is no card it is willing to take
+;;;; or the scanout cannot be opened, and 1 when closing the scanout failed; an
+;;;; unhandled error ends the script with SBCL's own failure status.  The CRTC is
+;;;; restored on the way out of every path the program controls; a SIGKILL is the only
+;;;; way to leave it set, which on a virtual card costs nothing and on a real one is
+;;;; why the run prints both the framebuffer the CRTC was scanning when master was
+;;;; taken and the one it was left on.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -29,15 +30,26 @@
 ;;; ---------------------------------------------------------------------------
 ;;; What was asked for
 ;;; ---------------------------------------------------------------------------
+;;; The run's parameters arrive as environment variables, set by scripts/drm-demo.sh.
+;;; They are read and checked here so that everything below deals with one card path,
+;;; one connector and one mode.  Choosing the card is the one decision taken before a
+;;; device is opened, and it refuses rather than guesses.
 
 (defun environment-integer (name default)
+  ;; Returns NAME's value as a number, or DEFAULT when the variable is unset, empty, or
+  ;; does not begin with a number; whatever follows the number is ignored.
   (let ((text (uiop:getenv name)))
     (if (and text (plusp (length text)))
         (or (parse-integer text :junk-allowed t) default)
         default)))
 
 (defun split-mode (text)
-  "`WxH' as (values W H), or NIL when TEXT is not a size."
+  "Parse TEXT as a screen size written WIDTHxHEIGHT.
+
+Returns a two-element list (WIDTH HEIGHT), or NIL when TEXT is NIL or holds no x to split
+on.  Either number is NIL when the text on its side of the x is not a number, so a
+malformed size reaches cf.backend.drm:drm-pick-mode as a size the connector cannot match,
+and run-demo falls back to the connector's own mode."
   (when text
     (let ((at (position #\x text)))
       (when at
@@ -45,11 +57,13 @@
               (parse-integer text :start (1+ at) :junk-allowed t))))))
 
 (defun demo-card ()
-  "The card to take, or NIL with a reason printed.
+  "Return the path of the card to take, or NIL after printing why there is none.
 
-A virtual card is always allowed.  A real one only when this program was told
-which one *and* that it may: two settings, because taking a screen is a decision
-and not a default."
+A virtual card is always allowed.  A real one only when this program was told which
+one *and* that it may: two settings, because taking a screen is a decision and not a
+default.  CL_DRM_DEMO_CARD names the card and CL_DRM_MODESET_ALLOW=1 is the permission;
+a name that is not in the device list, or one on a real card without the permission,
+is reported and refused."
   (let ((named (uiop:getenv "CL_DRM_DEMO_CARD"))
         (paths (cf.backend.drm:drm-device-paths)))
     (flet ((allowed (path)
@@ -84,42 +98,60 @@ and not a default."
 ;;; ---------------------------------------------------------------------------
 ;;; The picture
 ;;; ---------------------------------------------------------------------------
+;;; Each frame is painted through cf.render into the mapping of one dumb buffer.
+;;; draw-frame is the animation, draw-tear-frame the pair of flat fields the tear test
+;;; flips, and target-for the view of a buffer that the renderer paints through.
 
 (defun draw-frame (target frame width height)
-  "Paint frame number FRAME of the animation into TARGET."
+  "Paint one frame of the animation into TARGET.
+
+TARGET is a render target over one mapped dumb buffer, and WIDTH and HEIGHT are its size
+in pixels.  FRAME is a counter, not a position: the band's sweep, the block's offset and
+the binary readout are all derived from it, so the same FRAME always paints the same
+picture.  Returns no useful value."
   (cf.render:fill-target target #xFF0A0A12)
   ;; A band that sweeps left to right once a second at 60 Hz.
   (let* ((period 60)
          (phase (mod frame period))
          (x (- (round (* phase (- width 140)) (1- period)))))
     (cf.render:fill-rect target x 0 140 height #xFF14243C))
-  ;; A block whose vertical position is the frame number: smooth motion, and a
+  ;; A block that walks down the screen three pixels per frame: smooth motion, so a
   ;; stall anywhere in the loop shows as a jump.
   (let ((y (mod (* frame 3) (max 1 (- height 64)))))
     (cf.render:fill-rect target (- width 180) y 64 64 #xFF00C060))
-  ;; The frame number in binary, sixteen squares, top left.  Bit 0 is on the left
-  ;; so the picture counts up as the squares fill in.
+  ;; The frame number in binary, sixteen squares at the top left.  Bit 0 is on the
+  ;; left, so the picture counts up as the squares fill in.
   (dotimes (bit 16)
     (let ((on (logbitp bit frame)))
       (cf.render:fill-rect target (+ 8 (* bit 22)) 8 18 18
                                   (if on #xFFFFB000 #xFF2A2A35))))
-  ;; A progress bar along the bottom, so a run that stops early looks stopped.
+  ;; A fixed bar along the bottom edge: it never advances, so a run that stops early
+  ;; leaves a still picture and looks stopped.
   (cf.render:fill-rect target 8 (- height 12) (- width 16) 4 #xFF2A2A35))
 
 (defun draw-tear-frame (target frame width height)
-  "One of two flat pictures, for a tear test; FRAME is 0 or 1.
+  "Paint one of two flat pictures, for a tear test; FRAME is 0 or 1.
 
-Two flat greys and nothing else, because every other picture has a feature that a
-person can mistake for a seam.  A vertical boundary can only move horizontally, so a
-tear shows up in it as a step; a *flat* field has no feature at all, so the only thing
-that can appear on the screen is an edge between the two greys -- which is a tear, or
-a scanout that switched at a vblank.  Greys rather than black and white because a
-60 Hz alternation of white and black is a strobe, and this test asks somebody to look
-at it for ten seconds."
+TARGET covers one whole dumb buffer, and FRAME chooses the shade: 0 paints the darker
+grey, any other value the lighter one.  WIDTH and HEIGHT are accepted for symmetry with
+draw-frame and ignored, since the picture covers the buffer edge to edge.
+
+Two flat greys and nothing else, because every other picture has a feature that a person
+can mistake for a seam.  A vertical boundary can only move horizontally, so a tear shows
+up in it as a step; a *flat* field has no feature at all, so the only thing that can
+appear on the screen is an edge between the two greys -- which is a tear, or a scanout
+that switched at a vblank.  Greys rather than black and white because a 60 Hz alternation
+of white and black is a strobe, and this test asks somebody to look at it for ten
+seconds.
+
+Returns TARGET."
   (declare (ignore width height))
   (cf.render:fill-target target (if (zerop frame) #xFF5A5A5A #xFFA5A5A5))
   target)
 
+;; A render target over one mapped dumb buffer.  The mapping belongs to the scanout and
+;; is released with it; the target is only a view of that memory, and is released with
+;; cf.render:destroy-target.
 (defun target-for (buffer)
   (cf.render:make-target-over-pointer
    (cf.backend.drm:dumb-buffer-mapping buffer)
@@ -130,7 +162,15 @@ at it for ten seconds."
 ;;; ---------------------------------------------------------------------------
 ;;; Running it
 ;;; ---------------------------------------------------------------------------
+;;; run-demo is the whole program: take the card, paint, flip, wait, and give the card
+;;; back.  The order is the protocol -- the scanout is taken before any buffer is
+;;; painted, and given back before the device is closed -- and report-run only formats
+;;; what the loop measured.
 
+;; The loop's measurements: FRAMES is the number asked for, INTERVALS the seconds each
+;; flip took, and SEQUENCES the vblank sequence number each flip retired on, oldest
+;; first.  Monotonic says the sequences never went backwards, which a flip that reused a
+;; buffer or missed a vblank would show.  Prints three lines and returns no value.
 (defun report-run (frames intervals sequences)
   (let* ((count (length intervals))
          (mean (if (plusp count) (/ (reduce #'+ intervals) count) 0))
@@ -144,6 +184,11 @@ at it for ten seconds."
             (or (first sequences) 0) (or (car (last sequences)) 0)
             (equal sequences (sort (copy-list sequences) #'<)))))
 
+;; One run.  The environment variables are the ones scripts/drm-demo.sh exports:
+;; CL_DRM_DEMO_CARD, CL_DRM_MODESET_ALLOW, CL_DRM_DEMO_FRAMES (300 by default),
+;; CL_DRM_DEMO_MODE, CL_DRM_DEMO_CONNECTOR and CL_DRM_DEMO_TEAR.  Nothing is returned: a
+;; failure calls uiop:quit with its own status, and the top level quits 0 after a
+;; successful run.
 (defun run-demo ()
   (let* ((path (demo-card))
          (frames (max 1 (environment-integer "CL_DRM_DEMO_FRAMES" 300)))
@@ -205,10 +250,10 @@ at it for ten seconds."
 A horizontal edge between the greys is a tear; a uniform field that only changes
 shade is a scanout that switches at a vblank.~%" frames))
                (loop for frame below frames
-                     ;; The buffer the display is NOT reading (D65).  Not FRAME mod
-                     ;; the count: at open the CRTC is programmed with buffer 0, so a
-                     ;; count from zero draws the first frame into the buffer being
-                     ;; scanned -- a tear on the first frame of every run.
+                     ;; The buffer the display is NOT reading.  Not FRAME mod the
+                     ;; count: at open the CRTC is programmed with buffer 0, so a count
+                     ;; from zero draws the first frame into the buffer being scanned --
+                     ;; a tear on the first frame of every run.
                      for buffer = (cf.backend.drm:drm-scanout-next-buffer scanout)
                      for buffer-index = (position buffer
                                                   (cf.backend.drm:drm-scanout-buffers scanout))
@@ -220,6 +265,8 @@ shade is a scanout that switches at a vblank.~%" frames))
                             (push (- (wayland.ffi:monotonic-seconds) started) intervals)
                             (push (getf event :sequence) sequences))
                           (when (zerop (mod (1+ frame) 30))
+                            ;; A line every thirtieth frame, so a long run reports that
+                            ;; it is still going.
                             (format t "drm-demo: frame ~D/~D, sequence ~D, interval ~,2F ms~%"
                                     (1+ frame) frames (first sequences)
                                     (* 1000 (first intervals)))))))
@@ -241,5 +288,9 @@ shade is a scanout that switches at a vblank.~%" frames))
                     (not (cf.backend.drm:drm-device-master-p device)))))
         (cf.backend.drm:close-drm-device device)))))
 
+;; Loaded rather than called: scripts/drm-demo.sh hands this file to SBCL with --load,
+;; so the run starts at the top level.  Failure paths inside run-demo quit with their own
+;; status, so reaching the last form means the frames flipped and the card was given
+;; back.
 (run-demo)
 (uiop:quit 0)

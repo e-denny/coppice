@@ -5,15 +5,15 @@
 ;;;; click-to-focus policy they act on.
 ;;;;
 ;;;; One process owns all three ends -- a compositor, a window client and a taskbar
-;;;; -- so the pump runs them one at a time: the server one cycle, then every
-;;;; client one cycle, until the predicate is true.  That is a test arrangement,
-;;;; not a design: the point is that each end is a real connection speaking the
+;;;; -- so the pump runs them one at a time: the server for one cycle, then every
+;;;; client for one cycle, until the predicate holds.  That is a test arrangement,
+;;;; not a design: what matters is that each end is a real connection speaking the
 ;;;; wire protocol.
 ;;;;
-;;;; The activation flow is the interesting one.  A launcher makes a token; the
-;;;; string travels out of band to the client to be activated, which is the whole
-;;;; reason the token table is on the display.  The tests pass the string between
-;;;; two connections exactly as a shell would.
+;;;; The activation flow is the one worth following.  A launcher makes a token; the
+;;;; string travels out of band to the client that will redeem it, which is why the
+;;;; token table lives on the display rather than on the object.  The tests pass the
+;;;; string between two connections exactly as a shell would.
 
 (in-package #:cl-user)
 
@@ -42,14 +42,26 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; The fixtures stand in for the three processes of a real session.  A test gets
+;; a headless compositor with its own runtime directory and socket, so no test
+;; shares a socket path or a compositor's globals with another.
 
 (defvar *directory-counter* 0)
-(defvar *display* nil "The compositor's display, during a test.")
-(defvar *clients* '() "Every connected test client, for the pump.")
-(defvar *globals* nil "Registry proxy -> the globals it announced.")
+(defvar *display* nil "The compositor's display, bound for the duration of a test.")
+(defvar *clients* '()
+  "Every connected test client, newest first, for the pump and the cleanup.")
+(defvar *globals* nil
+  "A hash table from each client's registry proxy to the globals it announced.
+
+Each value is a list of (NAME INTERFACE VERSION) entries, newest first.")
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Create a private runtime directory and return its path, ending in a slash.
+
+The name mixes the universal time with a per-process counter, so directories from
+one run and from successive runs do not collide.  The directory is created and
+its mode set to 0700 before it is returned."
   (let ((path (format nil "/tmp/cl-wayland-toplevel-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -58,7 +70,14 @@
 
 (defmacro with-toplevel-compositor ((compositor &key (width 200) (height 150))
                                     &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Run BODY with a headless compositor on a private socket and a quiet server.
+
+COMPOSITOR is bound to the compositor for BODY.  WIDTH and HEIGHT are the
+output's size in pixels and default to 200 by 150.  The fixture creates a
+private runtime directory, binds the server's log level to :warn, and binds
+*DISPLAY*, *CLIENTS* and *GLOBALS* for the test.  On the way out it disconnects
+every client in *CLIENTS*, closes the display and deletes the runtime directory,
+so a failed test leaves no socket or temporary tree behind."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn)
@@ -80,11 +99,13 @@
                                                     :validate t))))))
 
 (defun pump ()
-  "One server cycle and one client cycle, flushing what the clients queued.
+  "Run one server cycle and one client cycle, flushing what the clients queued.
 
-A client's dispatch reads and answers events; sending is what its own cycle does
-at the end, and a test that never flushes would leave every request in the out
-buffer.  The roundtrip helper below flushes for the same reason."
+A client's dispatch only reads and answers events: the requests those answers
+queue stay in the output buffer until the client is flushed, and a test that
+never flushed would leave every request there.  Flushing first also means the
+server's cycle sees what the test just asked for.  The roundtrip helper below
+flushes for the same reason."
   (dolist (client *clients*)
     (ignore-errors (wc:flush client)))
   (srv:run-once *display* :timeout 0)
@@ -92,7 +113,11 @@ buffer.  The roundtrip helper below flushes for the same reason."
     (ignore-errors (wc:dispatch client :timeout 0))))
 
 (defun pump-until (predicate &key (seconds 5))
-  "Pump until PREDICATE is true; true when it became true in time."
+  "Pump until PREDICATE returns true, or SECONDS have passed.
+
+SECONDS defaults to 5.  Returns true when PREDICATE became true in time and NIL
+when the deadline ran out.  Each cycle sleeps for a millisecond, which keeps the
+wait from spinning at full speed."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
     (loop
@@ -102,13 +127,20 @@ buffer.  The roundtrip helper below flushes for the same reason."
       (sleep 0.001))))
 
 (defun connect-client ()
-  "A client on the fixture's socket, registered for the pump."
+  "Connect a client to the fixture's socket and register it for the pump.
+
+Returns the client.  The pump and the fixture's cleanup both work from *CLIENTS*,
+so every client a test makes has to come from here."
   (let ((client (wc:connect :path (srv:display-socket-path *display*))))
     (push client *clients*)
     client))
 
 (defun settle (client)
-  "A roundtrip the pump drives, because the server is our job here."
+  "Roundtrip CLIENT, driving the server from the pump, and return T.
+
+The assertion is made here because every caller needs a settled connection.  The
+client's own roundtrip would wait on a server that only runs when the pump runs
+it, so the sync's done event is waited for with PUMP-UNTIL instead."
   (let ((callback (wc:wl-display.sync client))
         (done nil))
     (push (lambda (event &rest arguments)
@@ -121,7 +153,11 @@ buffer.  The roundtrip helper below flushes for the same reason."
     t))
 
 (defun make-registry (client)
-  "CLIENT's registry, with a hook collecting the globals it announces."
+  "Return CLIENT's registry proxy, with a hook collecting the globals it announces.
+
+The announcements are stored in *GLOBALS* under the registry as (NAME INTERFACE
+VERSION) entries, newest first, which ANNOUNCED-GLOBAL reads and BIND-GLOBAL
+waits on."
   (let ((registry (wc:wl-display.get-registry client)))
     (setf (gethash registry *globals*) '())
     (push (lambda (event &rest arguments)
@@ -131,11 +167,20 @@ buffer.  The roundtrip helper below flushes for the same reason."
     registry))
 
 (defun announced-global (registry interface)
-  "The (NAME INTERFACE VERSION) entry REGISTRY announced for INTERFACE, or NIL."
+  "Return the (NAME INTERFACE VERSION) entry REGISTRY announced for INTERFACE, or NIL.
+
+INTERFACE is compared as a string, which is how the registry event carries it."
   (find interface (gethash registry *globals*) :key #'second :test #'string=))
 
 (defun bind-global (client registry interface version)
-  "Bind INTERFACE at VERSION from CLIENT's registry, waiting until it is offered."
+  "Bind INTERFACE at VERSION from CLIENT's registry and return the proxy.
+
+The call pumps until the compositor announces the interface, asserts that it was
+announced, and signals an error when it never arrives.  The proxy is created at
+the lower of VERSION and the announced version, because a client may not bind
+above what the compositor offers.  CLIENT is accepted for symmetry with the other
+helpers and is not used: the binding lives on REGISTRY, which belongs to that
+client."
   (declare (ignore client))
   (ok (pump-until (lambda () (announced-global registry interface)))
       (format nil "~A was announced" interface))
@@ -148,9 +193,16 @@ buffer.  The roundtrip helper below flushes for the same reason."
 ;;; ---------------------------------------------------------------------------
 ;;; A real window
 ;;; ---------------------------------------------------------------------------
+;;
+;; A window here means a client-side xdg_toplevel that has been configured, given a
+;; buffer and committed, so the compositor has a mapped window to focus, raise and
+;; list.  Everything below starts from one.
 
 (defun server-window (compositor title)
-  "The framework's wl_surface for the mapped window titled TITLE, or NIL."
+  "Return the framework's wl_surface for the mapped window titled TITLE, or NIL.
+
+Only mapped xdg_toplevel roles with exactly that title count.  The compositor's
+surface list is searched in order and the first match is returned."
   (find-if (lambda (surface)
              (let* ((shell (srv:surface-shell-surface surface))
                     (role (and shell (srv:xdg-surface-role shell))))
@@ -160,11 +212,19 @@ buffer.  The roundtrip helper below flushes for the same reason."
            (cf:compositor-surfaces compositor)))
 
 (defun make-window (headless client title app-id &key (width 80) (height 60))
-  "Create, configure and map an xdg toplevel on CLIENT.
+  "Create, configure and map an xdg toplevel on CLIENT and return its parts.
 
-Returns a plist: the client's surface and toplevel proxies, the shell, the pool,
-the window's activation object, and the server's own surface for the window,
-which is what a test asserting focus has to compare against."
+HEADLESS is the compositor, TITLE and APP-ID are set on the toplevel, and WIDTH
+and HEIGHT are the shm buffer's size in pixels, defaulting to 80 by 60.  The
+window binds wl_compositor, wl_shm, xdg_wm_base and xdg_activation_v1 from
+CLIENT's registry, waits for the first configure, acknowledges it with an
+ARGB8888 shm buffer and commits, and asserts that the window mapped.
+
+Returns a plist: :SURFACE and :TOPLEVEL are the client's proxies, :SHELL is the
+xdg_surface, :POOL is the shm pool, :ACTIVATION is the client's
+xdg_activation_v1, :SERVER is the compositor's own surface for the window, which
+is what a test asserting focus compares against, and :SERVER-TOPLEVEL is the
+framework's xdg_toplevel role for it."
   (let* ((registry (make-registry client))
          (compositor (bind-global client registry "wl_compositor" 1))
          (shm (bind-global client registry "wl_shm" 1))
@@ -205,9 +265,19 @@ which is what a test asserting focus has to compare against."
 ;;; ---------------------------------------------------------------------------
 ;;; A taskbar
 ;;; ---------------------------------------------------------------------------
+;;
+;; A taskbar is a second client that binds zwlr_foreign_toplevel_manager_v1 and
+;; records what the manager and its handles send, so a test can ask what a panel
+;; would have seen.
 
 (defstruct (taskbar (:constructor %make-taskbar))
-  "One taskbar client and what its hooks have seen."
+  "One taskbar client and what its hooks have seen.
+
+CLIENT and MANAGER are the connection and its manager proxy, and SEAT is the
+wl_seat the handles are activated on.  The list slots hold events as they arrive,
+newest first: TOPLEVELS are handle proxies, TITLES and APP-IDS are strings,
+STATES are the raw state arrays, and CLOSED are the handles withdrawn so far.
+FINISHED records the manager's finished event, after which nothing more is sent."
   client
   manager
   seat
@@ -219,7 +289,13 @@ which is what a test asserting focus has to compare against."
   (finished nil))
 
 (defun make-taskbar ()
-  "Connect a taskbar client, bind the manager, and record its events."
+  "Connect a taskbar client, bind the manager, and record its events.
+
+Returns the TASKBAR.  The new connection binds wl_seat at version 4 and
+zwlr_foreign_toplevel_manager_v1 at version 3; the manager's toplevel and
+finished events and each handle's title, app-id, state and closed events are
+hooked, and the client is settled before returning so the initial announcements
+are already recorded."
   (let* ((client (connect-client))
          (registry (make-registry client))
          (seat (bind-global client registry "wl_seat" 4))
@@ -245,19 +321,34 @@ which is what a test asserting focus has to compare against."
     taskbar))
 
 (defun last-state (taskbar)
-  "The most recent decoded state array TASKBAR saw, or NIL."
+  "Return the most recent decoded state array TASKBAR saw, or NIL.
+
+The state events are stored newest first and the raw array is decoded through
+WC:DECODE-TOPLEVEL-STATES into the protocol's state values.  NIL means no state
+event has arrived, or that the most recent one carried an empty array."
   (let ((octets (first (taskbar-states taskbar))))
     (and octets (wc:decode-toplevel-states octets))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Activation tokens
 ;;; ---------------------------------------------------------------------------
+;;
+;; xdg-activation hands a token from the client that wants a window raised to the
+;; client that owns it, out of band, so the tests make a token on one connection
+;; and redeem it on another.  The token table, its single use and its refusal of a
+;; stale serial are what the tests below check.
 
 (defun make-token (client activation &key serial seat surface app-id)
-  "Ask for a token on CLIENT and return (values TOKEN-PROXY TOKEN-STRING).
+  "Ask CLIENT for an activation token and return (values TOKEN-PROXY TOKEN-STRING).
 
-The string is what the compositor answered with; empty means it refused.  The
-call waits for the done event by pumping."
+ACTIVATION is the client's xdg_activation_v1.  SERIAL and SEAT are the input
+event the request reacts to, SURFACE the surface the request came from, and
+APP-ID the application the request names; each is optional, and a request without
+a serial is a launch rather than a reaction to input.  Commit is answered through
+the token's done event, which the call waits for by pumping.  An empty
+TOKEN-STRING is the compositor refusing the request, which the protocol makes a
+normal answer rather than an error; the helper asserts that an answer arrived
+before returning."
   (let ((token (wc:xdg-activation-v1.get-activation-token activation))
         (string nil))
     (push (lambda (event &rest arguments)
@@ -294,7 +385,7 @@ call waits for the done event by pumping."
         (flet ((focus ()
                  (srv:seat-keyboard-focus (cf:compositor-seat compositor))))
           ;; A window that maps takes the keyboard, so the activation below has to
-          ;; start from a known unfocused state or it would prove nothing.
+          ;; start unfocused or it would prove nothing.
           (srv:set-keyboard-focus (cf:compositor-seat compositor) nil)
           (pump)
           (ok (null (focus)) "nothing has the keyboard")
@@ -333,6 +424,10 @@ call waits for the done event by pumping."
 ;;; ---------------------------------------------------------------------------
 ;;; The taskbar's list
 ;;; ---------------------------------------------------------------------------
+;;
+;; A window reaches the taskbar when it maps and is withdrawn when its surface is
+;; unmapped or destroyed; title, application id and state are pushed to every
+;; handle as they change, and the taskbar can send activate and close back.
 
 (deftest a-taskbar-sees-a-mapped-window
   (with-toplevel-compositor (compositor)
@@ -428,6 +523,10 @@ call waits for the done event by pumping."
 ;;; ---------------------------------------------------------------------------
 ;;; Click-to-focus raises the window it focuses
 ;;; ---------------------------------------------------------------------------
+;;
+;; A click focuses the window under the pointer and raises it, because the one
+;; just clicked is the one being worked in.  The test below stacks two windows
+;; over the same point and checks both halves of that rule.
 
 (deftest a-click-raises-the-window-it-focuses
   (with-toplevel-compositor (compositor)
@@ -438,8 +537,9 @@ call waits for the done event by pumping."
            (first-surface (getf first :server))
            (second-surface (getf second :server))
            (root (scene:scene-root (cf:compositor-scene compositor))))
-      ;; Both windows over the same place: whichever is on top is the one a click
-      ;; there belongs to, and the only way to tell them apart is the stacking order.
+      ;; Both windows sit over the same point, so a click there belongs to
+      ;; whichever is on top; the stacking order is the only thing that tells
+      ;; them apart.
       (dolist (surface (list first-surface second-surface))
         (scene:set-node-position (cf:surface-scene-node surface) 20 20))
       (cf:raise-window-with-popups compositor (cf:surface-scene-node second-surface))

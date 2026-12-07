@@ -3,11 +3,11 @@
 ;;;;
 ;;;; A taskbar-shaped client: list the session's windows, activate one, close one.
 ;;;;
-;;;; This is the consumer wlr-foreign-toplevel-management exists for, and the
-;;;; second half of the activation work: a bar sees which windows exist and asks
-;;;; for one to come forward or go away.  It is deliberately small -- list,
-;;;; activate, close -- because everything else a bar does (drawing, a click on a
-;;;; button, a title changing) is the bar's business and not this protocol's.
+;;;; This is the consumer wlr-foreign-toplevel-management exists for: a bar sees
+;;;; which windows exist and asks for one to come forward or go away.  It is
+;;;; deliberately small -- list, activate, close -- because everything else a bar
+;;;; does (drawing, a click on a button, a title changing) is the bar's business
+;;;; and not this protocol's.
 ;;;;
 ;;;; Run it through scripts/toplevels.sh, which sets up the Lisp image:
 ;;;;
@@ -30,7 +30,7 @@
 (in-package #:coppice-toplevels)
 
 (defparameter +answer-timeout+ 5
-  "How long to wait for a compositor's answers, in seconds.")
+  "How long to wait for the compositor's answers, in seconds.")
 
 (defstruct toplevel
   "What one handle has told us, and the verb targets we keep for it."
@@ -41,7 +41,10 @@
   (closed-p nil))
 
 (defun pump (display predicate description)
-  "Dispatch DISPLAY until PREDICATE is true, or signal an error naming DESCRIPTION."
+  "Dispatch DISPLAY until PREDICATE is true, or signal an error naming DESCRIPTION.
+
+DESCRIPTION names the answer being waited for in the error message.  Returns T;
+the error is signalled once +ANSWER-TIMEOUT+ seconds have passed."
   (let ((deadline (+ (get-internal-real-time)
                      (* +answer-timeout+ internal-time-units-per-second))))
     (loop
@@ -52,14 +55,15 @@
       (wc:dispatch display :timeout 0.05))))
 
 (defvar *globals* nil
-  "Registry proxy -> the (NAME INTERFACE VERSION) entries it announced.")
+  "Maps a registry proxy to the (NAME INTERFACE VERSION) entries it announced.")
 
 (defun sync-and-pump (display description)
-  "A roundtrip, so everything the compositor queued before it has arrived.
+  "Round-trips DISPLAY so that everything queued before the sync has arrived.
 
 A sync's done event is the barrier the protocol provides: the manager's handles
 for windows that already exist are created during the bind, so they are queued
-before the callback and cannot arrive after it."
+before the callback and cannot arrive after it.  DESCRIPTION names the answer
+in the error message; the function returns T after the done event."
   (let ((callback (wc:wl-display.sync display))
         (done nil))
     (push (lambda (event &rest arguments)
@@ -71,10 +75,11 @@ before the callback and cannot arrive after it."
     (pump display (lambda () done) description)))
 
 (defun bind-interface (registry interface version)
-  "Bind INTERFACE at VERSION from REGISTRY; signals when it is not offered.
+  "Bind INTERFACE at VERSION from REGISTRY, signalling when it is not offered.
 
-GLOBALS, filled by the registry hook the caller installed, says what the
-compositor announced and at which version."
+*GLOBALS*, filled by the registry hook the caller installed, says what the
+compositor announced and at which version.  Returns the bound proxy, capped at
+the version the compositor actually announced."
   (let ((global (find interface (gethash registry *globals*) :key #'second
                       :test #'string=)))
     (unless global
@@ -83,10 +88,11 @@ compositor announced and at which version."
                          (min version (third global)))))
 
 (defun collect-toplevels (display)
-  "Bind the manager and the seat, wait for the initial handles.
+  "Bind the manager and the seat and wait for the initial handles.
 
-Returns two values: the windows in announcement order, each a TOPLEVEL with the
-properties that arrived before its done event, and the wl_seat the verbs need."
+DISPLAY is the connection to the compositor.  Returns two values: the windows in
+announcement order, each a TOPLEVEL with the properties that arrived before its
+done event, and the wl_seat the verbs need."
   (let* ((registry (wc:wl-display.get-registry display))
          (toplevels '()))
     (setf *globals* (make-hash-table :test #'eq)
@@ -130,10 +136,12 @@ properties that arrived before its done event, and the wl_seat the verbs need."
       (values (nreverse toplevels) seat))))
 
 (defun find-toplevel (toplevels specification)
-  "The TOPLEVEL SPECIFICATION names, an index string or an application id.
+  "Return the TOPLEVEL that SPECIFICATION names.
 
-An index is the number the listing prints, counting from one; --app-id matches
-the application id exactly and --title matches a substring of the title."
+SPECIFICATION is the plist from PARSE-ARGUMENTS.  An index is the number the
+listing prints, counting from one; :APP-ID matches the application id exactly
+and :TITLE matches a substring of the title, ignoring case.  Signals an error
+when nothing matches."
   (cond
     ((getf specification :app-id)
      (or (find (getf specification :app-id) toplevels
@@ -155,7 +163,10 @@ the application id exactly and --title matches a substring of the title."
          (nth (1- index) toplevels))))))
 
 (defun list-toplevels (toplevels)
-  "Print one line per window: its number, application id, title and state."
+  "Print one line per window: its number, application id, title and state.
+
+TOPLEVELS is the list returned by COLLECT-TOPLEVELS.  Returns the number of
+windows printed."
   (loop for toplevel in toplevels
         for index from 1
         do (format t "~D~C~A~C~A~C~A~%"
@@ -167,9 +178,10 @@ the application id exactly and --title matches a substring of the title."
   (length toplevels))
 
 (defun parse-arguments (arguments)
-  "The command as a plist: :verb, then an index or a matcher.
+  "Parse ARGUMENTS into the command as a plist: :verb, then an index or a matcher.
 
-Returns (:HELP) for --help and signals an error for anything unknown."
+The plist holds :VERB, :INDEX, :APP-ID and :TITLE.  Returns the keyword :HELP
+for --help and signals an error for anything unknown."
   (let ((verb "list")
         (index nil)
         (app-id nil)
@@ -195,17 +207,20 @@ Returns (:HELP) for --help and signals an error for anything unknown."
     (list :verb verb :index index :app-id app-id :title title)))
 
 (defun script-arguments ()
-  "The words after -- on the command line, which is where scripts/toplevels.sh
-puts this tool's own arguments: everything before them belongs to SBCL."
+  "Return the words after -- on the command line.
+
+That is where scripts/toplevels.sh puts this tool's own arguments: everything
+before them belongs to SBCL.  Returns the empty list when there is no --."
   (let ((arguments (uiop:command-line-arguments)))
     (or (cdr (member "--" arguments :test #'string=)) '())))
 
 (defun main (&optional (arguments (script-arguments)))
-  "The command line; returns an exit status.
+  "Run the command line and return an exit status.
 
-ARGUMENTS are the strings after the script name.  list prints the windows,
-activate asks for one to be brought forward, close asks its client to close it.
-A failure prints the reason and returns 1."
+ARGUMENTS are the strings after the script name, defaulting to SCRIPT-ARGUMENTS.
+list prints the windows, activate asks for one to be brought forward, close asks
+its client to close it.  Returns 0 on success; a failure prints the reason to
+standard error and returns 1."
   (handler-case
       (let ((command (parse-arguments arguments)))
         (if (eq command :help)

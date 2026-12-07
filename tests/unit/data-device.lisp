@@ -1,15 +1,15 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The data device (D64): the global that decides whether a GTK client has a
-;;;; keyboard, and the clipboard and drag protocol behind it.
+;;;; The data device: the global that decides whether a GTK client has a keyboard,
+;;;; and the clipboard and drag protocol behind it.
 ;;;;
 ;;;; Why a GTK client needs it at all: GDK postpones its wl_seat bind until it has
 ;;;; seen both wl_compositor and wl_data_device_manager (gdk/wayland/
 ;;;; gdkdisplay-wayland.c, gdk_registry_handle_global: the seat is bound from a
-;;;; postponed closure whose required globals are those two).  Measured before this
-;;;; slice: Emacs bound wl_compositor, wl_shm, wl_output and xdg_wm_base against
-;;;; cl-tinywl and issued zero wl_seat requests, so every keystroke went nowhere.
+;;;; postponed closure whose required globals are those two).  Measured against
+;;;; cl-tinywl: Emacs bound wl_compositor, wl_shm, wl_output and xdg_wm_base and
+;;;; issued zero wl_seat requests, so every keystroke went nowhere.
 ;;;;
 ;;;; The tests are wire-level, in the style of tests/unit/server.lisp, whose
 ;;;; fixtures they borrow: two raw connections, real messages, and the server's own
@@ -38,23 +38,36 @@
                 #:make-client-pool
                 #:seat-of)
   (:documentation
-   "Tests for wl_data_device_manager: sources, offers, the selection, and drags."))
+   "Tests for the data device: wl_data_device_manager, sources, offers, the
+selection and drags, with the primary selection and data-control protocols beside
+them."))
 
 (in-package #:wayland.test.data-device)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test here drives the protocol from raw connections, so each begins with the
+;; same moves: a display carrying the globals the test needs, a registry, then the
+;; binds.  These helpers make that a line or two per test, and the object ids they
+;; claim are the ones the assertions then read.
 
 (defmacro with-data-device-display ((display &key (capabilities 3)) &body body)
   "A display offering wl_shm (1), wl_compositor (2), wl_seat (3) and
-wl_data_device_manager (4) -- the globals a GTK client asks for."
+wl_data_device_manager (4) -- the globals a GTK client asks for.
+
+CAPABILITIES is the seat's capability bitmask, where 3 is pointer and keyboard.
+BODY runs with DISPLAY bound."
   `(with-seat-display (,display :capabilities ,capabilities)
      (srv:add-data-device-manager-global ,display)
      (locally ,@body)))
 
 (defun bind-data-globals (display socket &key (seat-id 4) (manager-id 5))
-  "get_registry (2), then wl_seat and wl_data_device_manager."
+  "Run get_registry (2), then bind wl_seat and wl_data_device_manager on SOCKET.
+
+SEAT-ID and MANAGER-ID are the ids the client claims for the two new objects.
+Returns the events the binds produce: the seat's name and capabilities."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the five global announcements
@@ -65,7 +78,14 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 
 (defun get-data-device (display socket &key (manager-id 5) (seat-id 4) (device-id 6)
                                       (timeout 0.05))
-  "wl_data_device_manager.get_data_device (opcode 1); returns the events it caused."
+  "Send wl_data_device_manager.get_data_device (opcode 1) and return the events it
+causes.
+
+MANAGER-ID and SEAT-ID name the manager and the seat the request is about,
+DEVICE-ID is the id claimed for the new wl_data_device, and TIMEOUT bounds the
+read.  Returns the event list, which carries the selection at once when the seat
+has one: the protocol treats it as state the new device missed, not as a later
+event."
   (send-message socket manager-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer device-id)
@@ -75,7 +95,11 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 
 (defun create-data-source (display socket &key (manager-id 5) (source-id 7)
                                         (mime-types '("text/plain")))
-  "create_data_source (opcode 0), then one offer request per mime type."
+  "Send create_data_source (opcode 0), then one offer request per mime type.
+
+MIME-TYPES are offered in order, so the first is the one an offer announces first.
+The source is known afterwards as SOURCE-ID on SOCKET, and the return value says
+nothing: the source answers through the wire."
   (send-message socket manager-id 0
                 (lambda (buffer) (wire:put-new-id buffer source-id)))
   (dolist (mime-type mime-types)
@@ -84,7 +108,10 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
   (run-server display))
 
 (defun set-device-selection (display socket &key (device-id 6) (source-id 7) serial)
-  "wl_data_device.set_selection (opcode 1) with SOURCE-ID (NIL for none)."
+  "Send wl_data_device.set_selection (opcode 1) with SOURCE-ID and SERIAL.
+
+SOURCE-ID NIL clears the selection, which the protocol spells as a null object.
+Returns NIL."
   (send-message socket device-id 1
                 (lambda (buffer)
                   (wire:put-object buffer source-id)
@@ -93,7 +120,12 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 
 (defun start-device-drag (display socket &key (device-id 6) (source-id 7) serial
                                         (origin nil) (icon nil))
-  "wl_data_device.start_drag (opcode 0)."
+  "Send wl_data_device.start_drag (opcode 0).
+
+SOURCE-ID is the source being dragged, ORIGIN the surface the drag starts from,
+which the protocol does not allow to be null, and ICON the icon surface, which may
+be NIL and which this compositor records without drawing.  SERIAL is the serial of
+the input event that began the drag.  Returns NIL."
   (send-message socket device-id 0
                 (lambda (buffer)
                   (wire:put-object buffer source-id)
@@ -103,14 +135,22 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
   (run-server display))
 
 (defun surface-object (display id)
-  "The wl_surface resource with client-chosen id ID, whichever client owns it."
+  "Return the wl_surface the server made for client-chosen id ID.
+
+ID is the client's own numbering, so every client on DISPLAY is searched.
+Returns NIL when no client holds a surface under that id."
   (loop for client in (srv:display-clients display)
         for object = (wayland.object:object-table-ref
                       (srv:client-objects client) id)
         when (typep object 'srv:surface) return object))
 
 (defun offer-of (events)
-  "The offer id the first wl_data_device.data_offer in EVENTS names."
+  "Return the offer id the first data_offer in EVENTS names.
+
+EVENTS is in the (ID OPCODE READER) form READ-EVENTS returns, and only the
+data_offer event is decoded -- opcode 0 on the data device, the primary selection
+device and the data-control device alike.  Returns NIL when EVENTS holds no such
+event."
   (dolist (event events)
     (destructuring-bind (id opcode reader) event
       (declare (ignore id))
@@ -120,10 +160,14 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 ;;; ---------------------------------------------------------------------------
 ;;; The global
 ;;; ---------------------------------------------------------------------------
+;;
+;; A GTK client's keyboard depends on the manager being advertised beside the seat,
+;; so the global, its version and the object it hands out come first; the error test
+;; pins the one way a client can ask for a device wrongly.
 
 (deftest a-gtk-client-can-bind-the-seat-through-the-data-device-manager
-  ;; The defect this slice answers: five globals and no data device manager meant
-  ;; Emacs bound four of them and never wl_seat.
+  ;; The arrangement to guard against is cl-tinywl's: five globals and no data
+  ;; device manager, so Emacs bound four of them and never wl_seat.
   (with-data-device-display (display)
     (let ((socket (raw-connect display)))
       (unwind-protect
@@ -165,6 +209,10 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 ;;; ---------------------------------------------------------------------------
 ;;; The selection: one per seat, an offer per client
 ;;; ---------------------------------------------------------------------------
+;;
+;; A selection belongs to the seat, not to a client, and each client hears about it
+;; through an offer of its own.  These tests pin who is told and who is not, and
+;; what a client sees when it misuses a source.
 
 (deftest a-selection-reaches-the-other-client-as-an-offer
   (with-data-device-display (display)
@@ -233,7 +281,7 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
              (let ((offer (offer-of (get-data-device display target-socket
                                                      :manager-id 35 :seat-id 34
                                                      :device-id 36))))
-               ;; accept (opcode 0): a serial, then the mime type.
+               ;; accept (opcode 0) carries a serial, then the mime type.
                (send-message target-socket offer 0
                              (lambda (buffer)
                                (wire:put-uint buffer 0)
@@ -245,8 +293,9 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
                    (ok (= 7 id) "the source hears the accept")
                    (ok (= 0 opcode) "wl_data_source.target is opcode 0")
                    (ok (string= "text/plain" (wire:read-string reader)))))
-               ;; receive (opcode 1): a mime type and a descriptor, which must
-               ;; cross from this client's connection to the source's.
+               ;; receive (opcode 1) carries a mime type and a descriptor, and the
+               ;; descriptor must cross from this client's connection to the
+               ;; source's.
                (multiple-value-bind (fd size) (make-client-pool 8 4 #xFF00FF00)
                  (declare (ignore size))
                  (unwind-protect
@@ -372,6 +421,11 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 ;;; ---------------------------------------------------------------------------
 ;;; The drag
 ;;; ---------------------------------------------------------------------------
+;;
+;; A drag is the same offer carried by the pointer: the target hears enter, motion
+;; and drop, the source hears dnd_drop_performed and, once the target has read, action
+;; and dnd_finished.  These tests drive that sequence by hand through
+;; UPDATE-DATA-DRAG and FINISH-DATA-DRAG.
 
 (deftest a-drag-enters-the-surface-under-the-pointer-and-drops-on-it
   (with-data-device-display (display)
@@ -390,8 +444,8 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
              (send-message target-socket 33 0
                            (lambda (buffer) (wire:put-new-id buffer 31)))
              ;; start_drag's origin is the surface the drag started from and may
-             ;; not be null; the icon may be, and this compositor draws no icon
-             ;; (a surface with no role is not composited, D40).
+             ;; not be null; the icon may be, and this compositor draws no icon,
+             ;; because a surface with no role is not composited.
              (send-bind source-socket 2 2 "wl_compositor" 1 32)
              (send-message source-socket 32 0
                            (lambda (buffer) (wire:put-new-id buffer 30)))
@@ -436,9 +490,10 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
                      (declare (ignore time)))
                    (ok (= 11 (wire:read-fixed reader)))
                    (ok (= 21 (wire:read-fixed reader)))))
-               ;; The drop: the target hears it, the source hears that a drop
-               ;; happened -- and nothing about finishing, because the target has
-               ;; not read anything yet (a move must not be licensed to delete).
+               ;; The drop: the target hears it and the source hears that a drop
+               ;; happened, but nothing about finishing, because the target has not
+               ;; read anything yet and dnd_finished is what licenses a move's
+               ;; delete.
                (ok (eq :dropped (srv:finish-data-drag seat)))
                (run-server display)
                (let ((events (read-events target-socket)))
@@ -503,8 +558,9 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 
 (deftest an-object-that-is-not-a-source-is-refused-not-crashed-into
   ;; The dispatcher resolves an object argument to a resource but does not check
-  ;; its interface, so this reaches set_selection as a wl_surface: an internal
-  ;; error would escape into the loop, a protocol error is the right answer.
+  ;; its interface, so this reaches set_selection as a wl_surface.  An internal
+  ;; error would escape into the loop here, so a protocol error is the right
+  ;; answer.
   (with-data-device-display (display)
     (let ((socket (raw-connect display)))
       (unwind-protect
@@ -546,12 +602,18 @@ wl_data_device_manager (4) -- the globals a GTK client asks for."
 ;;; The two protocols share the seat's selections with the data device, so the
 ;;; tests here are mostly about who is told what: the primary selection is
 ;;; focus-gated, and a data-control client sees both selections whichever
-;;; protocol set them.
+;;; protocol set them.  The fixtures below repeat the data device's opening moves
+;;; for the other two managers, in the global order the tests bind them.
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-selection-display ((display &key (capabilities 3)) &body body)
-  "A display offering wl_shm, wl_compositor, wl_seat and all three selection
-managers, in the order the tests bind them."
+  "A display offering wl_shm, wl_compositor, wl_seat and the three managers a
+selection can come from: wl_data_device_manager,
+zwp_primary_selection_device_manager_v1 and ext_data_control_manager_v1, in the
+order the tests bind them.
+
+CAPABILITIES is the seat's capability bitmask, where 3 is pointer and keyboard.
+BODY runs with DISPLAY bound."
   `(with-data-device-display (,display :capabilities ,capabilities)
      (srv:add-primary-selection-manager-global ,display)
      (srv:add-data-control-manager-global ,display)
@@ -560,7 +622,11 @@ managers, in the order the tests bind them."
 (defun bind-selection-globals (display socket &key (seat-id 4) (data-manager-id 5)
                                                   (primary-manager-id 6)
                                                   (control-manager-id 7))
-  "Bind wl_seat, the data device and both selection managers on SOCKET."
+  "Bind wl_seat, the data device and both selection managers on SOCKET.
+
+SEAT-ID, DATA-MANAGER-ID, PRIMARY-MANAGER-ID and CONTROL-MANAGER-ID are the ids
+the client claims for the four objects.  Returns the events the binds produce,
+which is the seat's name and capabilities."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the global announcements
@@ -573,7 +639,10 @@ managers, in the order the tests bind them."
   (read-events socket))                         ; name, capabilities
 
 (defun make-test-surface (display socket &key (compositor-id 30) (surface-id 31))
-  "Bind wl_compositor on SOCKET and create one surface; returns the resource."
+  "Bind wl_compositor on SOCKET and create one surface.
+
+COMPOSITOR-ID and SURFACE-ID are the ids the client claims for the two objects.
+Returns the wl_surface resource the server made."
   (send-bind socket 2 2 "wl_compositor" 1 compositor-id)
   (send-message socket compositor-id 0
                 (lambda (buffer) (wire:put-new-id buffer surface-id)))
@@ -582,7 +651,10 @@ managers, in the order the tests bind them."
 
 (defun get-primary-device (display socket &key (manager-id 6) (seat-id 4)
                                              (device-id 8))
-  "zwp_primary_selection_device_manager_v1.get_device; returns the events."
+  "Send zwp_primary_selection_device_manager_v1.get_device on SOCKET.
+
+MANAGER-ID and SEAT-ID name the two objects, DEVICE-ID is the id claimed for the
+new device.  Returns the events caused."
   (send-message socket manager-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer device-id)
@@ -592,7 +664,11 @@ managers, in the order the tests bind them."
 
 (defun create-primary-source (display socket &key (manager-id 6) (source-id 7)
                                                 (mime-types '("text/plain")))
-  "create_source then one offer request per mime type."
+  "Send zwp_primary_selection_device_manager_v1.create_source, then one offer
+request per mime type.
+
+MIME-TYPES are offered in order.  The source is known afterwards as SOURCE-ID on
+SOCKET; the return value says nothing."
   (send-message socket manager-id 0
                 (lambda (buffer) (wire:put-new-id buffer source-id)))
   (dolist (mime-type mime-types)
@@ -601,7 +677,9 @@ managers, in the order the tests bind them."
   (run-server display))
 
 (defun set-primary-selection (display socket &key (device-id 8) (source-id 7) serial)
-  "zwp_primary_selection_device_v1.set_selection."
+  "Send zwp_primary_selection_device_v1.set_selection with SOURCE-ID and SERIAL.
+
+SOURCE-ID NIL clears the primary selection.  Returns NIL."
   (send-message socket device-id 0
                 (lambda (buffer)
                   (wire:put-object buffer source-id)
@@ -610,7 +688,11 @@ managers, in the order the tests bind them."
 
 (defun get-data-control-device (display socket &key (manager-id 7) (seat-id 4)
                                                   (device-id 9))
-  "ext_data_control_manager_v1.get_data_device; returns the events."
+  "Send ext_data_control_manager_v1.get_data_device on SOCKET.
+
+MANAGER-ID and SEAT-ID name the two objects, DEVICE-ID is the id claimed for the
+new device.  Returns the events caused, which is both selections at once when the
+seat holds any."
   (send-message socket manager-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer device-id)
@@ -620,7 +702,11 @@ managers, in the order the tests bind them."
 
 (defun create-data-control-source (display socket &key (manager-id 7) (source-id 10)
                                                      (mime-types '("text/plain")))
-  "create_data_source then one offer request per mime type."
+  "Send ext_data_control_manager_v1.create_data_source, then one offer request per
+mime type.
+
+MIME-TYPES are offered in order.  The source is known afterwards as SOURCE-ID on
+SOCKET; the return value says nothing."
   (send-message socket manager-id 0
                 (lambda (buffer) (wire:put-new-id buffer source-id)))
   (dolist (mime-type mime-types)
@@ -629,14 +715,19 @@ managers, in the order the tests bind them."
   (run-server display))
 
 (defun set-data-control-selection (display socket &key (device-id 9) (source-id 10))
-  "ext_data_control_device_v1.set_selection."
+  "Send ext_data_control_device_v1.set_selection with SOURCE-ID.
+
+SOURCE-ID NIL clears the selection.  There is no serial: a data-control client has
+no input event of its own to quote.  Returns NIL."
   (send-message socket device-id 0
                 (lambda (buffer) (wire:put-object buffer source-id)))
   (run-server display))
 
 (defun set-data-control-primary-selection (display socket &key (device-id 9)
                                                           (source-id 10))
-  "ext_data_control_device_v1.set_primary_selection."
+  "Send ext_data_control_device_v1.set_primary_selection with SOURCE-ID.
+
+SOURCE-ID NIL clears the primary selection.  Returns NIL."
   (send-message socket device-id 2
                 (lambda (buffer) (wire:put-object buffer source-id)))
   (run-server display))
@@ -766,8 +857,8 @@ managers, in the order the tests bind them."
                (ok (null (srv:seat-selection seat)) "and the normal selection is empty")
                (ok (null (srv:seat-primary-selection seat))
                    "as is the primary one"))
-             ;; A normal selection set through wl_data_device.  Device 6 was made
-             ;; above and is the one that will set it.
+             ;; A normal selection set through wl_data_device.  Device 9 is the
+             ;; one made above, and it is the device that sets it.
              (create-data-source display normal :manager-id 5 :source-id 20)
              (set-device-selection display normal :device-id 9 :source-id 20
                                    :serial (srv:display-next-serial display))
@@ -819,7 +910,7 @@ managers, in the order the tests bind them."
                                        :device-id 9)
              (get-data-control-device display manager :manager-id 37 :seat-id 34
                                                :device-id 39)
-             (read-events manager)                ; the two initial null selections
+             (read-events manager)                ; the selection and the primary one, both null
              (create-data-control-source display manager :manager-id 37
                                                   :source-id 10)
              (set-data-control-selection display manager :device-id 39
@@ -873,7 +964,7 @@ managers, in the order the tests bind them."
              (read-events socket)
              (create-data-control-source display socket :manager-id 7 :source-id 10)
              (set-data-control-selection display socket :device-id 9 :source-id 10)
-             (read-events socket)                 ; the device's own mirrored selection
+             (read-events socket)                 ; the mirrored selection the device hears
              (set-data-control-primary-selection display socket :device-id 9
                                                             :source-id 10)
              (destructuring-bind (object-id code message)
@@ -895,8 +986,8 @@ managers, in the order the tests bind them."
              (read-events socket)
              (create-data-control-source display socket :manager-id 7 :source-id 10)
              (set-data-control-selection display socket :device-id 9 :source-id 10)
-             (read-events socket)                 ; the device's own mirrored selection
-             ;; offer after use, on the source itself.
+             (read-events socket)                 ; the mirrored selection the device hears
+             ;; An offer after use, on the source itself.
              (send-message socket 10 0
                            (lambda (buffer) (wire:put-string buffer "text/html")))
              (run-server display)

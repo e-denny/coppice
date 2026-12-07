@@ -7,11 +7,11 @@
 ;;;; sub-surface's state becomes visible: a synchronized one waits for its parent's
 ;;;; commit, a desynchronized one does not, and a desynchronized child of a
 ;;;; synchronized parent waits anyway.  The pixel assertions use two solid colours, so
-;;;; which surface won the pixel says which state was current.
+;;;; the colour that wins a pixel says which surface's state is current there.
 ;;;;
-;;;; A headless compositor is the fixture because the scene is where a sub-surface
-;;;; finally exists: the server half can say where a node should be, but only a frame
-;;;; can draw it.
+;;;; A headless compositor is the fixture because the scene is where a sub-surface is
+;;;; drawn: the server half can say where a node should be, but only a frame can show
+;;;; it.
 
 (in-package #:cl-user)
 
@@ -40,9 +40,14 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test below builds its client scene through these, so the object ids, the
+;; request encodings and the buffer colours live in one place.
 
 (defvar *directory-counter* 0)
 
+;; A fresh directory per compositor, so two runs in the same second cannot share a
+;; socket name.  It is 0700, so only this user can enter it and reach the socket.
 (defun make-test-directory ()
   (let ((path (format nil "/tmp/cl-wayland-subsurface-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
@@ -52,7 +57,12 @@
 
 (defmacro with-subsurface-compositor ((compositor &key (width 100) (height 80))
                                       &body body)
-  "A headless compositor on a private socket, with the pointer out of the way."
+  "Bind COMPOSITOR to a headless compositor on a private socket and run BODY.
+
+WIDTH and HEIGHT are the output's size in layout coordinates.  The pointer is made
+invisible, so no pixel assertion can see a cursor.  The server's log level is :warn for
+the duration.  The display is closed and the directory removed on exit, whether BODY
+returns or unwinds."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -74,10 +84,13 @@
 (defun bind-subcompositor (display socket &key (compositor-id 30) (shm-id 33)
                                                (subcompositor-id 7) (surface-id 31)
                                                (child-id 41))
-  "Bind the three globals and make two surfaces: a parent and a child.
+  "Bind wl_compositor, wl_shm and wl_subcompositor, and create two wl_surfaces.
 
-The parent is SURFACE-ID, the child CHILD-ID.  Nothing is committed and no
-sub-surface exists yet."
+DISPLAY supplies the server cycles and SOCKET is the client.  The globals become
+objects COMPOSITOR-ID, SHM-ID and SUBCOMPOSITOR-ID; the surfaces are SURFACE-ID, the
+parent, and CHILD-ID.  Nothing is committed and no sub-surface exists yet, so a test
+starts from two surfaces with no role.  Returns the events read afterwards, which are
+the wl_shm format announcements."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the global announcements
@@ -96,7 +109,11 @@ sub-surface exists yet."
 
 (defun get-subsurface (display socket &key (subcompositor-id 7) (surface-id 41)
                                         (parent-id 31) (subsurface-id 50))
-  "wl_subcompositor.get_subsurface (opcode 1), under a named id."
+  "Ask for a wl_subsurface: wl_subcompositor.get_subsurface, opcode 1.
+
+SURFACE-ID takes the role under PARENT-ID as object SUBSURFACE-ID, and the request goes
+to SUBCOMPOSITOR-ID on SOCKET, with DISPLAY supplying the server cycles.  A refusal
+arrives as an error event, which the caller reads."
   (send-message socket subcompositor-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer subsurface-id)
@@ -106,7 +123,11 @@ sub-surface exists yet."
 
 (defun create-buffer (display socket colour &key (shm-id 33) (pool-id 20)
                                             (buffer-id 21) (width 8) (height 4))
-  "A wl_buffer of COLOUR, through a pool of its own, so ids never collide."
+  "Create a wl_buffer holding one solid COLOUR, on a pool of its own.
+
+WIDTH and HEIGHT size the buffer, four bytes per pixel, and the pool and the buffer
+carry POOL-ID and BUFFER-ID, so the ids of one test's buffers never collide.  The
+pool's descriptor is closed once the server has it.  Returns BUFFER-ID."
   (multiple-value-bind (fd size) (make-client-pool width height colour)
     (unwind-protect
          (progn
@@ -129,7 +150,10 @@ sub-surface exists yet."
   buffer-id)
 
 (defun attach-and-commit (display socket surface-id buffer-id &key (x 0) (y 0))
-  "wl_surface.attach then commit, and give the server a cycle."
+  "Attach BUFFER-ID to SURFACE-ID at (X, Y), commit, and run a server cycle.
+
+X and Y are the attach offset: the surface-local position of the buffer's upper left
+corner."
   (send-message socket surface-id 1
                 (lambda (buffer)
                   (wire:put-object buffer buffer-id)
@@ -143,7 +167,10 @@ sub-surface exists yet."
   (run-server display))
 
 (defun set-position (display socket subsurface-id x y)
-  "wl_subsurface.set_position (opcode 1)."
+  "Ask for SUBSURFACE-ID to sit at (X, Y): wl_subsurface.set_position, opcode 1.
+
+The position is surface-local to the parent and becomes current at the parent's next
+commit, not at the sub-surface's own."
   (send-message socket subsurface-id 1
                 (lambda (buffer)
                   (wire:put-int buffer x)
@@ -173,7 +200,10 @@ sub-surface exists yet."
   (run-server display))
 
 (defun render-pixel (compositor x y)
-  "Draw a frame and answer the pixel at (X, Y)."
+  "Draw one frame of COMPOSITOR and return the pixel at (X, Y).
+
+Each call renders, so a pixel read is also the frame in which the state under test is
+drawn.  The value is 0xAARRGGBB."
   (cf:render-frame compositor)
   (cf:frame-pixel compositor x y))
 
@@ -181,12 +211,22 @@ sub-surface exists yet."
   (cf:surface-scene-node (server-object display surface-id)))
 
 (defun node-place (display surface-id)
-  "The scene node's position for SURFACE-ID, as a list."
+  "Return the scene node's position for SURFACE-ID, as a list of X then Y.
+
+A list, so an assertion can compare it with EQUAL against the position the client
+asked for."
   (multiple-value-list (scene:node-position (node-of display surface-id))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The association and its errors
 ;;; ---------------------------------------------------------------------------
+;;
+;; get_subsurface is the only way a surface takes the role, and it refuses in two ways:
+;; bad_surface for a surface that already has the role, and bad_parent for a parent that
+;; is the surface itself or sits below it.  place_above and place_below report
+;; bad_surface as well, because their reference has to be a sibling.  All but the first
+;; test provoke one refusal and read the error event, so no test in this section needs a
+;; frame.
 
 (deftest get-subsurface-gives-a-surface-the-role-under-its-parent
   (with-subsurface-compositor (compositor)
@@ -248,8 +288,8 @@ sub-surface exists yet."
            (progn
              (bind-subcompositor display socket)
              (get-subsurface display socket)
-             ;; The child is now below the parent in the tree, so asking for the
-             ;; inverse would make a cycle.
+             ;; The child is now below the parent in the tree, so the inverse
+             ;; association would make a cycle.
              (get-subsurface display socket :subsurface-id 51
                                       :surface-id 31 :parent-id 41)
              (let ((error (error-reply (read-events socket))))
@@ -292,12 +332,21 @@ sub-surface exists yet."
 ;;; ---------------------------------------------------------------------------
 ;;; The commit rule
 ;;; ---------------------------------------------------------------------------
+;;
+;; A sub-surface's commit is cached until its parent commits, so the pixel a frame
+;; draws is what tells the cached state from the current one.  Most tests here use an
+;; opaque blue parent and an opaque red child, so the colour at a point names the
+;; surface whose state is current there.
 
 (defun map-parent-then-child (display socket)
-  "Map the parent, give the child a buffer and commit it: the child is cached.
+  "Map the parent, give the child a buffer and commit it: the child's state is cached.
 
-The parent commits once with its buffer, which also makes the association current, so
-after this the child's state is the only thing waiting for a parent commit."
+DISPLAY supplies the server cycles and SOCKET is the client.  The ids are the ones
+BIND-SUBCOMPOSITOR made: parent surface 31, child surface 41, and buffers 21 and 22.
+The parent is opaque blue, 20 by 10; the child is opaque red, 8 by 4, at the origin,
+over part of the parent.  The parent commits once with its buffer, which also makes
+the association current, so the child's state is the only thing left waiting for a
+parent commit."
   (bind-subcompositor display socket)
   (get-subsurface display socket)
   (create-buffer display socket #xFF0000FF :buffer-id 21 :width 20 :height 10)
@@ -349,15 +398,16 @@ after this the child's state is the only thing waiting for a parent commit."
              (create-buffer display socket #xFF0000FF :buffer-id 21 :width 20 :height 10)
              (attach-and-commit display socket 31 21)
              ;; A middle sub-surface and a grandchild: the middle one is synchronized,
-             ;; so the desynchronized grandchild behaves as synchronized.
+             ;; so the grandchild, desynchronized itself, waits as if it were
+             ;; synchronized.
              (send-message socket 30 0 (lambda (buffer) (wire:put-new-id buffer 43)))
              (run-server display)
              (get-subsurface display socket :surface-id 43 :parent-id 41
                                       :subsurface-id 51)
              (set-position display socket 50 4 0)
              (commit-surface display socket 31)
-             ;; The middle surface needs pixels of its own: a sub-surface is
-             ;; mapped only when its own buffer and its parent's are.
+             ;; The middle surface needs pixels of its own: a sub-surface is mapped
+             ;; only when it and its parent both have a buffer.
              (create-buffer display socket #xFFFFFFFF :buffer-id 25 :width 8 :height 4
                             :pool-id 26)
              (attach-and-commit display socket 41 25)
@@ -402,8 +452,8 @@ after this the child's state is the only thing waiting for a parent commit."
              (attach-and-commit display socket 31 21)
              (create-buffer display socket #xFFFF0000 :buffer-id 22 :width 8 :height 4
                             :pool-id 23)
-             ;; frame() then attach then commit: the callback is committed with the
-             ;; buffer, so it may not fire before the frame that presents it.
+             ;; wl_surface.frame, then attach, then commit: the callback is committed
+             ;; with the buffer, so it may not fire before the frame that presents it.
              (send-message socket 41 3 (lambda (buffer) (wire:put-new-id buffer 60)))
              (attach-and-commit display socket 41 22)
              (cf:render-frame compositor)
@@ -420,6 +470,11 @@ after this the child's state is the only thing waiting for a parent commit."
 ;;; ---------------------------------------------------------------------------
 ;;; Placement
 ;;; ---------------------------------------------------------------------------
+;;
+;; Position and stacking order are requested on the sub-surface and applied at the
+;; parent's commit, like the rest of a sub-surface's state.  Each test reads a pixel
+;; before and after that commit; the position test reads the scene node as well, so the
+;; protocol's position and the drawn position are both checked.
 
 (deftest set-position-takes-effect-at-the-parents-commit
   (with-subsurface-compositor (compositor)
@@ -521,6 +576,10 @@ after this the child's state is the only thing waiting for a parent commit."
 ;;; ---------------------------------------------------------------------------
 ;;; Destruction
 ;;; ---------------------------------------------------------------------------
+;;
+;; Destroying a sub-surface, or the surface that is its parent, takes effect at once:
+;; there is no commit to wait for, because the object is gone.  Each test asserts the
+;; pixel and the server's own tables immediately after the destroy.
 
 (deftest destroying-the-subsurface-unmaps-it-immediately
   (with-subsurface-compositor (compositor)

@@ -5,9 +5,9 @@
 ;;;;
 ;;;; None of this needs a compositor: a frame's stack, a group's tree and a region's
 ;;;; rectangle are data, so the arrangements the model allows -- empty slots, tabs,
-;;;; a dwindle half beside a floating half -- are asserted on numbers and lists.  What
-;;;; a client's configure looks like belongs to tests/unit/coppice.lisp, which has a
-;;;; compositor to ask.
+;;;; a dwindle half beside a floating half -- are asserted on numbers and lists.
+;;;; What a client's configure looks like belongs to tests/unit/coppice.lisp, which
+;;;; has a compositor to ask.
 
 (in-package #:cl-user)
 
@@ -320,7 +320,7 @@
 
 (defclass full-region (coppice:layout)
   ()
-  (:documentation "A test policy: every frame gets the whole region."))
+  (:documentation "A test policy: every frame fills the whole region."))
 
 (defmethod coppice:layout-frame-rects ((layout full-region) group x y width height)
   (coppice:pair-frames-with-rects
@@ -329,6 +329,8 @@
          collect (list x y width height))))
 
 (coppice:define-layout :full-region (options)
+  ;; The string documents the layout for LAYOUT-DOCUMENTATION; nothing else is left for
+  ;; the constructor to configure, so OPTIONS is ignored.
   "Every frame fills the region; a test's own policy, registered at load."
   (declare (ignore options))
   (make-instance 'full-region))
@@ -351,7 +353,10 @@
 ;;; ---------------------------------------------------------------------------
 
 (defun three-window-group (layout)
-  "A group holding clients A, B and C, focused on C, arranged by LAYOUT."
+  "Return a group holding clients A, B and C, with C focused and LAYOUT in charge.
+
+LAYOUT is the layout object the group runs; the clients arrive through the ordinary
+insertion path, so their frames are whatever LAYOUT makes of three clients."
   (let ((group (coppice:make-workspace :name "1" :layout layout)))
     (dolist (client '(a b c))
       (coppice:workspace-add-window group client))
@@ -409,7 +414,7 @@
   (let ((group (coppice:make-workspace :name "1"
                                        :layout (coppice:make-scrolling-layout))))
     (coppice:workspace-add-window group 'a)
-    ;; Split the column vertically and put B in its lower half: one column, two frames.
+    ;; A vertical split leaves one column of two frames; B goes in the lower half.
     (coppice:workspace-split-frame group :direction :column)
     (let ((frames (coppice:container-frames (coppice:workspace-frames group))))
       (coppice:workspace-add-window group 'b :frame (second frames)))
@@ -605,7 +610,11 @@
         "and it is inserted where the number belongs, not appended")))
 
 (defun phase-1-remove-ok-p (region group)
-  "Remove GROUP from REGION and report whether it went."
+  "Return T when GROUP was removed from REGION, and NIL otherwise.
+
+REGION signals an error rather than answering NIL when it refuses a removal, so a test
+that expects a refusal wraps the call in HANDLER-CASE; this wrapper hands the assertion
+a plain boolean for the removal that should succeed."
   (and (coppice:region-remove-group region group) t))
 
 (deftest removing-a-group-refuses-to-lose-windows-or-the-last-group
@@ -651,7 +660,10 @@
 ;;; ---------------------------------------------------------------------------
 
 (defun scrolling-group-of (&rest columns)
-  "A group whose frames are COLUMNS, each a list of client symbols, laid out by scrolling."
+  "Return a scrolling group whose columns hold the client symbols in COLUMNS.
+
+COLUMNS is a list of columns, each a list of client symbols.  Each frame is built with
+one client in its stack, so the group's strip is exactly the arrangement asked for."
   (let* ((layout (coppice:make-layout :scrolling))
          (group (coppice:make-workspace :name "1" :layout layout))
          (frames (loop for column in columns
@@ -663,7 +675,10 @@
     group))
 
 (defun column-clients (group)
-  "The clients of GROUP's columns, as a list of lists."
+  "Return the clients of GROUP's columns, as a list of lists.
+
+Each inner list holds the clients of one column in that column's own order, which is
+what a test compares against after a consume or an expel."
   (loop for column in (coppice:scrolling-columns (coppice:workspace-frames group))
         collect (loop for frame in column append (coppice:frame-stack frame))))
 

@@ -4,12 +4,12 @@
 ;;;; A screenshot client: ask a running compositor for an output's pixels and
 ;;;; write them as a PNG.
 ;;;;
-;;;; This is the consumer wlr-screencopy was built for, and it is deliberately a
-;;;; client and nothing more: it connects to whatever is in WAYLAND_DISPLAY,
-;;;; binds wl_shm, wl_output and zwlr_screencopy_manager_v1, allocates the buffer
-;;;; the compositor asks for, copies one frame into it and writes the pixels out.
-;;;; Nothing about it is special to this project's compositor, which is the point
-;;;; of exercising the protocol rather than reading the compositor's own target.
+;;;; This is the client wlr-screencopy exists for, and it is deliberately a client
+;;;; and nothing more: it connects to whatever is in WAYLAND_DISPLAY, binds
+;;;; wl_shm, wl_output and zwlr_screencopy_manager_v1, allocates the buffer the
+;;;; compositor asks for, copies one frame into it and writes the pixels out.
+;;;; Nothing in it is special to this project's compositor, which is the point of
+;;;; exercising the protocol rather than reading the compositor's own target.
 ;;;;
 ;;;; Run it through scripts/screenshot.sh, which sets up the Lisp image:
 ;;;;
@@ -21,15 +21,15 @@
 ;;;; Three things a caller should know:
 ;;;;
 ;;;;   - The capture is the compositor's presented frame, so a compositor that
-;;;;     draws its pointer into the frame includes it whether the flag is given
-;;;;     or not, and one that uses a hardware cursor plane cannot include it.
+;;;;     draws its pointer into the frame includes it whether or not the flag is
+;;;;     given, while one that uses a hardware cursor plane cannot include it.
 ;;;;     The flag is a request, not a promise.
 ;;;;   - The first advertised wl_output is captured.  Choosing among several is a
 ;;;;     product decision that needs an output-name option and a compositor that
-;;;;     renders more than one; see the roadmap.
+;;;;     renders more than one output.
 ;;;;   - The PNG encoder is the framework's readback writer, which is why this
-;;;;     script loads the whole framework system.  A screenshot has no better
-;;;;     place to get one from today.
+;;;;     script loads the whole framework system: it is the only PNG writer the
+;;;;     project has.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -46,9 +46,9 @@
 (defparameter +capture-timeout+ 5
   "How long to wait for a frame's answers, in seconds.
 
-A compositor answers a capture request in one event-loop pass, so the only
-reason to wait is one that has stopped serving.  A timeout keeps this tool from
-hanging on a wedged session and is long enough that a busy one still answers.")
+A compositor answers a capture request in one event-loop pass, so a wait is only
+needed for one that has stopped serving.  A timeout keeps this tool from hanging
+on a wedged session and is long enough that a busy one still answers.")
 
 (defstruct capture-request
   "What one invocation asked for."
@@ -57,10 +57,12 @@ hanging on a wedged session and is long enough that a busy one still answers.")
   (include-cursor nil))
 
 (defun parse-region (text)
-  "Parse X,Y,WIDTH,HEIGHT from TEXT; signals an error a person can act on.
+  "Parse a region specification from TEXT.
 
-Every part must be a non-negative integer and both dimensions positive.  Returns
-the four numbers as a list."
+The text holds X,Y,WIDTH,HEIGHT as four comma-separated integers.  Every part
+must be non-negative and both dimensions positive, and a broken specification
+signals an error that quotes it.  Returns the four numbers as a list
+(X Y WIDTH HEIGHT)."
   (let ((parts (uiop:split-string text :separator ",")))
     (unless (= 4 (length parts))
       (error "~S is not a region; the form is X,Y,WIDTH,HEIGHT" text))
@@ -75,11 +77,11 @@ the four numbers as a list."
       numbers)))
 
 (defun parse-arguments (arguments)
-  "Turn the command line into a CAPTURE-REQUEST; signals an error on misuse.
+  "Turn the command line into a CAPTURE-REQUEST, or :HELP for --help.
 
 ARGUMENTS is the tail of the command line as strings.  One bare PATH is allowed
 and becomes the output file; --region and --include-cursor change what is
-captured.  Returns the CAPTURE-REQUEST."
+captured.  Signals an error on misuse and returns the CAPTURE-REQUEST otherwise."
   (let ((request (make-capture-request))
         (path-given nil))
     (loop while arguments
@@ -107,7 +109,8 @@ captured.  Returns the CAPTURE-REQUEST."
 ;;; ---------------------------------------------------------------------------
 
 (defun find-global (globals interface)
-  "The (NAME INTERFACE VERSION) entry for INTERFACE in GLOBALS, or NIL."
+  "The (NAME INTERFACE VERSION) entry for INTERFACE in GLOBALS, or NIL when the
+compositor never announced it."
   (find interface globals :key #'second :test #'string=))
 
 (defun bind-interface (registry globals interface version)
@@ -137,12 +140,12 @@ never arrived."
       (wc:dispatch display :timeout 0.05))))
 
 (defun capture (request)
-  "Capture one frame as REQUEST describes and write it; return the path.
+  "Capture one frame as REQUEST describes and write it; returns the path.
 
-REQUEST is a CAPTURE-REQUEST.  Connects to the session in the environment,
-captures the first advertised output or the requested region of it, and writes
-a PNG to the path.  Signals an error when the compositor refuses the capture or
-does not answer it."
+REQUEST is a CAPTURE-REQUEST.  Connects to the session named in the environment,
+captures the first advertised output or the requested region of that output, and
+writes a PNG to the requested path.  Signals an error when the compositor
+refuses the capture or does not answer it within +CAPTURE-TIMEOUT+."
   (let* ((display (wc:connect))
          (registry nil)
          (frame nil)
@@ -198,6 +201,8 @@ does not answer it."
                  (format t "screenshot: ~A, ~Dx~D~%"
                          (capture-request-path request) width height)
                  (capture-request-path request)))))
+      ;; The frame, the buffer and the pool go away however the capture ended: a
+      ;; failure must not leave the compositor holding a frame nobody will copy.
       (ignore-errors
         (when frame (wc:zwlr-screencopy-frame-v1.destroy frame)))
       (ignore-errors
@@ -207,15 +212,17 @@ does not answer it."
       (ignore-errors (wc:disconnect display)))))
 
 (defun script-arguments ()
-  "The words after -- on the command line, which is where scripts/screenshot.sh
-puts this tool's own arguments: everything before them belongs to SBCL."
+  "The words after -- on the command line.
+
+scripts/screenshot.sh puts this tool's own arguments there, because everything
+before -- belongs to SBCL."
   (let ((arguments (uiop:command-line-arguments)))
     (or (cdr (member "--" arguments :test #'string=)) '())))
 
 (defun main (&optional (arguments (script-arguments)))
-  "The command line; returns an exit status.
+  "Run the command line and return an exit status.
 
-ARGUMENTS are the strings after the script name.  --help prints the usage and
+ARGUMENTS are this tool's arguments as strings.  --help prints the usage and
 returns success; a capture failure prints the reason and returns 1."
   (handler-case
       (let ((request (parse-arguments arguments)))

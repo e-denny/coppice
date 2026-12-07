@@ -3,13 +3,14 @@
 ;;;;
 ;;;; Code generation tests.
 ;;;;
-;;;; The important one is the roundtrip: a generated file, loaded, must produce
-;;;; exactly the metadata the XML produced.  Codegen is a re-spelling of the
-;;;; schema; if it ever becomes a second opinion, this test says so.
+;;;; The important test is the roundtrip: a generated file, once loaded, must
+;;;; produce exactly the metadata the XML produced.  Code generation is a
+;;;; re-spelling of the schema; if it ever drifts into a second opinion, this
+;;;; test reports it.
 ;;;;
-;;;; The second one is bulk: every vendored protocol generates text that reads
-;;;; back as Lisp.  A generator that emits a stray parenthesis for one interface
-;;;; in one protocol is a broken build for whoever declares that protocol.
+;;;; The second is bulk: every vendored protocol generates text that reads back
+;;;; as Lisp.  A generator that emits a stray parenthesis for one interface in
+;;;; one protocol is a broken build for whoever declares that protocol.
 
 (in-package #:cl-user)
 
@@ -28,6 +29,8 @@
   (uiop:pathname-directory-pathname
    (asdf:component-pathname (asdf:find-system "cl-wayland-tests"))))
 
+;; The protocol XML sits beside the tests rather than inside the system, in a
+;; sibling protocols/ directory.
 (defun protocol-root ()
   (uiop:subpathname (uiop:pathname-parent-directory-pathname (tests-directory))
                     "protocols/"))
@@ -39,18 +42,24 @@
           (loop for subdirectory in (uiop:subdirectories directory)
                 append (collect-xml-files subdirectory))))
 
+;; :REGISTER NIL keeps each parse out of the global registry, so every test reads
+;; the XML afresh and the roundtrip can compare it against the loaded copy.
 (defun parse-file (path)
   (wp:parse-protocol-file path :register nil))
 
+;; Numbers the throwaway packages, since several tests load generated code in one
+;; run and every package must get a name of its own.
 (defvar *loaded-generated-count* 0)
 
 (defun load-generated (protocol)
-  "Generate PROTOCOL's source and load it into a throwaway package.
+  "Generate PROTOCOL's source, load it, and return the loaded package.
 
-Returns (values path package-name).  A fresh package per load keeps the live
-WAYLAND/XDG-SHELL generic functions untouched: loading a second copy of 200
-generic functions over them is 200 redefinition warnings, and what these tests
-are about is the generated code, not the package it usually lands in."
+Returns (VALUES PATH PACKAGE-NAME).  PATH is the temporary file the source was
+written to, deleted when the function returns; PACKAGE-NAME names the throwaway
+package the generated code defines.  A fresh package per load keeps the live
+WAYLAND and XDG-SHELL generic functions untouched: loading a second copy of 200
+generic functions over them costs 200 redefinition warnings, and these tests are
+about the generated code, not about the package it usually lands in."
   (let ((package (format nil "CODEGEN-LOAD-~D" (incf *loaded-generated-count*))))
     (uiop:with-temporary-file (:pathname path :type "lisp")
       (cg:generate-protocol-file protocol path :export t :package package)
@@ -58,13 +67,22 @@ are about is the generated code, not the package it usually lands in."
       (values path package))))
 
 (defmacro with-temporary-registry (&body body)
-  "Run BODY against empty registry bindings, leaving the real one intact."
+  "Run BODY against empty registry bindings and return its values.
+
+WAYLAND.PROTOCOL::*INTERFACES* and *INTERFACE-SYMBOLS* are bound to fresh hash
+tables for the duration of BODY, so interfaces defined by loaded generated code
+are discarded on exit and the real registry stays intact."
   `(let ((wayland.protocol::*interfaces* (make-hash-table :test #'equal))
          (wayland.protocol::*interface-symbols* (make-hash-table :test #'equal)))
      ,@body))
 
 (defun interface-differences (from-xml from-code)
-  "Compare two WL-INTERFACE objects field by field."
+  "Compare two WL-INTERFACE objects field by field.
+
+FROM-XML is the interface parsed from the XML and FROM-CODE the one parsed back
+from the generated source.  Returns a list of difference descriptions covering
+name, version, request and event counts, message kind, opcode, signature, since,
+arguments, enums and enum entries; the list is empty when the two agree."
   (let ((problems '()))
     (labels ((note (control &rest arguments)
                (push (apply #'format nil control arguments) problems))
@@ -177,7 +195,7 @@ are about is the generated code, not the package it usually lands in."
 
 (deftest numeric-enum-entries-are-escaped
   ;; wl_output.transform's entries are named "90", "180", "270"; unescaped they
-  ;; read as numbers and the generated file dies in a confusing place.
+  ;; read as numbers and the generated file fails somewhere unhelpful.
   (let* ((protocol (parse-file (merge-pathnames "wayland/wayland.xml" (protocol-root))))
          (text (cg:generate-protocol-text protocol)))
     (ok (search "(|90| 1 :summary" text))

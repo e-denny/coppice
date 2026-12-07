@@ -1,13 +1,13 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The evaluated configuration (D141): code in the file, hooks, advice and plugins.
+;;;; The evaluated configuration: code in the file, hooks, advice and plugins.
 ;;;;
-;;;; The config file is Lisp now, so these tests are about the bargain: the same file may
+;;;; The configuration file is Lisp, so these tests cover the bargain: the same file may
 ;;;; define a function, compute a name and wrap a section in (when ...), the declarative
-;;;; sections still mean what they meant, and --check-config still refuses to evaluate
-;;;; anything.  The loader's report of a broken file, the debugger door, a reload and the
-;;;; plugin package are the other half.
+;;;; sections keep their meaning, and --check-config refuses to evaluate anything.  The
+;;;; loader's report of a broken file, the debugger door, a reload and the plugin package
+;;;; are the other half.
 
 (in-package #:cl-user)
 
@@ -24,9 +24,14 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;; Each test that touches files or a session gets its own directory and socket, so a
+;;; failure leaves nothing behind and two tests cannot collide.
 
 (defvar *directory-counter* 0)
 
+;; Return a fresh private directory under /tmp as a namestring.  The name combines the
+;; universal time with a counter, so two calls in the same second get different directories;
+;; the directory is created with mode #o700 and the returned string ends in a slash.
 (defun make-test-directory ()
   (let ((path (format nil "/tmp/cl-wayland-init-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
@@ -34,22 +39,34 @@
     (wayland.ffi:chmod-path (string-right-trim "/" path) #o700)
     path))
 
+;; Write TEXT and a newline to PATH, creating any missing parent directories.  PATH is a
+;; pathname or a namestring and TEXT is a string; an existing file is replaced.  Returns PATH.
 (defun write-file (path text)
   (ensure-directories-exist path)
   (with-open-file (out path :direction :output :if-exists :supersede)
     (format out "~A~%" text))
   path)
 
+;; Call BODY with a fresh test directory and delete the directory afterwards.  BODY
+;; receives the directory namestring; deletion errors are ignored, so a failed cleanup cannot
+;; mask the test's own result.  Returns BODY's value.
 (defun with-directory (body)
   (let ((directory (make-test-directory)))
     (unwind-protect (funcall body directory)
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
+;; Evaluate BODY with DIRECTORY bound to a fresh test directory, which is deleted after
+;; BODY returns or unwinds.  Returns BODY's value.
 (defmacro with-test-directory ((directory) &body body)
   `(with-directory (lambda (,directory) ,@body)))
 
 (defmacro with-coppice-session ((compositor &key config-path) &body body)
-  "A headless coppice session on a private socket, with a quiet server and no state file."
+  "Run BODY with COMPOSITOR bound in a headless CoPPICE session.
+
+The session listens on a private socket in a private runtime directory, logs only
+warnings and keeps no state file.  CONFIG-PATH names the configuration file the
+session loads, or NIL for none.  The session is stopped and its directory deleted
+afterwards; returns BODY's value."
   (let ((directory (gensym "DIRECTORY"))
         (session (gensym "SESSION")))
     `(let ((,directory (make-test-directory))
@@ -68,17 +85,21 @@
                                                     :validate t))))))
 
 (defun normalise (form)
-  "FORM with every symbol as its lower-case name, so two dialects can be compared.
+  "Return FORM with every symbol replaced by its lower-case name.
 
-A recorded form carries the symbols of COPPICE-USER and a data file's carry
-COPPICE.CONFIG's; the checker compares names, and so does this."
+A recorded form carries the symbols of COPPICE-USER, while a form from a data file
+carries those of COPPICE.CONFIG; the checker compares names, and so does this.
+Conses are normalised recursively and every other object is returned unchanged."
   (typecase form
     (symbol (string-downcase (symbol-name form)))
     (cons (mapcar #'normalise form))
     (t form)))
 
 (defun clear-hooks ()
-  "Forget every hook a previous test installed, so one test cannot leak into another."
+  "Remove every installed hook and reset the hook bookkeeping.
+
+The six hook variables, the hook contexts and the active configuration context are
+cleared, so one test cannot leak into another."
   (dolist (variable '(coppice.init:*startup-hook*
                       coppice.init:*config-reloaded-hook*
                       coppice.init:*window-mapped-hook*
@@ -122,7 +143,7 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
             "a computed name is a section like any other")
         (ok (equal (normalise (third sections)) '("split" "row" 1/2 "main" "bar"))
             "and code around a section changes when it is recorded, not how"))
-    ;; The definitions stay in COPPICE-USER, where the next load can call them.
+    ;; Definitions made by the file stay in COPPICE-USER, so the next load can call them.
     (ok (fboundp (find-symbol "PANEL-NAME" "COPPICE-USER"))))))
 
 (deftest an-evaluated-file-and-a-data-file-meet-the-same-checker
@@ -156,7 +177,8 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
         (ok (not ok) "the safe reader refuses #. and the rest")
         (ok (search "#." (format nil "~A" condition))
             "and says so in terms of the reader macro")))
-    ;; The same file evaluated is a config: the loaded path is code, by decision.
+    ;; The same file evaluated is a configuration, because the loaded path is meant to run
+    ;; code.
     (let ((path (write-file (merge-pathnames "code.lisp" directory)
                             "(defun my-layout () (list 'layout :default :master :master-count 3))
 (record-section (my-layout))")))
@@ -209,7 +231,8 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
                  coppice.init:*window-mapped-hook*))
       (coppice.init:run-hooks 'coppice.init:*window-mapped-hook*)
       (ok (equal '(:second :first) calls) "a hook runs front to back")
-      ;; Adding the same function again moves it instead of duplicating it.
+      ;; Adding the same function again replaces its old entry rather than adding a second
+      ;; copy, so a reload cannot make a hook run twice.
       (coppice.init:add-hook 'coppice.init:*window-mapped-hook* #'first-hook)
       (ok (equal (list #'first-hook #'second-hook)
                  coppice.init:*window-mapped-hook*)
@@ -247,7 +270,10 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
 ;;; ---------------------------------------------------------------------------
 
 (defun advice-test-function (value)
-  "A plain function for the advice tests: returns VALUE plus one."
+  "Return VALUE plus one.
+
+The function is the plain target of the advice tests: it has no state of its own, so
+the tests can observe what the advice does to its call and its result."
   (1+ value))
 
 (deftest advice-wraps-before-after-and-around
@@ -485,8 +511,9 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
 ;;; ---------------------------------------------------------------------------
 ;;; A reload applies the sections that changed and nothing else
 ;;;
-;;; The doc promises that changing one binding does not rebuild the tree or restart the
-;;; idle clock; the test is the object identity of the region and the group.
+;;; The documentation promises that changing one binding does not rebuild the tree or
+;;; restart the idle clock; the test compares the identity of the region and the group
+;;; objects.
 
 (deftest a-reload-that-changes-a-binding-does-not-rebuild-the-tree
   (with-test-directory (directory)
@@ -527,8 +554,9 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
 ;;; Triggers: SIGHUP and a change on disk
 ;;;
 ;;; Both run in the reactor, between messages, and both report a file that does not
-;;; validate rather than signalling it into the loop.  The write date is set back in the
-;;; tests because a file system stamps seconds and two writes can share one.
+;;; validate rather than signalling it into the loop.  The tests set the recorded write
+;;; date back because a file system stamps modification times to the second and two writes
+;;; can share one.
 
 (deftest a-configuration-edited-on-disk-is-reloaded-by-the-poll
   (with-test-directory (directory)
@@ -583,8 +611,8 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
 ;;; Unloading a plugin, and a reload that does not duplicate its hooks
 ;;;
 ;;; A plugin installs hooks, advice and commands under its own package, which is what
-;;; lets an unload remove exactly them; a reload's hooks are new function objects, so
-;;; they are installed under a fresh generation and the previous one is removed.
+;;; lets an unload remove exactly those; the hooks a reload installs are new function
+;;; objects, so they belong to a fresh generation and the previous generation is removed.
 
 (deftest a-plugin-can-be-unloaded
   (with-test-directory (directory)
@@ -697,7 +725,7 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
     (ok (eq :fake-process (coppice:spawn "kitty" "-e" "htop"))
         "spawn answers the launcher's process")
     ;; UIOP's launcher takes one command and then its keywords; a flattened word list
-    ;; reads ENV's words as keywords and the call is refused.
+    ;; would read ENV's words as keywords and the call would be refused.
     (ok (= 7 (length recorded))
         "the launcher is called with a command and its keywords")
     (ok (equal '("/usr/bin/env" "kitty" "-e" "htop") (first recorded))
@@ -735,8 +763,8 @@ COPPICE.CONFIG's; the checker compares names, and so does this."
            (bindings (coppice:config-bindings config))
            (mod4 input:+modifier-mod4+)
            (shift input:+modifier-shift+))
-      ;; The recorded action is the form as read in COPPICE-USER, so compare its head by
-      ;; name: what the file writes is (focus-window :direction :left).
+      ;; The recorded action is the form as read in COPPICE-USER, so its head is compared
+      ;; by name: the file writes (focus-window :direction :left).
       (flet ((action (key &optional (modifiers mod4))
                (let* ((binding (find-if
                                 (lambda (binding)

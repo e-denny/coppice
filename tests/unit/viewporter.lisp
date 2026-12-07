@@ -3,9 +3,14 @@
 ;;;;
 ;;;; viewporter: crop and scale state, the commit-time errors, and the pixels.
 ;;;;
+;;;; A viewport's source and destination are surface state: they take effect on a
+;;;; commit of the surface they belong to, and they are dropped by the first commit
+;;;; after the viewport is destroyed.  Most tests here therefore drive a real commit
+;;;; and then ask either the scene for the layout size or the frame for a pixel.
+;;;;
 ;;;; A headless compositor and a two-colour buffer make the geometry visible: the
-;;;; left half is red, the right half blue, so a source rectangle that keeps the
-;;;; right half is blue at the surface origin and a destination that stretches it
+;;;; left half is red and the right half blue, so a source rectangle that keeps the
+;;;; right half is blue at the surface origin, and a destination that stretches it
 ;;;; covers the larger size the scene reports.
 
 (in-package #:cl-user)
@@ -28,18 +33,27 @@
                 #:server-object
                 #:make-client-pool)
   (:documentation
-   "Tests for viewporter: state, validation, layout size and rendered pixels."))
+   "Tests for wp_viewporter and wp_viewport: state, validation, layout size and pixels."))
 
 (in-package #:wayland.test.viewporter)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test builds its client scene through these, so the object ids, the request
+;; encodings and the buffer colours live in one place.  The compositor is headless, so
+;; a frame can be rendered and read back without a device.
 
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "A private runtime directory for a compositor fixture.
+
+The name carries the universal time and a per-run counter, so two fixtures started in
+the same second cannot want one socket path.  The directory is 0700, so only this user
+can enter it and reach the socket inside.  Returns the pathname as a string with a
+trailing slash."
   (let ((path (format nil "/tmp/cl-wayland-viewporter-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -48,7 +62,13 @@
 
 (defmacro with-viewporter-compositor ((compositor &key (width 200) (height 150))
                                       &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Bind COMPOSITOR to a headless compositor on a private socket and run BODY.
+
+WIDTH and HEIGHT are the output's size in layout coordinates.  The server's log level
+is :warn for the duration.  The pointer is hidden, because the pixel assertions read
+the surface origin, where the scene draws its pointer arrow.  The display is closed and
+the directory tree removed on exit, whether BODY returns or unwinds.  Returns whatever
+BODY returns."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -57,8 +77,8 @@
                                 :width ,width :height ,height
                                 :display-name "viewporter-test-0"
                                 :runtime-dir ,directory)))
-              ;; The viewport tests read pixels at the origin; the scene's
-              ;; pointer arrow lives there, so the pointer is hidden.
+              ;; The pixel assertions read the surface origin, which the scene's
+              ;; pointer arrow overlaps, so the pointer is hidden for the whole body.
               (setf (cf:compositor-cursor-visible-p ,compositor) nil)
               (unwind-protect (locally ,@body)
                 (srv:close-display (cf:compositor-display ,compositor))))
@@ -66,14 +86,21 @@
                                                     :validate t))))))
 
 (defun global-named (display interface)
-  "The GLOBAL DISPLAY advertises for INTERFACE, or NIL."
+  "The global that DISPLAY advertises for INTERFACE, or NIL when no global names it."
   (find interface (srv:display-globals display)
         :key #'srv:global-interface :test #'string=))
 
 (defun bind-viewporter (display socket &key (compositor-id 30) (shm-id 33)
                                              (viewporter-id 7) (surface-id 31)
                                              (viewport-id 40))
-  "Bind the fixture's globals, make a surface and one viewport for it."
+  "Bind the fixture's globals, make a surface and one viewport for it.
+
+DISPLAY supplies the server cycles and SOCKET is the raw client.  wl_compositor, wl_shm
+and wp_viewporter become objects COMPOSITOR-ID, SHM-ID and VIEWPORTER-ID; the surface
+is SURFACE-ID and its viewport is VIEWPORT-ID.  The registry round trip comes first,
+because the global names are only known from its announcements; the surface and the
+viewport follow in one server cycle, so a test starts with a viewport already bound to
+the surface.  Returns the events that final cycle produced."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the global announcements
@@ -93,10 +120,12 @@
   (read-events socket))
 
 (defun make-pattern-pool (width height left-colour right-colour)
-  "A memfd holding WIDTH x HEIGHT ARGB8888: LEFT-COLOUR then RIGHT-COLOUR.
+  "A memfd holding WIDTH x HEIGHT ARGB8888 pixels: LEFT-COLOUR, then RIGHT-COLOUR.
 
-Returns (values FD SIZE).  The split is at the middle column, so a source
-rectangle can be chosen from either half by its x coordinate."
+The split falls at the middle column, so a source rectangle in either half is chosen
+by its x coordinate alone.  The octets go through a shared mapping, unmapped again
+before this returns.  Returns (values FD SIZE): FD is open for the caller to send to
+the server and then close, and SIZE is the pool's size in bytes."
   (let* ((stride (* width 4))
          (size (* stride height))
          (split (floor width 2))
@@ -122,7 +151,13 @@ rectangle can be chosen from either half by its x coordinate."
 (defun map-pattern-surface (display socket &key (shm-id 33) (surface-id 31)
                                           (pool-id 20) (buffer-id 21)
                                           (width 8) (height 4))
-  "Map an 8x4 two-colour buffer on the fixture's surface."
+  "Create a two-colour buffer WIDTH by HEIGHT and map it on SURFACE-ID.
+
+Half the buffer is red and half blue; WIDTH and HEIGHT default to the 8x4 buffer the
+geometry tests read.  The pool and the buffer are objects POOL-ID and BUFFER-ID on
+SHM-ID, and the descriptor is closed as soon as the server holds the pool.  The
+surface attaches the buffer at the origin and commits, so the buffer is its current
+one.  Returns NIL, after the final server cycle has run the requests."
   (multiple-value-bind (fd size) (make-pattern-pool width height
                                                     #xFFFF0000 #xFF0000FF)
     (unwind-protect
@@ -153,7 +188,13 @@ rectangle can be chosen from either half by its x coordinate."
 
 (defun set-viewport-source (display socket x y width height
                             &key (viewport-id 40))
-  "wp_viewport.set_source (opcode 1), with fixed-point arguments."
+  "Set the viewport's source rectangle: wp_viewport.set_source, opcode 1.
+
+X, Y, WIDTH and HEIGHT are in buffer coordinates and are sent as fixed-point, since
+the protocol allows a fractional source; such a source is valid only alongside a
+destination.  Minus one in all four unsets the source again.  DISPLAY supplies the
+server cycles, SOCKET is the client, and the request goes to VIEWPORT-ID.  A refused
+rectangle arrives as a wl_display.error, which the caller reads."
   (send-message socket viewport-id 1
                 (lambda (buffer)
                   (wire:put-fixed buffer x)
@@ -164,7 +205,12 @@ rectangle can be chosen from either half by its x coordinate."
 
 (defun set-viewport-destination (display socket width height
                                  &key (viewport-id 40))
-  "wp_viewport.set_destination (opcode 2)."
+  "Set the viewport's destination size: wp_viewport.set_destination, opcode 2.
+
+WIDTH and HEIGHT are integers in surface-local coordinates, and they are what makes
+the viewport scale.  Minus one in both unsets the destination.  DISPLAY supplies the
+server cycles, SOCKET is the client, and the request goes to VIEWPORT-ID.  A
+non-positive size arrives as a wl_display.error, which the caller reads."
   (send-message socket viewport-id 2
                 (lambda (buffer)
                   (wire:put-int buffer width)
@@ -172,17 +218,31 @@ rectangle can be chosen from either half by its x coordinate."
   (run-server display))
 
 (defun commit-surface (display socket &optional (surface-id 31))
-  "wl_surface.commit (opcode 6)."
+  "Commit the surface: wl_surface.commit, opcode 6.
+
+DISPLAY supplies the server cycles, SOCKET is the client, and SURFACE-ID is the
+fixture's surface by default.  Since viewport state only becomes current at a commit,
+this is what changes the layout size and the rendered pixels.  An error raised by the
+commit arrives as a wl_display.error, which the caller reads."
   (send-message socket surface-id 6 nil)
   (run-server display))
 
 (defun layout-size (display)
-  "The fixture surface's layout size, as (WIDTH HEIGHT)."
+  "The fixture surface's layout size as a (WIDTH HEIGHT) list.
+
+DISPLAY supplies the server, and the surface is the fixture's object 31.  The list is
+fresh, so a caller can compare it with EQUAL.  The size comes from the viewport when
+one is current, and from the current buffer otherwise."
   (multiple-value-list (scene:surface-layout-size (server-object display 31))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Geometry
 ;;; ---------------------------------------------------------------------------
+;;
+;; What a viewport does to the surface: the source crops, the destination scales, and
+;; either changes the layout size the scene reports.  Each test asserts the size and
+;; the pixels, because a size alone would also pass for state that was stored and
+;; never drawn.
 
 (deftest a-viewport-changes-the-layout-size-and-the-pixels
   (with-viewporter-compositor (compositor)
@@ -265,7 +325,7 @@ rectangle can be chosen from either half by its x coordinate."
              (set-viewport-destination display socket 16 8)
              (commit-surface display socket)
              (ok (equal '(16 8) (layout-size display)))
-             (send-message socket 40 0 nil)     ; wp_viewport.destroy
+             (send-message socket 40 0 nil)     ; wp_viewport.destroy: state outlives it
              (run-server display)
              (ok (equal '(16 8) (layout-size display))
                  "the old state applies until the next commit")
@@ -282,7 +342,7 @@ rectangle can be chosen from either half by its x coordinate."
            (progn
              (bind-viewporter display socket)
              (map-pattern-surface display socket)
-             (send-message socket 7 0 nil)      ; wp_viewporter.destroy
+             (send-message socket 7 0 nil)      ; wp_viewporter.destroy: the viewport stays
              (run-server display)
              (ok (null (server-object display 7)))
              (set-viewport-destination display socket 16 8)
@@ -293,6 +353,12 @@ rectangle can be chosen from either half by its x coordinate."
 ;;; ---------------------------------------------------------------------------
 ;;; Errors
 ;;; ---------------------------------------------------------------------------
+;;
+;; The protocol's own refusals: a source or destination that is not positive, a
+;; fractional source with no destination, a source outside the buffer, a second
+;; viewport on one surface, and a viewport whose surface has gone.  Each test asserts
+;; the object the error names, its code and a word of its message, so a wrong error
+;; cannot pass for the right one.
 
 (deftest a-non-positive-source-is-bad-value
   (with-viewporter-compositor (compositor)
@@ -332,7 +398,7 @@ rectangle can be chosen from either half by its x coordinate."
            (progn
              (bind-viewporter display socket)
              (map-pattern-surface display socket)
-             (read-events socket)               ; the wl_buffer.release, if any
+             (read-events socket)               ; the wl_buffer.release, if sent
              (set-viewport-source display socket 0 0 9/2 4)
              (commit-surface display socket)
              (destructuring-bind (object-id code message)
@@ -350,7 +416,7 @@ rectangle can be chosen from either half by its x coordinate."
            (progn
              (bind-viewporter display socket)
              (map-pattern-surface display socket)
-             (read-events socket)               ; the wl_buffer.release, if any
+             (read-events socket)               ; the wl_buffer.release, if sent
              (set-viewport-source display socket 6 0 4 4)
              (commit-surface display socket)
              (destructuring-bind (object-id code message)
@@ -386,9 +452,9 @@ rectangle can be chosen from either half by its x coordinate."
       (unwind-protect
            (progn
              (bind-viewporter display socket)
-             (send-message socket 31 0 nil)     ; wl_surface.destroy
+             (send-message socket 31 0 nil)     ; wl_surface.destroy: viewport outlives it
              (run-server display)
-             (read-events socket)               ; wl_display.delete_id
+             (read-events socket)               ; the wl_display.delete_id for the surface
              (set-viewport-source display socket 0 0 4 4)
              (destructuring-bind (object-id code message)
                  (error-reply (read-events socket))

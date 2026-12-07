@@ -1,9 +1,9 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-3 gate: a real xdg-shell client -- weston-simple-shm, with its own
-;;;; libwayland -- binds xdg_wm_base, is configured, acks, attaches a buffer and
-;;;; draws through our compositor.
+;;;; The xdg-shell gate: a real xdg-shell client -- weston-simple-shm, with its
+;;;; own libwayland -- binds xdg_wm_base, is configured, acks, attaches a buffer
+;;;; and draws through the compositor.
 ;;;;
 ;;;; Run by scripts/xdg-shell-gate.sh, which sets up a private runtime directory
 ;;;; and compiles nothing: weston-simple-shm is a system binary and is the point.
@@ -11,32 +11,40 @@
 ;;;;
 ;;;; What is asserted, and why each assertion is a real one:
 ;;;;
-;;;;   * the toplevel exists and is mapped        -- the handshake completed;
-;;;;   * a configure was sent and acked           -- and *our* serial was consumed,
-;;;;                                                 not a number we guessed;
-;;;;   * xdg_wm_base.ping came back as pong      -- the client hears us and we hear
-;;;;                                                 it, in both directions;
-;;;;   * the client is still alive at the end    -- no protocol error, no
-;;;;                                                 disconnect, no internal error;
+;;;;   * the toplevel exists and is mapped     -- the handshake completed;
+;;;;   * a configure was sent and acked        -- and the compositor's own serial
+;;;;                                             was consumed, not a number it
+;;;;                                             guessed;
+;;;;   * xdg_wm_base.ping comes back as pong  -- the client hears the compositor
+;;;;                                             and the compositor hears the
+;;;;                                             client, in both directions;
+;;;;   * the client is still alive at the end -- no protocol error, no
+;;;;                                             disconnect, no internal error;
 ;;;;   * pixels inside the window rect are not background and there are none
-;;;;     outside it                              -- the buffer we received is the
-;;;;                                                 one that got drawn, at its own
-;;;;                                                 size, in the right place.
+;;;;     outside it                           -- the buffer the compositor
+;;;;                                             received is the one that got
+;;;;                                             drawn, at its own size, in the
+;;;;                                             right place.
 ;;;;
 ;;;; The client is a loop, not a one-shot program: weston-simple-shm redraws
 ;;;; forever, so the gate runs it for a number of frames and then asks it to stop.
-;;;; "Exits 0 by itself" would be a claim about weston, not about us.
+;;;; "Exits 0 by itself" would be a claim about weston, not about the compositor.
 
 ;; The source registry and Quicklisp are set up by scripts/lib.sh, which the
-;; driver has already sourced.
+;; driver sources before loading this file.
 (asdf:load-system "cl-compositor-framework")
 
 (in-package #:cl-user)
 
-(defparameter *background* #xFF000000 "Opaque black: nothing drawn there.")
+(defparameter *background* #xFF000000
+  "Opaque black, the value of a target pixel with nothing drawn on it.")
 
 (defun resources-of-type (compositor type)
-  "Every live RESOURCE of TYPE across the compositor's clients, newest first."
+  "Return every live RESOURCE of TYPE across COMPOSITOR's clients, newest first.
+
+TYPE is matched with TYPEP against each client resource, so a subtype of TYPE is
+found as well. Returns the list of those resources, which is empty when the
+compositor has no client holding one."
   (loop for client in (wayland.server:display-clients (cf:compositor-display compositor))
         append (remove-if-not (lambda (resource) (typep resource type))
                               (wayland.server:client-resources client))))
@@ -45,7 +53,10 @@
   (first (resources-of-type compositor 'wayland.server:xdg-toplevel)))
 
 (defun pump (compositor seconds)
-  "Run the compositor's reactor for SECONDS of wall-clock time."
+  "Run COMPOSITOR's reactor for SECONDS of wall-clock time.
+
+Each pass makes one run-once call with a ten-millisecond timeout, so SECONDS
+bounds the whole loop rather than a single round trip."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
         (display (cf:compositor-display compositor)))
@@ -53,7 +64,11 @@
           do (wayland.server:run-once display :timeout 0.01))))
 
 (defun pump-until (compositor predicate seconds)
-  "Pump until PREDICATE returns true, or SECONDS pass; returns the predicate value."
+  "Pump COMPOSITOR until PREDICATE returns true, or SECONDS pass.
+
+Returns the first true value PREDICATE produced, or NIL at the deadline; a NIL
+result therefore does not separate a false predicate from a slow client. Each
+pass calls PREDICATE once, then makes one run-once call with a short timeout."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
         (display (cf:compositor-display compositor)))
@@ -65,10 +80,12 @@
         (wayland.server:run-once display :timeout 0.01)))))
 
 (defun count-colours (compositor)
-  "The distinct pixels in the target, and how many are not the background.
+  "Count the distinct pixels in the target and how many are not the background.
 
-Two numbers, because either alone can lie: a frame of one wrong colour is still
-\"not background\", and a frame of one right colour is still one colour."
+Returns two values: the number of distinct pixel values in the whole target, and
+the number of pixels that differ from *background*. Two numbers are needed
+because either alone can lie: a frame of one wrong colour is still not
+background, and a frame of one right colour is still one colour."
   (let ((seen (make-hash-table :test #'eql))
         (lit 0)
         (width (cf:compositor-width compositor))
@@ -82,7 +99,12 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
     (values (hash-table-count seen) lit)))
 
 (defun count-lit-outside (compositor width height)
-  "Pixels that are not the background and lie outside a WIDTHxHEIGHT window at 0,0."
+  "Count the lit pixels outside a WIDTH by HEIGHT window placed at 0,0.
+
+WIDTH and HEIGHT are the dimensions of the buffer the client committed. The
+window is expected at the output's origin, where the first window of a
+compositor with no layout lands. Returns the number of pixels that are not
+*background* and lie at or beyond WIDTH or HEIGHT."
   (let ((lit 0))
     (dotimes (y (cf:compositor-height compositor))
       (dotimes (x (cf:compositor-width compositor))
@@ -111,8 +133,8 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
            (format t "client: ~A~%" client)
            (setf process (sb-ext:run-program client nil :wait nil :output t :error t))
 
-           ;; 1. The client must get as far as drawing: frames come only after a
-           ;;    commit with a buffer, which comes only after configure + ack.
+           ;; 1. The client must get as far as drawing: a frame comes only after a
+           ;;    commit that carries a buffer, which follows configure and ack.
            (let ((frames (pump-until compositor
                                      (lambda () (>= (cf:compositor-frame-count compositor) 5))
                                      20)))
@@ -120,7 +142,7 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                (fail "only ~D frame(s) in 20 s; the client is stuck waiting for something"
                      (cf:compositor-frame-count compositor))))
 
-           ;; 2. The handshake, from our side of the wire.
+           ;; 2. The handshake, as the compositor's side of the wire sees it.
            (let ((toplevel (first-toplevel compositor)))
              (if (null toplevel)
                  (fail "no xdg_toplevel was created")
@@ -147,12 +169,13 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                      (fail "the toplevel never mapped"))
                    (unless (wayland.server:xdg-toplevel-title toplevel)
                      (fail "the client never set a title"))
-                   ;; Every configure this compositor sends carries 0x0: it has
-                   ;; no layout, so the client chooses its own size.  The *second*
-                   ;; configure is the one focus-on-map produces, and it says the
-                   ;; toplevel is activated (the seat gate checks that in detail);
-                   ;; the empty initial state array is asserted by the unit suite,
-                   ;; which can look at the first configure rather than the last.
+                   ;; Every configure this compositor sends carries 0x0: with no
+                   ;; layout it leaves the size to the client.  The state array
+                   ;; read here belongs to the newest configure, which a focus
+                   ;; change fills in to say the toplevel is activated (the seat
+                   ;; gate checks activation in detail); the empty initial state
+                   ;; array is asserted by the unit suite, which can look at the
+                   ;; first configure rather than the last.
                    (unless (and (zerop (wayland.server:xdg-toplevel-configure-width toplevel))
                                 (zerop (wayland.server:xdg-toplevel-configure-height toplevel)))
                      (fail "the configure was ~Dx~D, not 0x0 (you choose)"
@@ -165,7 +188,8 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                    (unless (and surface (wayland.server:surface-current-buffer surface))
                      (fail "no buffer was ever committed")))))
 
-           ;; 3. Ping/pong: both directions of a serial, on our own numbers.
+           ;; 3. Ping/pong: both directions of a serial, on the compositor's own
+           ;;    numbers.
            (let ((wm-base (first (cf:compositor-shells compositor))))
              (if (null wm-base)
                  (fail "no xdg_wm_base was bound")
@@ -181,14 +205,15 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                              (wayland.server:xdg-wm-base-ping-count wm-base)
                              (wayland.server:xdg-wm-base-pong-count wm-base))))))
 
-           ;; 4. The client is still connected: every check above would have been
-           ;;    followed by a disconnect if we had sent wl_display.error.
+           ;; 4. The client is still connected: had the compositor sent
+           ;;    wl_display.error, the disconnect would have followed the check
+           ;;    that provoked it.
            (if (sb-ext:process-alive-p process)
                (format t "client alive after the handshake~%")
                (fail "the client died (code ~S)" (sb-ext:process-exit-code process)))
 
-           ;; 5. Pixels.  The window's size is whatever the client chose after our
-           ;;    0x0 configure, so take it from the buffer we received.
+           ;; 5. Pixels.  The window's size is whatever the client chose under the
+           ;;    0x0 configure, so it is taken from the buffer that arrived.
            (let* ((toplevel (first-toplevel compositor))
                   (shell (and toplevel (wayland.server:xdg-toplevel-shell-surface toplevel)))
                   (surface (and shell (wayland.server:xdg-surface-surface shell)))
@@ -197,10 +222,10 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                  (fail "no buffer to measure")
                  (let* ((width (wayland.server:shm-buffer-width buffer))
                         (height (wayland.server:shm-buffer-height buffer)))
-                   ;; Put the cursor inside the window and off its edges: the
-                   ;; gate counts lit pixels outside the window, and a cursor
-                   ;; parked at the origin would be measuring the compositor's
-                   ;; cursor placement, which the scene gate does properly.
+                   ;; Place the cursor inside the window and away from its edges:
+                   ;; this gate counts lit pixels outside the window, so a cursor
+                   ;; at the origin would be counted as one of them, while cursor
+                   ;; placement is the scene gate's subject.
                    (cf:inject-pointer-motion compositor (floor width 2) (floor height 2))
                    (cf:render-frame compositor)
                    (format t "cursor at (~D,~D)~%"
@@ -225,9 +250,9 @@ Two numbers, because either alone can lie: a frame of one wrong colour is still
                    (cf:compositor-frame-count compositor)
                    (length (cf:compositor-surfaces compositor))))
 
-      ;; Ask the client to stop (it is a redraw loop), then prove the teardown
-      ;; left nothing behind.  A signal death is the expected outcome; what must
-      ;; not happen is a wedge or a leftover client.
+      ;; Ask the client to stop -- it is a redraw loop and never exits on its own
+      ;; -- then prove the teardown left nothing behind.  A signal death is the
+      ;; expected outcome; a wedge or a leftover client is the failure.
       (when process
         (ignore-errors (sb-ext:process-kill process 15))
         (when (pump-until compositor (lambda () (not (sb-ext:process-alive-p process))) 5)

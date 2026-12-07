@@ -5,11 +5,12 @@
 ;;;; and a cursor drawn where the pointer is.
 ;;;;
 ;;;; Run by scripts/scene-gate.sh.  The environment carries WESTON_CLIENT (a
-;;;; system binary, run twice) and FRAME_PNG.
+;;;; system binary, run twice) and FRAME_PNG, the file the screenshot is written
+;;;; to.
 ;;;;
-;;;; Why two instances of weston-simple-shm rather than one client twice: each
-;;;; maps its own xdg_toplevel on its own connection, so "which window did the
-;;;; click focus" is a question about two independent clients with their own
+;;;; Two instances of weston-simple-shm rather than one client twice: each maps
+;;;; its own xdg_toplevel on its own connection, so "which window did the click
+;;;; focus" is a question about two independent clients with their own
 ;;;; libwayland, not about one client's internal state.  Every assertion below is
 ;;;; something a person could check by looking at the screen:
 ;;;;
@@ -22,8 +23,9 @@
 ;;;;   * clicking B moves it back;
 ;;;;   * both windows are actually drawn where they were placed;
 ;;;;   * the cursor's own pixels -- an opaque black tip and an opaque white body
-;;;;     -- are in the frame at the pointer's position, because it is composited
-;;;;     last and over whatever is underneath.
+;;;;     -- are in the frame at the pointer's position, because the cursor is
+;;;;     composited last, over whatever lies underneath; the white body is the
+;;;;     pixel that proves a cursor is there, black being the background too.
 ;;;;
 ;;;; The windows' content is checked at one pixel each, because a placement that
 ;;;; puts a window where nothing is drawn would pass every hit-test assertion
@@ -33,26 +35,38 @@
 
 (in-package #:cl-user)
 
-(defparameter *background* #xFF000000 "Opaque black: nothing drawn there.")
-(defparameter *cursor-tip* #xFF000000 "The arrow's top-left pixel: opaque black.")
-(defparameter *cursor-body* #xFFFFFFFF "The arrow's (1,3) pixel: opaque white.")
+(defparameter *background* #xFF000000
+  "Opaque black, the clear colour of the headless output: any other pixel has been drawn.")
 
+(defparameter *cursor-tip* #xFF000000
+  "The arrow's top-left pixel, opaque black, the same value as *BACKGROUND*.")
+
+(defparameter *cursor-body* #xFFFFFFFF
+  "The arrow's (1,3) pixel, opaque white: the one pixel the background cannot stand in for.")
+
+;; Every resource of TYPE the clients of COMPOSITOR own, as a fresh list in no particular
+;; order.  TYPE is a class name such as wayland.server:xdg-toplevel; the display's
+;; per-client resource lists belong to the clients, so the answer is copied out.
 (defun resources-of-type (compositor type)
   (loop for client in (wayland.server:display-clients (cf:compositor-display compositor))
         append (remove-if-not (lambda (resource) (typep resource type))
                               (wayland.server:client-resources client))))
 
 (defun window-toplevel (surface)
-  "The xdg_toplevel SURFACE draws through, or NIL."
+  "The xdg_toplevel that SURFACE draws through, or NIL when SURFACE has no xdg-shell role.
+
+SURFACE is a wl_surface.  Returns the toplevel the surface's shell surface plays,
+reached through the shell surface the surface was given."
   (let ((shell (and surface (wayland.server:surface-shell-surface surface))))
     (and shell (wayland.server:xdg-surface-role shell))))
 
 (defun mapped-windows (compositor)
-  "Every mapped toplevel as (CONS TOPLEVEL SURFACE), in no particular order.
+  "Every mapped toplevel of COMPOSITOR as a cons of TOPLEVEL and SURFACE, in no particular order.
 
-Order is not used anywhere below on purpose: two clients choose their own object
-ids, so the only thing that identifies a window here is where the compositor put
-it -- which is exactly what this gate is about."
+The order is deliberately unused below: two clients choose their own object ids, so
+the only thing that identifies a window here is where the compositor put it, which
+is exactly what this gate is about.  A toplevel whose surface is unmapped or has
+no current buffer is left out, since it has nothing to draw or to hit."
   (loop for toplevel in (resources-of-type compositor 'wayland.server:xdg-toplevel)
         for shell = (wayland.server:xdg-toplevel-shell-surface toplevel)
         for surface = (and shell (wayland.server:xdg-surface-surface shell))
@@ -62,12 +76,20 @@ it -- which is exactly what this gate is about."
           collect (cons toplevel surface)))
 
 (defun window-at (compositor x y)
-  "The window whose scene node is at (X, Y), or NIL."
+  "The window whose scene node sits at X and Y on the output, or NIL.
+
+Returns one (TOPLEVEL . SURFACE) cons from MAPPED-WINDOWS.  The match is on the
+node's own origin, not on containment, so this names a window by its placement
+rather than asking the scene what is under a point."
   (loop for window in (mapped-windows compositor)
         for node = (cf:surface-scene-node (cdr window))
         when (and node (= x (cf.scene:node-x node)) (= y (cf.scene:node-y node)))
           return window))
 
+;; Run the display loop of COMPOSITOR until PREDICATE is true, or SECONDS runs out.
+;; PREDICATE takes no arguments and is called between slices of 0.01 seconds; the first
+;; non-NIL value it returns ends the wait and is returned, and NIL means the deadline
+;; was reached first.  A predicate that returns an object therefore hands the object on.
 (defun pump-until (compositor predicate seconds)
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
@@ -79,6 +101,9 @@ it -- which is exactly what this gate is about."
           (return nil))
         (wayland.server:run-once display :timeout 0.01)))))
 
+;; Run the display loop of COMPOSITOR for SECONDS and return NIL.  This is for waits with
+;; no answer to look for, such as input the clients must have processed by the time the
+;; next assertion runs; slices are 0.01 seconds, as in PUMP-UNTIL.
 (defun pump (compositor seconds)
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
@@ -86,11 +111,18 @@ it -- which is exactly what this gate is about."
     (loop until (> (get-internal-real-time) deadline)
           do (wayland.server:run-once display :timeout 0.01))))
 
+;; True when the last configure sent to TOPLEVEL carried the activated state, and NIL
+;; when TOPLEVEL is NIL or the state is absent.  The configure state array is the only
+;; part of focus a client can see, so it is what the gate checks; the value is the tail
+;; of the state list that holds the state.
 (defun activated-p (toplevel)
   (and toplevel
        (member wayland.server:+xdg-toplevel-state-activated+
                (wayland.server:xdg-toplevel-configure-states toplevel))))
 
+;; The whole gate is one LET* so that the teardown below runs in UNWIND-PROTECT whatever
+;; an assertion prints: the clients are external processes, and one left behind would
+;; hold the display's socket open for the next run.
 (let* ((client (or (uiop:getenv "WESTON_CLIENT")
                    (error "WESTON_CLIENT is not set")))
        (png (or (uiop:getenv "FRAME_PNG") "/tmp/cl-wayland-scene.png"))
@@ -116,7 +148,8 @@ it -- which is exactly what this gate is about."
            (format t "compositor: 512x512 headless, socket ~A~%"
                    (wayland.server:display-socket-path display))
 
-           ;; 1. Two windows, placed by the cascade, each drawn from its own buffer.
+           ;; 1. Two windows: one client each, placed by the cascade and drawn from
+           ;;    its own buffer.
            (start-client "A")
            (unless (pump-until compositor
                                (lambda () (= 1 (length (mapped-windows compositor))))
@@ -146,13 +179,15 @@ it -- which is exactly what this gate is about."
                   (unless (and (plusp aw) (plusp ah) (plusp bw) (plusp bh))
                     (fail "a window has a zero-sized buffer"))
 
-                  ;; 2. Focus on map: B mapped last, so B has the keyboard.
+                  ;; 2. Focus on map: B mapped last, so B holds the keyboard and no
+                  ;;    click has happened yet.
                   (if (eq (wayland.server:seat-keyboard-focus seat) (cdr b))
                       (format t "focus: window B took the keyboard when it mapped~%")
                       (fail "the keyboard is on ~S, not on the window that mapped last"
                             (wayland.server:seat-keyboard-focus seat)))
 
-                  ;; 3. Hover A: the pointer enters A, the keys stay with B.
+                  ;; 3. Hover A: the pointer enters A while the keys stay with B, which
+                  ;;    is the whole difference between hovering and clicking.
                   (cf:inject-pointer-motion compositor 5 5)
                   (pump compositor 0.1)
                   (if (eq (wayland.server:seat-pointer-focus seat) (cdr a))
@@ -162,7 +197,8 @@ it -- which is exactly what this gate is about."
                   (unless (eq (wayland.server:seat-keyboard-focus seat) (cdr b))
                     (fail "a hover stole the keyboard from window B"))
 
-                  ;; 4. Click A: click-to-focus, and the configure says so.
+                  ;; 4. Click A: click-to-focus moves the keyboard, and both toplevels'
+                  ;;    configures have to agree with the move.
                   (cf:inject-pointer-button compositor :left :pressed)
                   (cf:inject-pointer-button compositor :left :released)
                   (pump compositor 0.2)
@@ -179,7 +215,8 @@ it -- which is exactly what this gate is about."
                     (format t "configure: A activated ~S, B activated ~S~%"
                             (activated-p (car a)) (activated-p (car b))))
 
-                  ;; 5. Click B, at a point inside B and covered by both.
+                  ;; 5. Click B at (37,37), a point inside both windows, so only the
+                  ;;    stacking order can send the click to B.
                   (cf:inject-pointer-motion compositor 37 37)
                   (pump compositor 0.1)
                   (if (eq (wayland.server:seat-pointer-focus seat) (cdr b))
@@ -201,7 +238,8 @@ it -- which is exactly what this gate is about."
                     (format t "configure: A activated ~S, B activated ~S~%"
                             (activated-p (car a)) (activated-p (car b))))
 
-                  ;; 6. Hit testing directly: A alone, B alone, the bare output.
+                  ;; 6. Hit testing the scene directly: A alone, B alone, and the bare
+                  ;;    output where nothing may be found.
                   (let ((scene (cf:compositor-scene compositor)))
                     (multiple-value-bind (node x y) (cf.scene:scene-hit-test scene 5 5)
                       (declare (ignore x y))
@@ -217,8 +255,8 @@ it -- which is exactly what this gate is about."
                           (format t "hit test: (500,500) is the bare output~%")
                           (fail "something is hit at (500,500): ~S" node))))
 
-                  ;; 7. Pixels: both windows are drawn where they were placed, and
-                  ;;    the cursor is on top of whatever is under it.
+                  ;; 7. Pixels: both windows are drawn where they were placed, and the
+                  ;;    cursor is composited over whatever is under it.
                   (cf:render-frame compositor)
                   (let ((inside-a (cf:frame-pixel compositor 5 5))
                         (inside-b (cf:frame-pixel compositor 72 72)))
@@ -251,7 +289,9 @@ it -- which is exactly what this gate is about."
                    (cf:compositor-frame-count compositor)
                    (length (cf:compositor-surfaces compositor))))
 
-      ;; Stop both clients, then prove the teardown left nothing behind.
+      ;; Stop both clients with SIGTERM and wait for them to go, then check that the
+      ;; teardown left nothing behind: a client still connected would mean the objects it
+      ;; owned outlived it.
       (dolist (process processes)
         (when (sb-ext:process-alive-p process)
           (ignore-errors (sb-ext:process-kill process 15))))

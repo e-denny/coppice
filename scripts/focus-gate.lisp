@@ -5,21 +5,24 @@
 ;;;; closing.
 ;;;;
 ;;;; Run by scripts/focus-gate.sh.  The environment carries WESTON_CLIENT (a system
-;;;; binary, run three times) and FRAME_PNG.
+;;;; binary, run three times) and FOCUS_LOG_DIR, the directory the clients' own logs
+;;;; are written to.
 ;;;;
 ;;;; Why three instances of weston-simple-shm: each maps its own xdg_toplevel on its
 ;;;; own connection, so "which window has the keyboard" is a question about three
-;;;; independent clients with their own libwayland.  Each one is then moved to a
-;;;; place of its own (0,0), (150,0), (300,0) in an 800x600 output, so a click can
-;;;; name a window unambiguously and the overlaps are there to raise into.
+;;;; independent clients with their own libwayland state, not about one client's
+;;;; internal bookkeeping.  Each window is then moved into a column of its own --
+;;;; (0,0), (150,0) and (300,0) on an 800x600 output -- so a click can name a window
+;;;; unambiguously, while the 256-pixel buffers still overlap, which is what makes a
+;;;; raise visible in the scene order.
 ;;;;
 ;;;; What is asserted, and why each assertion is a real one:
 ;;;;
 ;;;;   * the window that mapped last has the keyboard, and the stack says so
-;;;;     (C B A)                                           -- map means focus;
+;;;;     (C B A)                                             -- a map focuses its window;
 ;;;;   * Alt+Tab takes the *least* recently focused window   -- the stack is
 ;;;;     history, not draw order, and the window it chose is also raised (a cycle
-;;;;     you cannot see is not a cycle);
+;;;;     that is not visible is not a cycle);
 ;;;;   * four presses visit three windows and wrap           -- a rotating cycle
 ;;;;     visits every window once, which an MRU toggle cannot;
 ;;;;   * a click focuses the window under the pointer and moves it to the front of
@@ -31,16 +34,20 @@
 ;;;;   * with one window left, Alt+Tab is a no-op rather than an error.
 ;;;;
 ;;;; The `activated' state in the losing and winning toplevels' last configure is
-;;;; checked each time: the keyboard focus and the state array must not drift apart
-;;;; (D27), and the state array is the only part of this the *clients* can see.
+;;;; checked each time: the keyboard focus and the state array must not drift apart,
+;;;; and the state array is the only part of this the *clients* can see.
 
 (asdf:load-system "cl-compositor-framework")
 
 (in-package #:cl-user)
 
-(defparameter *background* #xFF000000 "Opaque black: nothing drawn there.")
+(defparameter *background* #xFF000000
+  "Opaque black, so the output starts with nothing visible behind the windows.")
 (defvar *failures* 0)
 
+;; CHECK takes VALUE as the condition being asserted, and CONTROL and ARGUMENTS as a FORMAT
+;; control string and its arguments (~?), so a log line names the behaviour rather than a
+;; value.  It returns VALUE, and the count of false ones becomes the exit status.
 (defun check (value control &rest arguments)
   (if value
       (format t "  ok   ~?~%" control arguments)
@@ -48,11 +55,17 @@
              (format t "  FAIL ~?~%" control arguments)))
   value)
 
+;; The gate holds no list of toplevels of its own: it asks COMPOSITOR's display for the
+;; resources of TYPE, collected client by client in the order the clients connected.
 (defun resources-of-type (compositor type)
   (loop for client in (wayland.server:display-clients (cf:compositor-display compositor))
         append (remove-if-not (lambda (resource) (typep resource type))
                               (wayland.server:client-resources client))))
 
+;; Dispatch events for COMPOSITOR for SECONDS of real time.  The short timeout keeps each
+;; dispatch from blocking, so the pump still returns when no client has anything to say, and
+;; the client gets time to act on what was just asked of it before the next check reads the
+;; state.
 (defun pump (compositor seconds)
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
@@ -60,6 +73,9 @@
     (loop until (> (get-internal-real-time) deadline)
           do (wayland.server:run-once display :timeout 0.01))))
 
+;; PREDICATE is called between dispatches, and its first true value is returned; NIL means
+;; the deadline came first.  Waiting on the condition rather than on a fixed delay keeps a
+;; check from failing only because a client was slow to map or unmap.
 (defun pump-until (compositor predicate seconds)
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
@@ -72,7 +88,12 @@
         (wayland.server:run-once display :timeout 0.01)))))
 
 (defun mapped-pairs (compositor)
-  "Every mapped toplevel as (CONS TOPLEVEL SURFACE), newest first."
+  "Every mapped toplevel of COMPOSITOR as a (TOPLEVEL . SURFACE) cons.
+
+A toplevel counts when its xdg_surface has a surface that is mapped, and that surface has
+a current buffer; a client may map a window and still show nothing, and such a window is
+not evidence for a focus check.  Returns one cons per mapped toplevel, in the order the
+walk finds them: client by client, and resource by resource within a client."
   (loop for toplevel in (resources-of-type compositor 'wayland.server:xdg-toplevel)
         for shell = (wayland.server:xdg-toplevel-shell-surface toplevel)
         for surface = (and shell (wayland.server:xdg-surface-surface shell))
@@ -82,29 +103,42 @@
           collect (cons toplevel surface)))
 
 (defun activated-p (toplevel)
-  "Is the last configure this toplevel got the `activated' one?"
+  "True when the last configure sent to TOPLEVEL carried the `activated' state.
+
+Returns the tail of the configure state list that starts with the activated keyword, or
+NIL when the state is absent.  Both the list and the keyboard focus are set from the same
+change, so this is the check that the two have not drifted apart."
   (member wayland.server:+xdg-toplevel-state-activated+
           (wayland.server:xdg-toplevel-configure-states toplevel)))
 
 (defun focused-surface (compositor)
   (wayland.server:seat-keyboard-focus (cf:compositor-seat compositor)))
 
+;; The focus stack runs most recently focused first, so its last element is the one Alt+Tab
+;; would choose next; that is what makes it a history rather than a draw order.
 (defun stack (compositor)
   (cf:compositor-focus-stack compositor))
 
 (defun top-node-surface (compositor)
-  "The surface of the frontmost child of the scene's root, or NIL."
+  "The surface of the frontmost child of the scene's root, or NIL.
+
+Children are painted in list order, so the last child is the one on top.  Returns NIL when
+the frontmost node is not a buffer node, and so has no surface."
   (let* ((root (cf.scene:scene-root (cf:compositor-scene compositor)))
          (children (cf.scene:node-children root)))
     (let ((node (car (last children))))
       (and (typep node 'cf.scene:buffer-node)
            (cf.scene:buffer-node-surface node)))))
 
+;; Send KEY down and up to COMPOSITOR.  The pump after the pair gives the compositor and
+;; the client time to act on both events before the next check reads the state.
 (defun press (compositor key)
   (cf:inject-key compositor key :pressed)
   (cf:inject-key compositor key :released)
   (pump compositor 0.05))
 
+;; Send one Alt+Tab to COMPOSITOR.  The four events go in separately so the binding sees
+;; the modifier held across the Tab press rather than as a chord it has to infer.
 (defun alt-tab (compositor)
   (cf:inject-key compositor "Alt_L" :pressed)
   (cf:inject-key compositor "Tab" :pressed)
@@ -112,6 +146,9 @@
   (cf:inject-key compositor "Alt_L" :released)
   (pump compositor 0.05))
 
+;; Move the pointer to X, Y and click the left button there.  The motion is a request of
+;; its own and precedes the press, so the press is delivered at the new position rather than
+;; at the old one.
 (defun click (compositor x y)
   (cf:inject-pointer-motion compositor x y)
   (cf:inject-pointer-button compositor :left :pressed)
@@ -128,7 +165,8 @@
   (flet ((start-client (label)
            (let* ((log (format nil "~A/~A.log" (or log-dir "/tmp") label))
                   ;; One file for both streams: two opens of one path would race
-                  ;; (SBCL opens each separately, and the second sees FILE-EXISTS).
+                  ;; (SBCL opens each stream separately, and the second open sees
+                  ;; FILE-EXISTS).
                   (process (sb-ext:run-program client nil :wait nil
                                                          :output log :error :output)))
              (push process processes)
@@ -140,8 +178,9 @@
            (format t "compositor: 800x600 headless, socket ~A~%"
                    (wayland.server:display-socket-path display))
 
-           ;; 1. Three windows, each mapped in turn.  Mapping focuses, so the stack
-           ;;    is (C B A) and C has both the keyboard and the activated state.
+           ;; 1. Three windows, each mapped in turn.  A map focuses its window, so
+           ;;    the stack is (C B A) and C has both the keyboard and the activated
+           ;;    state.
            (let ((windows '()))
              (loop for label in '("A" "B" "C")
                    for count from 1
@@ -151,8 +190,8 @@
                                          20)
                              "window ~A mapped" label))
              ;; Give each its own column so a click can name one: 256-pixel buffers
-             ;; at (0,0), (150,0) and (300,0) overlap on purpose (raise is visible in
-             ;; the scene order) but each has a stretch of its own.
+             ;; at (0,0), (150,0) and (300,0) overlap on purpose (a raise shows in the
+             ;; scene order) but each has a stretch of its own.
              (setf windows (sort (mapped-pairs compositor) #'<
                                  :key (lambda (pair)
                                         (cf.scene:node-x (cf:surface-scene-node (cdr pair))))))
@@ -196,9 +235,9 @@
 
                  ;; 4. A click focuses the window under the pointer, and does not
                  ;;    raise it: raising is the compositor's policy, not the
-                 ;;    framework's (D31, D45).
+                 ;;    framework's.
                  (let ((before (top-node-surface compositor)))
-                   (click compositor 280 10)          ; B's own stretch
+                   (click compositor 280 10)          ; 280 lies in B's own stretch
                    (check (eq (cdr b) (focused-surface compositor))
                           "a click at (280,10) focused B")
                    (check (equal (list (cdr b) (cdr a) (cdr c)) (stack compositor))

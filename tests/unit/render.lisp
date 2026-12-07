@@ -6,17 +6,18 @@
 ;;;; Three levels, because three different things can be wrong:
 ;;;;
 ;;;;   * pixman arithmetic -- a region that does not subtract, a matrix whose
-;;;;     rotation is the wrong way round -- checked against hand-written
-;;;;     expectations rather than against the implementation;
+;;;;     rotation runs the wrong way -- checked against hand-written
+;;;;     expectations rather than against the implementation, so that a shared
+;;;;     mistake cannot make both sides agree;
 ;;;;   * the scene's geometry -- layout coordinates turned into device pixels,
-;;;;     with a surface's buffer scale divided out -- checked on draw items,
+;;;;     with a surface's buffer scale divided out -- checked on the draw items,
 ;;;;     where the numbers are visible;
-;;;;   * whole frames -- a partial repaint (with opaque culling on the way) must
-;;;;     produce exactly the pixels a full repaint produces, which is the one
-;;;;     invariant that makes incremental drawing safe at all (D48).
+;;;;   * whole frames -- a partial repaint, opaque culling included, must produce
+;;;;     exactly the pixels a full repaint produces.  That is the one invariant
+;;;;     that makes incremental drawing safe at all.
 ;;;;
-;;;; The scaled *client* path (a real buffer at buffer scale 2 on a scale-2
-;;;; output) needs a real client and lives in scripts/render-gate.lisp.
+;;;; The scaled *client* path -- a real buffer at buffer scale 2 on a scale-2
+;;;; output -- needs a real client and lives in scripts/render-gate.lisp.
 
 (in-package #:cl-user)
 
@@ -31,7 +32,8 @@
 
 (in-package #:wayland.test.render)
 
-(defparameter +background+ #xFF000000 "The headless compositor's default background.")
+(defparameter +background+ #xFF000000
+  "The pixel the headless compositor paints where no opaque item covers it, as 0xAARRGGBB.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
@@ -40,7 +42,11 @@
 (defvar *directory-counter* 0)
 
 (defun word-at (octets index)
-  "The little-endian 32-bit word starting at byte INDEX of OCTETS."
+  "Returns the little-endian 32-bit word that starts at byte INDEX of OCTETS.
+
+INDEX is a byte offset, not a word index.  OCTETS holds 0xAARRGGBB pixels, which
+little-endian stores as the bytes B, G, R, A, so reading a word here reassembles one
+pixel of a readback."
   (logior (aref octets index)
           (ash (aref octets (+ index 1)) 8)
           (ash (aref octets (+ index 2)) 16)
@@ -54,7 +60,12 @@
     path))
 
 (defmacro with-compositor ((compositor &key (width 64) (height 64) (scale 1)) &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Binds COMPOSITOR to a headless compositor on a private socket, inside a quiet server.
+
+WIDTH and HEIGHT are the output's layout size and SCALE its integer scale.  The runtime
+directory is private to this expansion and removed afterwards, along with the display,
+so one test cannot see another's socket; the server logs at :WARN, which keeps a test's
+own output readable."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -70,7 +81,12 @@
                                                     :validate t))))))
 
 (defun fake-surface (&key (width 10) (height 10) (buffer-scale 1) (transform 0) mapped-p)
-  "A wl_surface with a buffer of a known size and the scale/transform it asked for."
+  "Returns a wl_surface with a buffer of known size and the state a client committed.
+
+WIDTH and HEIGHT are buffer pixels, BUFFER-SCALE the client's buffer scale and TRANSFORM
+a wl_output.transform value.  MAPPED-P attaches the buffer and marks the surface mapped;
+without it the surface has no current buffer.  The surface has no client and no
+interface, so it carries only the geometry that the scene and the renderer read from it."
   (let ((surface (make-instance 'srv:surface
                                 :client nil :id 9 :interface nil :version 1))
         (buffer (make-instance 'srv:shm-buffer
@@ -185,7 +201,7 @@ gate checks them again against rendered pixels, on a real client's buffer."
         "flipped-180 mirrors the horizontal axis: sy = 32 - dy")
     (ok (equal '(-1 0 64 0 -1 32 0 0 1) (matrix 2))
         "180 turns both axes around")
-    ;; A quarter turn shows on both axes, so the swapped display size is passed.
+    ;; A quarter turn swaps the axes, so the display size passed is the swapped one.
     (ok (equal '(0 -1 64 1 0 0 0 0 1) (matrix 1 :display-width 32 :display-height 64))
         "90 is counter-clockwise: sx = 64 - dy, sy = dx")
     (ok (equal '(0 1 0 -1 0 32 0 0 1) (matrix 3 :display-width 32 :display-height 64))
@@ -230,12 +246,12 @@ no buffer, no surface and no protocol: just the transform and the pixels."
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-pointer-image-is-scaled-into-a-buffer-and-not-onto-a-target
-  ;; D127's scaler exists because a cursor plane shows a picture whole: a pointer that
-  ;; has to appear at a size other than its image's is scaled into an octet vector,
-  ;; which is then copied into the plane's buffer.  Two properties matter that the
-  ;; target path never has to think about -- the whole destination is *replaced* (the
-  ;; vector is reused between motions), and rows are read through the source's stride
-  ;; (a client's cursor image is a subrectangle of a pool).
+  ;; A cursor plane shows a picture whole, so a pointer that has to appear at a size
+  ;; other than its image's is scaled into an octet vector, which is then copied into the
+  ;; plane's buffer.  Two properties matter here that the target path never meets: the
+  ;; whole destination is *replaced*, because the vector is reused between motions, and
+  ;; rows are read through the source's stride, because a client's cursor image is a
+  ;; subrectangle of a pool.
   (flet ((octets (&rest values)
            (let ((octets (make-array (* 4 (length values))
                                      :element-type '(unsigned-byte 8))))
@@ -260,8 +276,8 @@ no buffer, no surface and no protocol: just the transform and the pixels."
          (octets #xFFFF0000 #xFF00FF00 #xFF0000FF #xFFFFFFFF) 2 2 dest 4 4)
         (ok (equal expected (loop for index below 16 collect (pixel dest index)))
             "each source pixel became a 2x2 block, and the vector's old contents are gone"))
-      ;; The same image, with each row padded to 8 pixels: the padding is not pixels,
-      ;; and a scaler that read it as such would show the junk as a third column.
+      ;; The same image with each row padded to 8 pixels.  The padding is not pixels, and
+      ;; a scaler that read it as pixels would show the junk as a third column.
       (let ((padded (octets #xFFFF0000 #xFF00FF00 #xDEADBEEF #xDEADBEEF
                             #xFF0000FF #xFFFFFFFF #xDEADBEEF #xDEADBEEF))
             (dest (make-array 64 :element-type '(unsigned-byte 8) :initial-element 0)))
@@ -466,17 +482,26 @@ culling bug shows up here as a difference, not as a story about performance."
 ;;; ---------------------------------------------------------------------------
 ;;; Buffer age: the nested backend's two slots
 ;;; ---------------------------------------------------------------------------
+;;
+;; A slot owes the damage that accumulated while the parent was drawing into the other
+;; slot.  Those numbers never reach the screen, so the tests drive the arithmetic through
+;; the slots alone, with no parent, no socket and no frame.
 
 (defun make-test-backend (&key (width 100) (height 80))
-  "A nested backend with no display, for the damage arithmetic alone.
+  "Returns a nested backend with no display, for the damage arithmetic alone.
 
-SLOT-REPAINT-REGION and RECORD-FRAME-DAMAGE read only the slots, so the arithmetic can
-be checked without a parent, a socket or a frame."
+WIDTH and HEIGHT are the backend's output size.  SLOT-REPAINT-REGION and
+RECORD-FRAME-DAMAGE read only the slots, so the arithmetic can be checked without a
+parent, a socket or a frame."
   (make-instance 'cf.backend.nested::nested-backend
                  :display nil :compositor nil :width width :height height))
 
 (defun make-test-slot (backend frame)
-  "A slot BACKEND knows about, whose pixels were brought up to FRAME."
+  "Returns a slot that BACKEND tracks, holding the pixels drawn at frame FRAME.
+
+FRAME is the frame number whose pixels the slot holds.  The slot is pushed onto the
+backend's buffer list, which is how the alternation of a real nested backend's two slots
+is reproduced by hand."
   (let ((slot (cf.backend.nested::make-buffer-slot :frame frame)))
     (push slot (cf.backend.nested::nested-buffers backend))
     slot))
@@ -506,8 +531,9 @@ be checked without a parent, a socket or a frame."
         "and answering it clears the debt")))
 
 (deftest an-empty-frame-adds-nothing-to-a-slot-debt
-  ;; A frame that painted nothing still took a frame number; under a two-frame history it
-  ;; also evicted an entry, so a slot that missed a real change was repainted whole (D133).
+  ;; A frame that painted nothing still takes a frame number and still enters the history.
+  ;; If it evicted the entry that carried a real change, a slot that missed that change
+  ;; would be repainted whole instead of repaired.
   (let* ((backend (make-test-backend))
          (a (make-test-slot backend 1))
          (damage (render:make-region))
@@ -522,8 +548,8 @@ be checked without a parent, a socket or a frame."
           "and the damage it missed is still owed"))))
 
 (deftest a-frame-that-painted-everything-makes-the-next-slot-whole
-  ;; A resize paints everything; a slot that missed it cannot be told that only part of
-  ;; its contents is stale, so it is repainted whole.
+  ;; A resize paints everything.  A slot that missed it cannot be told which part of its
+  ;; contents is stale, so it is repainted whole.
   (let* ((backend (make-test-backend))
          (a (make-test-slot backend 1)))
     (cf.backend.nested::record-frame-damage backend 2 nil)   ; :full, recorded as NIL
@@ -569,19 +595,20 @@ test makes, and it has to mean the same thing as a frame that damaged everything
 ;;; Rectangles that hang off the target
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A target is often a mapping -- a wl_shm pool, a dumb buffer -- and the memory
-;; before it is not ours.  pixman's fill-boxes path with a box starting left of the
-;; image writes before the first pixel (measured: a strip at x=-15 wrote 60 bytes
-;; at mapping-4), so the clipping has to happen in FILL-RECT.  These tests map a
-;; guard page in front of the target and check it afterwards: a regression shows up
-;; as a dirty guard page rather than as a dead test process.
+;; A target is often a mapping -- a wl_shm pool, a dumb buffer -- and the memory in front
+;; of it belongs to something else.  pixman's fill-boxes path with a box starting left of
+;; the image writes before the first pixel (measured: a strip at x=-15 wrote 60 bytes at
+;; mapping-4), so the clipping has to happen in FILL-RECT.  These tests map a guard page in
+;; front of the target and check it afterwards, so a regression shows up as a dirty guard
+;; page rather than as a dead test process.
 
 (defun make-guarded-target (width height &key (stride (* width 4)))
-  "A target over a mapping with one untouched page in front of it.
+  "Returns a target over a mapping with one untouched page in front of it.
 
-Returns (values target guard-pointer guard-length); the target's pointer is the
-guard plus a page, so anything written before the first pixel lands in memory these
-tests can read."
+WIDTH and HEIGHT are in pixels and STRIDE defaults to WIDTH * 4.  The mapping is a zeroed
+memfd, and the target's pointer is the guard plus one page, so anything written before
+its first pixel lands in memory these tests can read.  Returns (values TARGET GUARD
+GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its size."
   (let* ((page 4096)
          (length (* stride height))
          (fd (wayland.ffi:memfd-create "guarded-target"))
@@ -640,9 +667,9 @@ tests can read."
 ;;; Rounded rectangles
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A radius of zero is the contract with every frame drawn before there was a radius:
-;; the same pixels, through the same rectangle path.  A positive radius is a shape, and
-;; the only honest test of a shape is where its pixels are.
+;; A radius of zero has to be the plain rectangle: the same pixels, through the same path,
+;; so that a caller never has to know which of the two it is drawing.  A positive radius is
+;; a shape, and the only honest test of a shape is where its pixels land.
 
 (deftest a-radius-of-zero-is-the-square-rectangle
   (let ((rounded (render:make-target 20 20))
@@ -712,12 +739,11 @@ tests can read."
 ;;; The seam
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The pixman renderer is the interface's first implementation, so every test above
-;; this point would still pass if the seam were a rename.  These tests are what make
-;; it an interface: a second renderer that is not pixman at all, defined here, in a
-;; test, with nothing imported from the pixman renderer -- which is the thing the GPU
-;; renderer will be.  If adding it needed a line changed in the seam, the seam was
-;; not one.
+;; Every test above this point would still pass if the seam were a rename, because pixman
+;; is the only renderer behind it.  What makes the seam an interface is a second renderer
+;; that is not pixman at all: defined here, in a test, with nothing imported from the
+;; pixman renderer -- which is what the GPU renderer is.  If adding it needed a line
+;; changed in the seam, the seam was not one.
 
 (defclass recording-renderer (render:renderer) ())
 
@@ -790,8 +816,9 @@ tests can read."
 
 (deftest a-rectangle-pixman-cannot-hold-is-dropped
   ;; pixman's boxes are 32-bit signed, and `x1 > x2' is what it logs as "Invalid
-  ;; rectangle passed".  A rectangle whose far edge overflows that is not added, so
-  ;; no caller can put the library into the state nautilus's INT_MAX damage did (D79).
+  ;; rectangle passed".  A rectangle whose far edge overflows that is not added, so a
+  ;; client's INT_MAX damage -- nautilus emits one per whole-surface repaint -- cannot
+  ;; reach the library at all.
   (let ((region (render:make-region)))
     (unwind-protect
          (progn
@@ -823,9 +850,9 @@ tests can read."
       (render:destroy-target target))))
 
 (deftest a-renderer-that-cannot-ask-for-the-card-s-time-says-so
-  ;; D136: the four GPU-timing generics are asked of every renderer by every frame, so a
-  ;; renderer without a timer query must answer in a way a caller can tell apart from a
-  ;; free frame: NIL, not zero, and begin/end are no-ops that answer NIL.
+  ;; The four GPU-timing generics are asked of every renderer by every frame, so a renderer
+  ;; without a timer query must answer in a way a caller can tell apart from a free frame:
+  ;; NIL rather than 0.0, and BEGIN/END-GPU-TIMING are no-ops that answer NIL.
   (let ((renderer (render:reference-renderer)))
     (ok (null (render:gpu-timing-available-p renderer))
         "the reference renderer has no card to ask")
@@ -856,8 +883,8 @@ tests can read."
         "every drawing call reaches the renderer's own method, in order")))
 
 (deftest copying-a-region-moves-exactly-those-pixels
-  ;; The primitive D74's repair is made of: SRC, not OVER -- what was in the
-  ;; destination is replaced -- and only the rectangles in the region are touched.
+  ;; The primitive a damaged region is repaired with: SRC, not OVER, so what was in the
+  ;; destination is replaced, and only the rectangles in the region are touched.
   (let ((source (render:make-target 12 8))
         (target (render:make-target 12 8)))
     (unwind-protect
@@ -912,9 +939,9 @@ tests can read."
 (deftest a-clients-damage-maps-back-onto-the-pixels-it-names
   ;; The other direction of the table above: a client states its damage in surface
   ;; coordinates and a renderer that keeps a copy of the pixels needs them in buffer
-  ;; coordinates.  A wrong answer here is not a wrong number in a log -- it is a stale
-  ;; or misplaced rectangle on screen for as long as the buffer lives, which is why the
-  ;; gate compares the frame and not only the counters (D81).
+  ;; coordinates.  A wrong answer here is not a wrong number in a log -- it is a stale or
+  ;; misplaced rectangle on screen for as long as the buffer lives, so the frame has to be
+  ;; compared, not only the counters.
   (ok (equal '(8 6 10 6)
              (render:surface-rect-to-buffer-rect '(8 6 10 6) 64 48 64 48 0))
       "untransformed and unscaled, a rectangle is itself")
@@ -933,9 +960,9 @@ tests can read."
   (ok (equal '(64 48 0 0)
              (render:surface-rect-to-buffer-rect '(100 100 10 10) 64 48 64 48 0))
       "one that is entirely outside names no pixels at all")
-  ;; GTK damages (0, 0, INT_MAX, INT_MAX) for a whole-surface repaint; scaling that
-  ;; was what made pixman log `Invalid rectangle passed` every frame of a nautilus
-  ;; session (D79).  Here it is clipped to the buffer *before* anything can scale it.
+  ;; GTK damages (0, 0, INT_MAX, INT_MAX) for a whole-surface repaint, and scaling that is
+  ;; what makes pixman log `Invalid rectangle passed` every frame of a nautilus session.
+  ;; Here the rectangle is clipped to the buffer *before* anything can scale it.
   (ok (equal '(0 0 64 48)
              (render:surface-rect-to-buffer-rect (list 0 0 most-positive-fixnum most-positive-fixnum)
                                                  64 48 64 48 0))
@@ -945,21 +972,20 @@ tests can read."
 ;;; The GPU renderer's geometry, without a GPU
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The drawing half of cf.render.gles2 needs a driver, and the gate's clause 27 is
-;; where its pixels are compared against pixman's.  What a driver cannot answer is
-;; whether the numbers fed to it are the right numbers: clip space, texture
-;; coordinates through the seam's transform table, scissor rectangles in GL's
-;; bottom-up space, and a readback that has to be reversed and byte-swapped to mean
-;; the same thing the pixman renderer's octets mean.  Those are pure functions, so
-;; they are tested here, on a machine with no GPU at all.
+;; The drawing half of cf.render.gles2 needs a driver, and its frames are compared
+;; against pixman's by scripts/render-equivalence.lisp.  What a driver cannot answer is
+;; whether the numbers fed to it are the right ones: clip space, texture coordinates
+;; through the seam's transform table, scissor rectangles in GL's bottom-up space, and a
+;; readback that has to be reversed and byte-swapped to mean the same thing the pixman
+;; renderer's octets mean.  Those are pure functions, so they are tested here, on a
+;; machine with no GPU at all.
 
 (deftest the-cache-gives-back-what-it-has-not-drawn-recently
-  ;; D81's cache lives until its buffer dies unless something bounds it, and what a
-  ;; bound costs is the texture of a buffer that comes back: it is re-read whole.  The
-  ;; arithmetic of *which* textures may go is the part no frame can show, so it is a
-  ;; pure function of (age, size, budget, pass) and is tested here, without a GPU: a
-  ;; cache in the list is a (BUFFER . SHM-TEXTURE) pair, and only the cache's own size
-  ;; and age matter to the policy (D82).
+  ;; The texture cache lives until its buffer dies unless something bounds it, and what a
+  ;; bound costs is one texture of a buffer that comes back: it is re-read whole.  Which
+  ;; textures may go is the part no frame can show, so it is a pure function of (age, size,
+  ;; budget, pass) and is tested here, without a GPU: a cache entry is a (BUFFER .
+  ;; SHM-TEXTURE) pair, and only its size and its use age matter to the policy.
   (flet ((cache (used)
            ;; 10x25 pixels is 1000 bytes, so a budget can be stated in whole textures.
            (cons 'buffer (gles2:make-shm-texture 0 10 25 0 used))))
@@ -1064,11 +1090,10 @@ tests can read."
       "a premultiplied colour keeps its channels where GL wants them: no division"))
 
 (deftest a-scanout-target-is-drawn-the-other-way-up
-  ;; A framebuffer object this renderer owns is read back by GL (bottom row first) and
-  ;; the readback reverses it, so clip +1 is the frame's top.  A target over a dma-buf
-  ;; is read by the CRTC as memory, whose first row is the top and which GL calls
-  ;; window y = 0 -- so clip -1 is its top.  Getting this backwards draws a correct
-  ;; frame upside down, which is how the scanout gate found it (D71).
+  ;; A framebuffer object this renderer owns is read back by GL (bottom row first) and the
+  ;; readback reverses it, so clip +1 is the frame's top.  A target over a dma-buf is read
+  ;; by the CRTC as memory, whose first row is the top and which GL calls window y = 0 --
+  ;; so clip -1 is its top.  Getting this backwards draws a correct frame upside down.
   (ok (equalp #(-1.0 1.0 1.0 1.0 -1.0 -1.0 1.0 -1.0)
               (gles2:quad-positions 0 0 100 100 100 100 :flip-y t))
       "a target we read back ourselves puts the frame's top at clip +1")
@@ -1090,8 +1115,8 @@ tests can read."
   ;; format; ADDFB turns the *pair* into one.  24/32 is XRGB8888, whose fourth byte
   ;; is padding -- a scanout buffer, where an alpha channel would be a lie -- and
   ;; 32/32 is ARGB8888, whose fourth byte is the pointer's transparency.  The second
-  ;; half is what a cursor plane needs and what a "dumb buffers are XRGB8888" rule
-  ;; would have made impossible to get right (D83).
+  ;; half is what a cursor plane needs and what a "dumb buffers are XRGB8888" rule would
+  ;; make impossible to get right.
   (flet ((fourcc-of (depth)
            (cf.backend.drm:dumb-buffer-fourcc
             (make-instance 'cf.backend.drm:dumb-buffer
@@ -1103,16 +1128,15 @@ tests can read."
         "and a 32-bit-depth one is ARGB8888: the alpha byte means something")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Only visible change is damage (D73)
+;;; Only visible change is damage
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A client that animates under an opaque window repaints itself sixty times a second
-;; and none of it reaches the screen.  Counting that as the frame's change is what
-;; made every frame a whole-window composite of the window on top -- taken from a
-;; buffer that window may be painting in place at the time, which is a flash of the
-;; window above, one refresh long.  The frame log found it (/tmp/frames3.log: 220
-;; frames painting a whole 806x563 window while the only client change was a 216x216
-;; box under it); these two tests are the rule.
+;; A client that animates under an opaque window repaints itself sixty times a second and
+;; none of it reaches the screen.  Counting that as the frame's change makes every frame a
+;; whole-window composite of the window on top, taken from a buffer that window may be
+;; painting in place at the time: a flash of the window above, one refresh long.  The frame
+;; log showed it -- 220 frames painting a whole 806x563 window while the only client change
+;; was a 216x216 box under it -- so these two tests are the rule.
 
 (defun damage-of (previous current)
   (let ((region (render:make-region)))
@@ -1153,14 +1177,14 @@ tests can read."
         "the visible half is the change: x 20..30 of the 10..30 animation")))
 
 ;;; ---------------------------------------------------------------------------
-;;; A screenshot of a padded target is a picture, not a shear (D87)
+;;; A screenshot of a padded target is a picture, not a shear
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A scanout buffer's pitch is the driver's (D58), and TARGET-OCTETS-COPY used to
-;; return stride x height bytes, which the PNG writer then read as packed rows -- a
-;; picture sheared by the padding, four pixels a row for the sixteen bytes the fake
-;; card pads with.  Nothing on this machine's card pads at 3840x2160, which is exactly
-;; why a diagnostic that only works on packed memory is worth a test.
+;; A scanout buffer's pitch belongs to the driver, so TARGET-OCTETS-COPY has to return
+;; width * 4 * height bytes: the PNG writer reads them as packed rows, and a stride-sized
+;; copy would be a picture sheared by the padding -- four pixels a row for the sixteen
+;; bytes the fake card pads with.  No card on this machine pads at 3840x2160, which is
+;; exactly why a diagnostic that only works on packed memory is worth a test.
 
 (deftest a-padded-targets-octets-are-packed-rows
   (let* ((width 4)

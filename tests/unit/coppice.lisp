@@ -7,8 +7,8 @@
 ;;;; arithmetic and not a picture.  Placement is checked on a headless compositor
 ;;;; with faked toplevels: the scene node's position is the compositor's answer, and
 ;;;; a recording toplevel is the client's view of the configure it was sent.  The
-;;;; two-client story -- typing in one window while another is visible -- needs real
-;;;; clients and belongs to a gate.
+;;;; case of two clients -- typing in one window while another is visible -- needs
+;;;; real clients and belongs to a gate.
 
 (in-package #:cl-user)
 
@@ -43,11 +43,15 @@
                         &body body)
   "A headless coppice session on a private socket, with a quiet server.
 
-The session's state file is off, so a test never writes to the person's state.  The
-macro binds the COMPOSITOR, which is what the tests exercise; the session is the
-teardown's business.  Shaped text is off for the whole body, so a title is drawn in
-the 5x7 bitmap font and a pixel assertion does not depend on the fonts installed on
-the machine running the tests; the shaped path has its own tests."
+The state file is off, so a test never writes to the person's own state, and no
+configuration file is read.  COMPOSITOR is bound to the session's compositor, which
+is what BODY exercises; stopping the session and removing the directory are the
+macro's business.  WIDTH and HEIGHT are the output's size, WORKSPACE-COUNT the
+groups the region starts with, GROUPING its grouping model, LIFECYCLE its group
+lifecycle, and MINIMUM the groups it keeps.  Shaped text is off for the whole body,
+so a title is drawn in the 5x7 bitmap font and a pixel assertion does not depend on
+the fonts installed on the machine running the tests; the shaped path has its own
+tests."
   (let ((directory (gensym "DIRECTORY"))
         (session (gensym "SESSION")))
     `(let ((,directory (make-test-directory))
@@ -92,7 +96,10 @@ the machine running the tests; the shaped path has its own tests."
   (push serial (recording-shell-configures shell)))
 
 (defun configure-shapes (toplevel)
-  "Every configure TOPLEVEL recorded, newest first, as (WIDTH HEIGHT STATES)."
+  "The configures TOPLEVEL recorded, newest first.
+
+Each is (WIDTH HEIGHT STATES), with STATES expanded from the four-byte words the
+protocol carries."
   (loop for (width height states) in (recording-toplevel-configures toplevel)
         collect (list width height
                       (loop for i from 0 below (length states) by 4
@@ -104,8 +111,9 @@ the machine running the tests; the shaped path has its own tests."
 (defun make-mapped-buffer (width height)
   "A wl_shm buffer whose pool is mapped, so a frame can be drawn from it.
 
-The pixels are zeroes: the compositor only has to composite them, and a test that
-reads them back is the renderer's, not this file's."
+WIDTH and HEIGHT are the buffer's size in pixels, with a stride of four bytes per
+pixel.  The pixels are zeroes: the compositor only has to composite them, and a test
+that reads them back is the renderer's, not this file's."
   (let* ((stride (* 4 width))
          (size (* stride height))
          (fd (ffi:memfd-create "cl-wayland-coppice-test")))
@@ -157,7 +165,8 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
       (values surface node toplevel shell))))
 
 (defun run-idles (compositor)
-  "Run one cycle with no wait, which is enough for a queued configure to go out."
+  "Run one cycle of COMPOSITOR with no wait, which is enough for a queued configure
+to go out."
   (srv:run-once (cf:compositor-display compositor) :timeout 0))
 
 (defun node-position (surface)
@@ -954,7 +963,7 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
             "and shown again when its group comes back")))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Group lifecycle on a live compositor (D147)
+;;; Group lifecycle on a live compositor
 ;;; ---------------------------------------------------------------------------
 
 (deftest a-launch-into-the-last-dynamic-group-keeps-one-empty-ahead
@@ -976,8 +985,8 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
                             :lifecycle :dynamic :minimum 1)
     (let ((region (coppice:current-region compositor)))
       (multiple-value-bind (surface) (fake-window compositor)
-        ;; Move the client to the group that was created ahead: the group it leaves is
-        ;; empty and is not on screen, so a dynamic region drops it.
+        ;; The client moves to the group created ahead; the group it leaves is empty and
+        ;; is not on screen, so a dynamic region drops it.
         (coppice:move-client surface region (coppice:region-group region "2")
                              :compositor compositor)
         (ok (equal '("1" "2") (coppice:region-group-names region))
@@ -1068,7 +1077,9 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
 ;;; ---------------------------------------------------------------------------
 
 (defun split-two-ways (compositor &key (ratio 1/2))
-  "Split COMPOSITOR's output into two regions side by side and return the tree."
+  "Split COMPOSITOR's output into two regions side by side and return the tree.
+
+RATIO is the share of the width the first region takes."
   (coppice:split-region :region (coppice:current-region compositor)
                         :compositor compositor
                         :direction :row :ratio ratio))
@@ -1444,13 +1455,15 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
 ;;; Window rules, and a window that floats over its group
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A rule is matched when a window maps and decides where it goes.  The tests use the
-;; same faked toplevels as the placement tests, with the app id and title a real client
-;; would set, because a rule that matches nothing is invisible and a rule that matches
-;; the wrong window is the failure worth catching.
+;; A rule is matched when a window maps, and it decides where the window goes.  The
+;; tests use the same faked toplevels as the placement tests, with the app id and title
+;; a real client would set, because a rule that matches nothing is invisible and a rule
+;; that matches the wrong window is the failure worth catching.
 
 (defun apply-rule-config (compositor text &key (known-workspaces '("1" "2" "3")))
-  "Parse TEXT as a configuration file and apply it to COMPOSITOR; return the CONFIG."
+  "Read TEXT as a configuration, apply it to COMPOSITOR, and return the CONFIG.
+
+KNOWN-WORKSPACES is the list of group names the file may refer to."
   (let* ((directory (make-test-directory))
          (path (merge-pathnames "init.lisp" directory)))
     (unwind-protect
@@ -1609,16 +1622,18 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
                 "which keeps its one empty frame for the next launch")))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Moving and resizing a floating window (D158)
+;;; Moving and resizing a floating window
 ;;; ---------------------------------------------------------------------------
 ;;
-;; Super and the left button is the same gesture that drags a boundary (D150); on a
-;; floating window the press is inside the rectangle rather than on a line, so the
-;; window moves, and on its edge or corner it resizes.  The floating window's size is
+;; Super and the left button make the same gesture that drags a boundary; on a
+;; floating window the press lands inside the rectangle rather than on a line, so the
+;; window moves, and on an edge or corner it resizes.  The floating window's size is
 ;; the client's, so the first rectangle comes from the buffer it committed.
 
 (defun launch-a-floating-window (compositor &key (width 200) (height 150))
-  "Launch a window the rules float, and return (values SURFACE FRAME TOPLEVEL)."
+  "Launch a window the rules float, and return (values SURFACE FRAME TOPLEVEL).
+
+WIDTH and HEIGHT are the size the client asks for."
   (multiple-value-bind (surface node toplevel) (fake-window compositor :app-id "dialog"
                                                              :width width
                                                              :height height)
@@ -1765,7 +1780,7 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
           "but the layout owns a tile's place, so the pass puts it back"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Nudging a floating window from the keyboard (D160)
+;;; Nudging a floating window from the keyboard
 ;;;
 ;; A key is a direction and a step, and the step is the pointer's own tolerance, so a nudge
 ;; that lands within reach of the region's edge lands on it.  The window is the focused
@@ -1879,12 +1894,12 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
           "and a resize binding grows the edge it names"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; What the pointer looks like (D159)
+;;; What the pointer looks like
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The shapes themselves are images, so a test checks their size and hotspot; what matters
-;; more is which one is chosen, and that it is chosen only while the gesture it announces
-;; would actually happen.
+;; The shapes themselves are images, so a test checks their size and hotspot; what
+;; matters more is which one is chosen, and that the choice appears only while the
+;; gesture it announces would actually take place.
 
 (deftest every-resize-shape-is-a-sixteen-pixel-image-centred-on-the-pointer
   (dolist (shape '(:ew :ns :nwse :nesw :move))
@@ -1976,14 +1991,14 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
         "and the release asks the pointer what it is over now")))
 
 ;;; ---------------------------------------------------------------------------
-;;; The rendered overview (D161)
+;;; The rendered overview
 ;;;
-;; The grid arithmetic is checked on numbers, because a tile's shape is arithmetic; what a
-;; press does is checked through injected pointer and key events, because the overview is
-;; modal -- the press that lands on it must not reach a client and the key that walks it
-;; must not reach a binding.  The pixels are a gate's business; here the overlay is walked
-;; as nodes.
-;; ---------------------------------------------------------------------------
+;;; The grid arithmetic is checked on numbers, because a tile's shape is arithmetic;
+;;; what a press does is checked through injected pointer and key events, because the
+;;; overview is modal -- the press that lands on it must not reach a client and the
+;;; key that walks it must not reach a binding.  The pixels are a gate's business;
+;;; here the overlay is walked as nodes.
+;;; ---------------------------------------------------------------------------
 
 (defun overlay-children (compositor)
   "The nodes the compositor's overlay currently holds, in draw order."
@@ -2278,7 +2293,7 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
         "hiding it gives the screen back")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Per-output region trees (D162)
+;;; Per-output region trees
 ;;;
 ;; A session here has one output, because a headless compositor has one screen; a second
 ;; output is a COPPICE-OUTPUT added to the session's list, which is what a docked machine
@@ -2287,7 +2302,10 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
 
 (defun add-second-output (compositor &key (name "HDMI-A-1") (width 800) (height 600)
                                        (workspace-count 3))
-  "Give COMPOSITOR a second output with the default one-region tree, and return it."
+  "Give COMPOSITOR a second output with the default one-region tree, and return it.
+
+NAME is the output's connector name, WIDTH and HEIGHT its size, and WORKSPACE-COUNT
+the groups its region starts with."
   (let ((output (coppice:make-coppice-output :name name :width width :height height
                                              :workspace-count workspace-count)))
     (setf (coppice:compositor-outputs compositor)
@@ -2328,7 +2346,7 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
 (deftest an-output-the-file-does-not-name-keeps-one-region
   (with-coppice (compositor :width 800 :height 600)
     (let ((second (add-second-output compositor :workspace-count 4)))
-      ;; first a file that splits both outputs, so the second one has a tree to lose
+      ;; The first file splits both outputs, so the second one has a tree to lose.
       (apply-rule-config
        compositor
        "(output \"output-1\"
@@ -2613,7 +2631,7 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Frame decorations (D163)
+;;; Frame decorations
 ;;;
 ;;; The geometry is checked on numbers, because an inset is arithmetic.  The drawing is
 ;;; checked on pixels, because "the border is drawn in the active colour" is a claim
@@ -2635,8 +2653,8 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
         "so its content is the whole frame")))
 
 (deftest an-unconfigured-frame-leaves-the-output-alone
-  ;; A session that has asked for no chrome must draw exactly what it drew before there
-  ;; was any: the compositor's background, not a frame's.
+  ;; A session that asks for no chrome draws the compositor's background and no frame
+  ;; chrome, so an empty plain frame must paint nothing.
   (with-coppice (compositor :width 200 :height 200 :workspace-count 1)
     (coppice:apply-layout compositor)
     (cf:inject-pointer-motion compositor 190 190)
@@ -2719,10 +2737,10 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
     (ok (= #xFF0000FF (cf:frame-pixel compositor 550 0))
         "and colours the frame it left inactive")))
 
-;;; Tabs (D163)
+;;; Tabs
 
 (defun two-tabs-in-one-frame (compositor)
-  "Two fake windows in one frame, the second shown, and the frame; for the tab tests."
+  "Two fake windows in one frame, the second shown; returns the frame."
   (multiple-value-bind (first) (fake-window compositor :app-id "one" :title "first")
     (multiple-value-bind (second) (fake-window compositor :app-id "two" :title "second")
       (let* ((group (coppice:current-workspace compositor))
@@ -2807,7 +2825,8 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
                     group (first (coppice:workspace-windows group)))))
       (dotimes (index 5)
         (fake-window compositor :title (format nil "window ~D" (1+ index))))
-      ;; Put every window in the one frame: a tab strip, not six tiles.
+      ;; Every window goes into the one frame, so the test reads a tab strip rather than
+      ;; six tiles.
       (dolist (window (coppice:workspace-windows group))
         (unless (member window (coppice:frame-stack frame) :test #'eq)
           (coppice:workspace-add-window group window :frame frame)))
@@ -3198,16 +3217,19 @@ in the process table."))
 ;;; Layer rules and the usable area
 ;;;
 ;;; A layer surface's exclusive zone is what a bar reserves, and the region tree's root
-;;; is what the layout knows about it: this is the join between the two.  A fake layer
-;;; surface is enough, because the zone is protocol state and nothing here configures a
-;;; client.
+;;; is the area the layout works in; these tests check the join between the two.  A
+;;; fake layer surface is enough, because the zone is protocol state and nothing here
+;;; configures a client.
 
 (defvar *fake-layer-id* 9000)
 
 (defun add-fake-layer-surface (compositor &key (namespace "waybar") (layer :top)
                                              (zone 30) (anchor 13)
                                              (width 0) (height 30))
-  "A mapped layer surface on COMPOSITOR, with a committed T-state; returns it."
+  "A mapped layer surface on COMPOSITOR with committed state; returns it.
+
+NAMESPACE, LAYER, ZONE, ANCHOR, WIDTH and HEIGHT are the protocol state a client
+would have committed."
   (let* ((display (cf:compositor-display compositor))
          (client (make-instance 'srv:client :id 90 :display display :fd -1))
          (surface (make-instance 'cf:cf-surface
@@ -3512,11 +3534,11 @@ in the process table."))
 ;;; Rules that reapply
 ;;;
 ;;; A rule is about where a new window goes; :REAPPLY is the file asking for the windows
-;;; that are already there to be put where the rule says, which is what a reload of a
-;;; rule that got stricter needs.
+;;; that are already there to be put where the rule says, which is what reloading a
+;;; stricter rule requires.
 
 (defun apply-config-text (compositor text)
-  "A configuration checked from TEXT and applied to COMPOSITOR; returns the CONFIG.
+  "A configuration read from TEXT, applied to COMPOSITOR; returns the CONFIG.
 
 The file lives in a throwaway directory and names workspaces 1 to 3, which is what the
 tests below create."
@@ -3558,9 +3580,9 @@ tests below create."
 ;;; ---------------------------------------------------------------------------
 ;;; Layer rules that name an output, refuse a zone, or hide the bar
 ;;;
-;;; A rule is the compositor's answer about a namespace, and with D189's keys it can be
-;;; about one output, it can decide that the client's exclusive zone is not honoured, and
-;;; it can get the bar out of a fullscreen window's way.
+;;; A rule is the compositor's answer for a namespace: it can name one output, it can
+;;; decide that the client's exclusive zone is not honoured, and it can get the bar out
+;;; of a fullscreen window's way.
 
 (deftest a-layer-rule-may-name-one-output
   (with-coppice (compositor :width 800 :height 600)

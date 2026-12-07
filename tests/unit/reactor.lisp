@@ -1,9 +1,9 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; Reactor tests: real epoll, a real timerfd, a real eventfd, a real
-;;;; signalfd.  No mocks -- the point of this layer is that the kernel does
-;;;; what we think it does.
+;;;; Reactor tests: a real epoll, a real timerfd, a real eventfd and a real
+;;;; signalfd.  Nothing is mocked, because the point of this layer is that the
+;;;; kernel behaves as the reactor assumes it does.
 
 (in-package #:cl-user)
 
@@ -11,19 +11,27 @@
   (:use #:cl #:rove)
   (:local-nicknames (#:ffi #:wayland.ffi)
                     (#:rt #:wayland.reactor))
-  (:documentation "Tests for wayland.reactor."))
+  (:documentation "Integration tests for wayland.reactor over real descriptors."))
 
 (in-package #:wayland.test.reactor)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Helpers
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every reactor a test makes is closed on the way out, and every socket pair is
+;; closed at both ends, so an assertion that fails mid-test leaves no descriptor
+;; open to disturb the next test.
 
+;; The reactor is closed whatever BODY does, which saves every test from writing
+;; the same teardown.
 (defmacro with-reactor ((var) &body body)
   `(let ((,var (rt:make-reactor)))
      (unwind-protect (progn ,@body)
        (rt:close-reactor ,var))))
 
+;; The two ends of a socket pair; both descriptors are closed on exit, and the
+;; bindings are IGNORABLE so a test may use only one end.
 (defmacro with-socket-pair ((writer reader) &body body)
   (let ((w (gensym "WRITER")) (r (gensym "READER")))
     `(multiple-value-bind (,w ,r) (ffi:make-socket-pair)
@@ -33,28 +41,40 @@
            (ffi:close-fd ,w)
            (ffi:close-fd ,r))))))
 
+;; The tests compare what a socket delivers with EQUALP, so the values become a
+;; simple octet vector of exactly the length given.
 (defun octets (&rest values)
   (make-array (length values)
               :element-type '(unsigned-byte 8)
               :initial-contents values))
 
+;; SEND-WITH-ANCILLARY takes a simple octet vector, so a list is coerced here
+;; rather than at every call site.
 (defun send-octets (fd octets)
   (let ((octets (if (typep octets '(simple-array (unsigned-byte 8) (*)))
                     octets
                     (coerce octets '(simple-array (unsigned-byte 8) (*))))))
     (ffi:send-with-ancillary fd octets 0 (length octets) '())))
 
+;; Reads at most SIZE octets, 64 by default, and returns only the bytes that
+;; arrived, however few they were.
 (defun read-some (fd &key (size 64))
   (let ((buffer (make-array size :element-type '(unsigned-byte 8))))
     (multiple-value-bind (count) (ffi:read-into fd buffer 0 size)
       (subseq buffer 0 count))))
 
+;; Seconds since START on the monotonic clock, the same clock the reactor
+;; measures its deadlines on.
 (defun elapsed-since (start)
   (- (rt:monotonic-now) start))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Time
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every wait is measured on the monotonic clock and bracketed by two bounds: the
+;; lower one catches a timer that fires early, the upper one a wait that overruns,
+;; and the upper bound is loose enough that a loaded machine still passes.
 
 (deftest timer-sleeps-about-as-long-as-asked
   (with-reactor (reactor)
@@ -116,6 +136,10 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Descriptor sources
 ;;; ---------------------------------------------------------------------------
+;;
+;; Each test registers a real socket end and checks one property of dispatch:
+;; which callback runs, what EVENTS reports, and what changing or removing the
+;; interest does.
 
 (deftest readable-sources-are-dispatched
   (with-reactor (reactor)
@@ -149,16 +173,18 @@
                                      (lambda (source events)
                                        (declare (ignore source events))
                                        (incf writable)))))
-          ;; A socket pair end is writable at once.
+          ;; The send buffer of a socket pair end is empty, so the descriptor is
+          ;; writable at once.
           (rt:run-once reactor :timeout 0.2)
           (ok (= 1 writable))
           (ok (= 0 readable))
-          ;; Stop asking for writability, then wait: silence.
+          ;; With the writability request withdrawn the wait has nothing to
+          ;; report, so the writable callback stays silent.
           (rt:set-source-interest reactor source :read)
           (rt:run-once reactor :timeout 0.03)
           (ok (= 1 writable) "writability was switched off")
           (ok (= 0 readable))
-          ;; Now there is something to read.
+          ;; One octet on the other end makes the descriptor readable.
           (send-octets writer (octets 9))
           (rt:run-once reactor :timeout 0.3)
           (ok (= 1 readable)))))))
@@ -207,6 +233,10 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Commands and threads
 ;;; ---------------------------------------------------------------------------
+;;
+;; Posted commands and idles are the two ends of a cycle, so the tests pin the
+;; order the contract promises: commands first, then descriptors, timers and
+;; idles.
 
 #+sb-thread
 (deftest posted-commands-wake-the-loop
@@ -275,6 +305,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Signals
 ;;; ---------------------------------------------------------------------------
+;;
+;; A blocked signal arrives through a signalfd like any other descriptor; SIGPIPE
+;; is the exception, because it must never arrive at all.
 
 (deftest signalfd-delivers-a-blocked-signal
   (with-reactor (reactor)
@@ -290,13 +323,17 @@
              (rt:run-once reactor :timeout 0.5)
              (ok (equal (list rt:+sigusr1+) seen)
                  "a blocked signal must arrive through the descriptor"))
+        ;; REMOVE-SOURCE does not close the descriptor because it belongs to
+        ;; whoever opened it, so the test closes the signalfd and unblocks the
+        ;; signal again.
         (rt:remove-source reactor source)
         (ffi:close-fd (rt:source-fd source))
         (ffi:unblock-signals rt:+sigusr1+)))))
 
 (deftest sigpipe-is-ignored
-  ;; If this fails, the test image dies rather than reporting: that is the
-  ;; failure mode SIGPIPE has, and the reason a compositor must ignore it.
+  ;; A SIGPIPE that is not ignored kills the process instead of failing an
+  ;; assertion, so a failure here takes the test image with it; that is the
+  ;; reason a compositor must ignore the signal.
   (ffi:ignore-sigpipe)
   (with-socket-pair (writer reader)
     (ffi:close-fd reader)

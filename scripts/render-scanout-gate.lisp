@@ -1,8 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-5 gate, third half (clause 28): the GPU renders into a *scanout*
-;;;; buffer (D71).
+;;;; A gate for scanout: the GPU renders into a *scanout* buffer.
 ;;;;
 ;;;; Run by scripts/render-scanout-gate.sh.  A libdrm dumb buffer is the buffer this
 ;;;; stack already scans out; a pixman target draws into its mapping, and a GL target
@@ -12,9 +11,9 @@
 ;;;; renderer thinks it drew.
 ;;;;
 ;;;; No master, no mode, no screen: creating and mapping a dumb buffer is allowed on
-;;;; a card another compositor owns (phase 4's first slice, D54), which is why this
-;;;; can run while the machine is in use.  A machine with no card, no permission or
-;;;; no GPU answers 77 and the clause skips.
+;;;; a card another compositor owns, which is why this gate runs while the machine is
+;;;; in use.  A machine with no card, no permission or no GPU answers 77 and the
+;;;; clause skips.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -25,6 +24,10 @@
 (defparameter *checks* 0)
 (defparameter *background* #xFF101820)
 
+;; Records one check.  VALUE decides PASS or FAIL, DESCRIPTION names the check and
+;; DETAIL, when given, is appended to the line; *checks* counts every call and
+;; *failures* the calls where VALUE was NIL.  Returns NIL, and the counters become the
+;; exit status at the end of the run.
 (defun check (value description &optional detail)
   (incf *checks*)
   (if value
@@ -32,12 +35,17 @@
       (progn (incf *failures*)
              (format t "  FAIL ~A~@[ — ~A~]~%" description detail))))
 
+;; Returns the little-endian 32-bit word starting at byte offset INDEX in OCTETS.  The
+;; four bytes are read without a bounds check, so INDEX has to leave room for all four.
 (defun word-at (octets index)
   (logior (aref octets index) (ash (aref octets (1+ index)) 8)
           (ash (aref octets (+ index 2)) 16) (ash (aref octets (+ index 3)) 24)))
 
 (defun draw-scene (target)
-  "One scene, drawn through the seam, that a scanout buffer can hold."
+  "Draw one scene through the seam: a scene a scanout buffer can hold.
+
+TARGET receives the background, two overlapping rectangles and a translucent veil over
+both.  Returns TARGET, so calls can be chained."
   (cf.render:fill-target target *background*)
   (cf.render:fill-rect target 8 8 60 40 #xFF00FF00)
   (cf.render:fill-rect target 40 30 40 30 #xFF0000FF)
@@ -46,7 +54,10 @@
   target)
 
 (defun frame-octets (buffer)
-  "BUFFER's mapping as a Lisp octet vector, pitch and all."
+  "Copy BUFFER's mapping into a Lisp octet vector, pitch and all.
+
+The copy is pitch times height bytes of row-major memory, padding at the end of every
+row included, so a caller indexes it with the buffer's pitch and not with its width."
   (let* ((length (* (cf.backend.drm:dumb-buffer-pitch buffer)
                     (cf.backend.drm:dumb-buffer-height buffer)))
          (octets (make-array length :element-type '(unsigned-byte 8)))
@@ -59,10 +70,13 @@
 
 A client's pixels are a premultiplied ARGB bitmap, and this is the path a *client*
 takes: a texture, sampled and written.  Every other comparison in this gate draws
-solids, which go to a uniform and cannot be swapped -- which is how the GPU drew red and
-blue exchanged for four slices while every clause here passed (D76).  The bitmap is red
-in the first of its four quadrants and blue in the second, so the mapping says whether
-the CRTC reads red where the client put red."
+solids, which go to a uniform and cannot be swapped, so a renderer that exchanged red
+and blue would pass them all; this is the comparison that catches it.  The bitmap's
+first pixel is red and its second is blue, so the mapping says whether the CRTC reads
+red where the client put red.
+
+REFERENCE and GPU are the two dumb buffers, and REFERENCE-TARGET and GPU-TARGET the
+targets drawn over them.  Returns NIL; both checks are recorded through CHECK."
   (let* ((bitmap (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0))
          (pitch (cf.backend.drm:dumb-buffer-pitch gpu)))
     (setf (aref bitmap 0) #x00 (aref bitmap 1) #x00
@@ -104,9 +118,13 @@ the CRTC reads red where the client put red."
 (defun check-readback-is-the-mapping (gpu gpu-target)
   "A readback of an imported target must be its mapping, row for row.
 
-A screenshot has no screencopy protocol to go through (D76), so this is how one is
-taken -- and a dma-buf target is already top-down in memory, so a readback that turns
-it over is a screenshot upside down, in a file, where nothing else here would see it."
+A screenshot has no screencopy protocol to go through, so it is taken by reading a
+target back -- and a dma-buf target is already top-down in memory, so a readback that
+turns it over is a screenshot upside down, in a file, where nothing else here would see
+it.
+
+GPU is the dumb buffer and GPU-TARGET the dma-buf target imported over it.  Returns
+NIL; the check is recorded through CHECK."
   (let* ((readback (cf.render:target-octets-copy gpu-target))
          (mapping (frame-octets gpu))
          (pitch (cf.backend.drm:dumb-buffer-pitch gpu))
@@ -116,7 +134,7 @@ it over is a screenshot upside down, in a file, where nothing else here would se
                  thereis (loop for column below row-bytes
                                ;; The fourth byte is the XRGB padding: the CRTC
                                ;; ignores it and a readback reports the alpha GL
-                               ;; invents for a format that has none (D71).
+                               ;; invents for a format that has none.
                                unless (or (= 3 (mod column 4))
                                           (= (aref readback (+ (* row row-bytes) column))
                                              (aref mapping (+ (* row pitch) column))))
@@ -128,6 +146,9 @@ it over is a screenshot upside down, in a file, where nothing else here would se
                        (first difference) (second difference))
                (format nil "~D bytes, all equal" (* 90 row-bytes))))))
 
+;; Runs the gate and exits: 0 when at least one check ran and none failed, 1 otherwise,
+;; and 77 when there is no card or no usable GL renderer, which the harness reads as a
+;; skip.
 (defun main ()
   (format t "render-scanout-gate: the GPU drawing into a scanout buffer (phase 5, D71)~%")
   (let ((device nil) (gl nil) (reference nil) (gpu nil))
@@ -197,10 +218,11 @@ it over is a screenshot upside down, in a file, where nothing else here would se
                                  (format nil "first RGB byte ~D differs: pixman #x~2,'0X, gl #x~2,'0X"
                                          index (elt pixels-a index) (elt pixels-b index))
                                  (format nil "~D pixels, all equal" (floor (length a) 4))))
-                      ;; The scanout flips the mapping, so a correct frame in the
+                      ;; The scanout reads the mapping, so a correct frame in the
                       ;; mapping is the whole claim.  One sample makes the point
-                      ;; concrete and would read background on a copy that never landed.
-                      ;; (12,12) is inside the green rectangle and outside the veil.
+                      ;; concrete and would show the background on a copy that never
+                      ;; landed.  (12,12) is inside the green rectangle and outside the
+                      ;; veil.
                       (check (= #xFF00FF00
                                 (logior #xFF000000
                                         (logand #x00FFFFFF
@@ -214,11 +236,10 @@ it over is a screenshot upside down, in a file, where nothing else here would se
                       (check-readback-is-the-mapping gpu gpu-target)
                (cf.render:destroy-target gpu-target)
                (cf.render:destroy-target reference-target))
-           ;; The repair D74 is made of: one scanout target copied into another.  This is
-           ;; the path the VT backend takes on every second frame, so the pair has to be
-           ;; two imports -- and a copy that disagreed about which row is first would be
-           ;; a frame upside down in the buffer the CRTC reads, which is exactly what
-           ;; this comparison would show.
+           ;; The copy the VT backend makes on every second frame: one scanout target
+           ;; into another.  The pair has to be two imports -- and a copy that disagreed
+           ;; about which row is first would be a frame upside down in the buffer the
+           ;; CRTC reads, which is exactly what this comparison would show.
            (let ((whole (cf.render:make-region :width 120 :height 90))
                  (copy-target nil))
              (unwind-protect
@@ -254,6 +275,8 @@ it over is a screenshot upside down, in a file, where nothing else here would se
                (when copy-target
                  (cf.render:destroy-target copy-target))
                (cf.render:destroy-region whole)))))
+      ;; Teardown runs after a failed check as well, so the dumb buffers, the exported
+      ;; descriptors and the GL context are released whatever happened above.
       (mapc (lambda (buffer)
               (when buffer
                 (ignore-errors (cf.backend.drm:drm-destroy-dumb device buffer))))
@@ -261,6 +284,8 @@ it over is a screenshot upside down, in a file, where nothing else here would se
       (when gl (cf.render.gles2:close-gles2-renderer gl))
       (when device (ignore-errors (cf.backend.drm:close-drm-device device))))
     (format t "  ---- ~D checks, ~D failed~%" *checks* *failures*)
+    ;; A run that checked nothing is not a pass: status 0 needs one check and no
+    ;; failure.
     (uiop:quit (if (and (zerop *failures*) (plusp *checks*)) 0 1))))
 
 (main)

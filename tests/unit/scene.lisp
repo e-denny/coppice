@@ -6,8 +6,8 @@
 ;;;; Two levels, deliberately:
 ;;;;
 ;;;;   * the tree on its own -- positions, stacking, coordinates, buffer sizes and
-;;;;     input regions -- with surfaces made by hand, because the arithmetic is
-;;;;     the thing that can be wrong in a way pixels cannot show;
+;;;;     input regions -- with surfaces made by hand, because the arithmetic can
+;;;;     be wrong in ways pixels cannot show;
 ;;;;   * a real headless compositor, an injected pointer and a rendered frame,
 ;;;;     because "the cursor is drawn where the pointer is" is a claim about
 ;;;;     pixels.
@@ -34,6 +34,8 @@
 
 (defvar *directory-counter* 0)
 
+;; A fresh directory per compositor, so two runs cannot share a socket name.  It is
+;; 0700, so only this user can enter it and reach the socket.
 (defun make-test-directory ()
   (let ((path (format nil "/tmp/cl-wayland-scene-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
@@ -42,7 +44,11 @@
     path))
 
 (defmacro with-compositor ((compositor &key (width 64) (height 64)) &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Bind COMPOSITOR to a headless compositor on a private socket and run BODY.
+
+WIDTH and HEIGHT are the output's size in layout coordinates.  The server's log level
+is :warn for the duration, so a test's output is its assertions.  The display is closed
+and the directory removed on exit, whether BODY returns or unwinds."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -58,11 +64,14 @@
                                                     :validate t))))))
 
 (defun fake-surface (&key (width 10) (height 10) mapped-p)
-  "A wl_surface with a buffer of a known size and nothing else.
+  "A wl_surface with a buffer of a known size, and no other state.
 
-The scene only asks a surface three things -- its buffer, its size and its input
+WIDTH and HEIGHT size the buffer, four bytes per pixel.  A true MAPPED-P makes the
+buffer current and the surface mapped; otherwise the surface has no buffer at all.
+The scene asks a surface only three things -- its buffer, its size and its input
 region -- so a surface with those three is a surface as far as this file is
-concerned; the protocol state machine has its own tests in wayland.test.server."
+concerned; the protocol state machine has its own tests in wayland.test.server.
+Returns the surface."
   (let ((surface (make-instance 'srv:surface
                                 :client nil :id 9 :interface nil :version 1))
         (buffer (make-instance 'srv:shm-buffer
@@ -211,7 +220,8 @@ concerned; the protocol state machine has its own tests in wayland.test.server."
 
 (deftest the-cursor-is-drawn-where-the-pointer-is
   (with-compositor (compositor :width 64 :height 64)
-    ;; (1,3) is white in the arrow, (0,0) its black tip, (25,25) untouched.
+    ;; The arrow's hot spot is its tip: (0,0) from the pointer is the black tip, (1,3)
+    ;; is white in the arrow, and (25,25) is outside it.
     (cf:inject-pointer-motion compositor 10 10)
     (cf:render-frame compositor)
     (ok (= #xFF000000 (cf:frame-pixel compositor 10 10)) "the tip is black")
@@ -234,7 +244,7 @@ concerned; the protocol state machine has its own tests in wayland.test.server."
 A Lisp vector handed to pixman as a SAP is not safe: SBCL's GC may move it, and the
 symptom is a frame that draws into an address nobody reads -- every pixel background,
 no error anywhere.  This test forces a full GC between creating the target and drawing
-into it; it failed 100% of the time before targets moved to foreign memory (D35)."
+into it; it failed 100% of the time before targets moved to foreign memory."
   (with-compositor (compositor :width 64 :height 64)
     (dotimes (i 200) (make-array 4096))
     (sb-ext:gc :full t)
@@ -254,20 +264,20 @@ into it; it failed 100% of the time before targets moved to foreign memory (D35)
 (deftest a-hidden-cursor-is-not-drawn
   (with-compositor (compositor :width 32 :height 32)
     (cf:inject-pointer-motion compositor 5 5)
-    ;; The compositor's flag is the one a session sets (a nested session sets it to
-    ;; NIL, D39); RENDER-FRAME projects it onto the scene the renderer reads.
+    ;; The compositor's flag is the one a session sets -- a nested session sets it to
+    ;; NIL; RENDER-FRAME projects it onto the scene the renderer reads.
     (setf (cf:compositor-cursor-visible-p compositor) nil)
     (cf:render-frame compositor)
     (ok (= #xFF000000 (cf:frame-pixel compositor 6 8))
         "the arrow's white pixel is background when the cursor is hidden")))
 
 (deftest a-pointer-a-backend-draws-is-not-painted-into-the-frame
-  ;; A DRM session with a cursor plane (D83) draws the pointer over the frame instead
-  ;; of into it: the frame must contain none of it, and the plane -- not the motion path
+  ;; A DRM session with a cursor plane draws the pointer over the frame instead of
+  ;; into it: the frame must contain none of it, and the plane -- not the motion path
   ;; -- is what is asked.  Both are asserted with a *mover* -- the function a backend
   ;; installs -- so that the compositor's half is tested without a screen.  A motion
-  ;; does ask for a frame since D128: the plane's commit is synchronous, so the frame is
-  ;; where it belongs, and a burst of motions is one question to the backend.
+  ;; does ask for a frame: the plane's commit is synchronous, so the frame is where it
+  ;; belongs, and a burst of motions is one question to the backend.
   (with-compositor (compositor :width 32 :height 32)
     (let ((asked 0))
       (setf (cf:compositor-cursor-mover compositor)
@@ -281,7 +291,7 @@ into it; it failed 100% of the time before targets moved to foreign memory (D35)
       ;; From here the pointer is the plane's business -- but the plane is asked by the
       ;; frame, so a motion asks for one, and two motions in a cycle are one question to
       ;; the backend: the commit is synchronous, and the output's own cadence is what it
-      ;; can afford (D128).
+      ;; can afford.
       (cf:inject-pointer-motion compositor 6 6)
       (cf:inject-pointer-motion compositor 7 6)
       (ok (cf.backend.headless:compositor-dirty-p compositor)
@@ -301,12 +311,15 @@ into it; it failed 100% of the time before targets moved to foreign memory (D35)
 ;;; A client's cursor image is not a window
 ;;;
 ;; A cursor surface has no shell role, so it takes the roleless path: a node at the
-;; scene origin, drawn where the client's attach offset says, hit-testable and first
-;; in stack order.  It must not be: that is a stray cursor stuck at the output's
-;; origin, updating whenever the client changes it (D40).
+;; scene origin, drawn where the client's attach offset says, hit-testable and first in
+;; stack order.  A client's cursor image must have none of that: it would be a stray
+;; cursor stuck at the output's origin, updating whenever the client changes it.
 
 (defun cursor-image-surface (&key (width 16) (height 16))
-  "A cf-surface with a buffer and no role: what a client's cursor image looks like."
+  "A surface with a buffer and no role: what a client's cursor image looks like.
+
+WIDTH and HEIGHT size the buffer, four bytes per pixel.  The surface is mapped, since
+one that was never committed is not the case under test.  Returns the surface."
   (let ((surface (make-instance 'cf.backend.headless:cf-surface
                                 :client nil :id 9 :interface nil :version 1))
         (buffer (make-instance 'srv:shm-buffer
@@ -318,11 +331,12 @@ into it; it failed 100% of the time before targets moved to foreign memory (D35)
     surface))
 
 (defun node-for (compositor surface)
-  "The node SURFACE is drawn through after a mapped commit: NIL when it has none.
+  "The node SURFACE is drawn through after a mapped commit, or NIL when it has none.
 
-The slot, not the return value of the step that creates it -- 'the commit created no
-node' and 'the surface is still drawn through the node it already had' are
-different states, and only the first is acceptable for a cursor image."
+COMPOSITOR supplies the scene.  The slot is read, not the return value of the step
+that creates it: 'the commit created no node' and 'the surface is still drawn through
+the node it already had' are different states, and only the first is acceptable for a
+cursor image."
   (cf.backend.headless::ensure-scene-node compositor surface)
   (cf:surface-scene-node surface))
 
@@ -335,8 +349,8 @@ different states, and only the first is acceptable for a cursor image."
                                  :headless compositor))
            ;; Ordinary order: the client names its cursor surface, then commits it.
            (named-first (cursor-image-surface))
-           ;; The order the protocol also allows: commit, then name.  This is the
-           ;; one that used to leave a node behind for good.
+           ;; The order the protocol also allows: commit, then name.  This one can leave
+           ;; a node behind for good.
            (committed-first (cursor-image-surface)))
       (setf (srv:surface-owner named-first) owner
             (srv:surface-owner committed-first) owner)
@@ -355,9 +369,9 @@ different states, and only the first is acceptable for a cursor image."
 
 (deftest a-client-cursor-image-needs-pixels-to-be-drawn
   ;; The rule SCENE-RENDER applies before it draws a client's pointer image: a
-  ;; surface with no current buffer (or a destroyed one) is not a picture, and the
+  ;; surface with no current buffer, or a destroyed one, is not a picture, and the
   ;; session falls back to its own cursor.  Getting this wrong is not a hang -- it is
-  ;; a compositor that draws a stale or absent cursor (D41).
+  ;; a compositor that draws a stale or absent cursor.
   (let ((surface (fake-surface :width 16 :height 16)))
     (ok (null (scene:client-cursor-usable-p surface))
         "a cursor surface with no buffer is not a picture")
@@ -373,8 +387,7 @@ different states, and only the first is acceptable for a cursor image."
 (deftest a-resize-keeps-the-edge-opposite-the-dragged-one-still
   ;; A resize asks the client for a size and the client answers with one, so the
   ;; grab anchors the opposite edge to the size the client *came back with* -- not to
-  ;; the size it asked for, which would slide the window while its content stayed
-  ;; (D42).
+  ;; the size it asked for, which would slide the window while its content stayed put.
   (let* ((node (scene:make-rect-node 200 150 #xFF000000))
          (grab (progn (scene:set-node-position node 100 50)
                       (grab:begin-resize-grab node 102 125 grab:+edge-left+))))
@@ -398,10 +411,10 @@ different states, and only the first is acceptable for a cursor image."
         "a right-edge resize leaves the left edge alone")))
 
 (deftest the-dragged-edge-follows-the-pointer-not-the-client
-  ;; D53: a resize places the node on every motion, at the size the drag asked for,
-  ;; so the edge under the hand is under the hand *now* instead of one configure round
-  ;; trip later.  What is inside the window is the client's -- it catches up when the
-  ;; answer arrives -- and the anchored edge is exact in both states.
+  ;; A resize places the node on every motion, at the size the drag asked for, so the
+  ;; edge under the hand is under the hand *now* instead of one configure round trip
+  ;; later.  What is inside the window is the client's -- it catches up when the answer
+  ;; arrives -- and the anchored edge is exact in both states.
   (with-compositor (compositor :width 400 :height 400)
     (multiple-value-bind (surface node) (window-node compositor 100 50 :width 200 :height 150)
       (let ((grab (grab:begin-resize-grab node 102 125 grab:+edge-left+
@@ -416,8 +429,8 @@ different states, and only the first is acceptable for a cursor image."
             "so the content stops short of the anchored edge for the moment")
         (ok (= 222 (grab:resize-grab-requested-width grab))
             "and the client was asked for 222")
-        ;; A commit that only repaints the old size must not undo that placement: it
-        ;; is a client doing its work, not an answer to the request in flight (D53).
+        ;; A commit that only repaints the old size must not undo that placement: it is
+        ;; a client doing its work, not an answer to the request in flight.
         (grab:grab-anchored grab)
         (ok (= 78 (scene:node-x node))
             "a repaint commit at the old size leaves the placement alone")
@@ -434,7 +447,7 @@ different states, and only the first is acceptable for a cursor image."
 (deftest a-shrinking-drag-places-the-window-the-same-way
   ;; The other direction: the drag asks for less than the client has, so the content
   ;; is briefly wider than the window it is in -- and the window is still placed by
-  ;; what the drag asked for, because the hand is what is being followed (D53).
+  ;; what the drag asked for, because the hand is what is being followed.
   (with-compositor (compositor :width 400 :height 400)
     (multiple-value-bind (surface node) (window-node compositor 100 50 :width 200 :height 150)
       (declare (ignore surface))
@@ -477,7 +490,7 @@ different states, and only the first is acceptable for a cursor image."
 (deftest a-decorated-drag-keeps-the-shadow-out-of-the-arithmetic
   ;; The node's position is where the *buffer* starts and the window starts geometry-x
   ;; in from that, so a placement that forgot the offset would put a decorated window's
-  ;; visible edge its shadow's width away from the pointer (D42, D53).
+  ;; visible edge its shadow's width away from the pointer.
   (with-compositor (compositor :width 400 :height 400)
     (multiple-value-bind (surface node) (window-node compositor 100 50 :width 200 :height 150)
       (setf (srv:xdg-surface-window-geometry (srv:surface-shell-surface surface))
@@ -497,7 +510,7 @@ different states, and only the first is acceptable for a cursor image."
 (deftest a-move-is-clamped-so-the-window-cannot-be-lost
   ;; A window narrower than the output is kept fully inside it; one wider than the
   ;; output may be pushed as far as the output's other edge and no further, so it
-  ;; always covers the output rather than sliding off it (D43).
+  ;; always covers the output rather than sliding off it.
   (ok (= 312 (grab:clamp-to-output 900 200 512))
       "a window that fits stops with its far edge at the output's (800 -> 312)")
   (ok (= 0 (grab:clamp-to-output -50 200 512))
@@ -548,6 +561,9 @@ different states, and only the first is acceptable for a cursor image."
 ;; node follows the pointer's *delta* (not the pointer), that a release ends the
 ;; grab exactly once, and that a size asked for is the size the edge implies.
 
+;; Two grabs that record what the framework asked of them -- how many times the grab
+;; ended, and which sizes were requested -- so that double delivery and redundant
+;; requests are visible.  The base classes do the work.
 (defclass counting-move-grab (cf.grab:move-grab)
   ((end-count :initform 0 :accessor end-count)))
 
@@ -565,11 +581,12 @@ different states, and only the first is acceptable for a cursor image."
 (defun window-node (compositor x y &key (width 100) (height 80))
   "A cf-surface with a mapped buffer, a shell role and a node at (X, Y).
 
-The role matters: a window is a surface a shell gave a role to, and CF's cycle-views
-(and anything else that asks what a window is) says so.  A bare xdg_surface with no
-role of its own is enough here -- nothing in this file goes through xdg-shell's
-state machine -- but a *roleless* surface is not a window and must not be cycled.
-Returns (values surface node)."
+COMPOSITOR supplies the scene the node is added to; X and Y place it, and WIDTH and
+HEIGHT size the buffer, four bytes per pixel.  The role matters: a window is a surface
+a shell gave a role to, and the cycle views -- and anything else that asks what a
+window is -- say so.  A bare xdg_surface with no role of its own is enough here --
+nothing in this file goes through xdg-shell's state machine -- but a *roleless*
+surface is not a window and must not be cycled.  Returns (values surface node)."
   (let* ((surface (make-instance 'cf:cf-surface
                                  :client nil :id 9 :interface nil :version 1))
          (shell (make-instance 'srv:xdg-surface
@@ -578,7 +595,7 @@ Returns (values surface node)."
                                      (scene:make-buffer-node surface)
                                      :x x :y y)))
     ;; The role *name* is what WINDOW-NODE-P asks about: a popup has a shell role too,
-    ;; and a menu is not a window to cycle (D44).
+    ;; and a menu is not a window to cycle.
     (setf (srv:xdg-surface-role-name shell) :toplevel
           (srv:surface-current-buffer surface)
           (make-instance 'srv:shm-buffer
@@ -694,10 +711,11 @@ Returns (values surface node)."
                                                      (geometry '(30 30 120 80)))
   "A popup role, its surface and its node, hanging off WINDOW-SURFACE's window.
 
-Nothing goes through the protocol state machine: this file tests the *placement*,
-which is a question about nodes and the numbers the configure left behind.  Returns
-(values popup-node popup toplevel-role).
-"
+COMPOSITOR supplies the scene; X and Y place the popup's node, WIDTH and HEIGHT size
+its buffer, and GEOMETRY is the window geometry the configure left behind, as (x y
+width height).  Nothing goes through the protocol state machine: this file tests the
+*placement*, which is a question about nodes and the numbers the configure left
+behind.  Returns (values popup-node popup toplevel-role)."
   (let* ((shell (srv:surface-shell-surface window-surface))
          (toplevel (or (srv:xdg-surface-role shell)
                        (let ((role (make-instance 'srv:xdg-toplevel
@@ -776,7 +794,7 @@ which is a question about nodes and the numbers the configure left behind.  Retu
                 "directly above the window it belongs to")))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The focus stack (D45)
+;;; The focus stack
 ;;;
 ;;; History, not draw order.  These tests use the same fake surfaces as the rest of
 ;;; the file, so what is under test is the stack's own rules: what goes in, what
@@ -785,7 +803,9 @@ which is a question about nodes and the numbers the configure left behind.  Retu
 ;;; ---------------------------------------------------------------------------
 
 (defun window-at (compositor x y)
-  "A mapped window surface and its node at (X, Y); returns (values surface node)."
+  "A mapped window surface and its node at (X, Y).
+
+COMPOSITOR supplies the scene.  Returns (values surface node)."
   (window-node compositor x y))
 
 (deftest focusing-a-window-puts-it-at-the-front-of-the-stack
@@ -918,7 +938,7 @@ which is a question about nodes and the numbers the configure left behind.  Retu
         "no windows, no focus, no error")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Clamping: a resize stops at the output, and a shrinking output re-clamps (D46)
+;;; Clamping: a resize stops at the output, and a shrinking output re-clamps
 ;;; ---------------------------------------------------------------------------
 
 (deftest resize-target-size-is-bounded-by-the-output
@@ -940,7 +960,7 @@ which is a question about nodes and the numbers the configure left behind.  Retu
       (grab:resize-target-size grab:+edge-top+ 100 100 0 -900 :max-height 200)
     (declare (ignore width))
     (ok (= 200 height) "a top drag stops at its anchored bottom edge"))
-  ;; Without a maximum the drag is what the client asked for, as before.
+  ;; Without a maximum the drag is what the client asked for.
   (ok (equal '(600 150)
              (multiple-value-list
               (grab:resize-target-size grab:+edge-right+ 200 150 400 300)))
@@ -993,7 +1013,7 @@ which is a question about nodes and the numbers the configure left behind.  Retu
       (ok (equal '(100 70) (multiple-value-list (scene:node-position node)))
           "a 100x80 window at (250,200) comes back inside a 200x150 output")
       ;; A window wider than the output cannot fit at all: the clamp puts it
-      ;; wherever it still covers the output (D43), which is any x in [W-w, 0].
+      ;; wherever it still covers the output, which is any x in [W-w, 0].
       (cf:resize-compositor compositor 50 40)
       (let* ((node (cf:surface-scene-node surface))
              (width (scene:node-width node))
@@ -1033,9 +1053,9 @@ which is a question about nodes and the numbers the configure left behind.  Retu
           "and a bigger output does not move it again on its own"))))
 
 (deftest a-drag-past-one-edge-keeps-tracking-the-other
-  ;; D47: the axes are independent, and a pointer outside the output is clamped for
-  ;; the grab rather than ending it -- so a corner drag past the bottom keeps growing
-  ;; to the right, which is what a person dragging past the screen's corner expects.
+  ;; The axes are independent, and a pointer outside the output is clamped for the
+  ;; grab rather than ending it -- so a corner drag past the bottom keeps growing to
+  ;; the right, which is what a person dragging past the screen's corner expects.
   (with-compositor (compositor :width 400 :height 300)
     (multiple-value-bind (surface node) (window-node compositor 50 50 :width 200 :height 150)
       (declare (ignore surface))
@@ -1054,7 +1074,7 @@ which is a question about nodes and the numbers the configure left behind.  Retu
         (ok (= 310 (grab:resize-grab-requested-width grab))
             "with y at its bound, x still tracks")
         ;; Now the pointer goes past the bottom edge: the grab stays, y stays clamped,
-        ;; and x keeps going.  This is the case the manual test reported.
+        ;; and x keeps going.
         (cf:inject-pointer-motion compositor 300 500)
         (ok (eq grab (cf:compositor-grab compositor))
             "a position past one edge does not end the grab")
@@ -1096,13 +1116,13 @@ which is a question about nodes and the numbers the configure left behind.  Retu
         (ok (null (cf:compositor-grab compositor)) "and a leave ends it")))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The background is a bottom layer, not a first pass (D68)
+;;; The background is a bottom layer, not a first pass
 ;;; ---------------------------------------------------------------------------
 ;;
-;; The frame used to fill its whole damage with the background and then composite the
-;; client over it.  An opaque item covers its rectangle completely, so the fill under
-;; it is a write whose only reader is the composite that overwrites it.  What is left
-;; to test here is the arithmetic -- the pixels are a backend's test.
+;; The background is a layer beneath the items, not a first pass over the damage: an
+;; opaque item covers its rectangle completely, so filling the background under it is a
+;; write whose only reader is the composite that overwrites it.  What is left to test
+;; here is the arithmetic -- the pixels are a backend's test.
 
 (defun rect-covers-p (rect x y)
   (destructuring-bind (rx ry rw rh) rect
@@ -1126,9 +1146,9 @@ which is a question about nodes and the numbers the configure left behind.  Retu
 
 (deftest client-damage-is-clipped-to-the-surface-before-it-is-scaled
   ;; GTK asks for a whole-surface repaint with (0, 0, INT_MAX, INT_MAX).  Scaling that
-  ;; by 2 gives 4294967294, which pixman cannot hold: it logged "Invalid rectangle
-  ;; passed" on every frame of a nautilus session until the damage was clipped to the
-  ;; surface it belongs to (D79).
+  ;; by 2 gives 4294967294, which pixman cannot hold: it logs "Invalid rectangle
+  ;; passed" on every frame of a nautilus session, so the damage is clipped to the
+  ;; surface it belongs to before it is scaled.
   (let* ((scene (scene:make-scene 400 400 :scale 2))
          (surface (surface-with-buffer :width 100 :height 50))
          (node (scene:scene-add-node scene (scene:make-buffer-node surface))))
@@ -1146,12 +1166,12 @@ which is a question about nodes and the numbers the configure left behind.  Retu
           "damage that starts outside the surface keeps only the part inside it"))))
 
 (deftest an-invisible-node-does-not-take-the-items-before-it-with-it
-  ;; A hidden window sits in the middle of a group: the clients before it are still
+  ;; A hidden window sits in the middle of a group: the items before it are still
   ;; drawn, and so are the ones after it.  The accumulator is returned outside the
   ;; visibility test for exactly this reason -- an invisible node returns NIL from
   ;; the collector, and a collector that returned that NIL would lose everything
-  ;; collected so far (found by the coppice overview, whose drop ring is invisible
-  ;; until a drag starts, D161).
+  ;; collected so far, as happens with a drag overlay that is invisible until a drag
+  ;; starts.
   (let* ((scene (scene:make-scene 100 100))
          (first (scene:scene-add-node scene (scene:make-rect-node 10 10 #xFF101010)
                                       :x 10 :y 10))
@@ -1205,10 +1225,10 @@ which is a question about nodes and the numbers the configure left behind.  Retu
       (render:destroy-region damage))))
 
 (deftest a-whole-output-background-is-sized-in-device-pixels
-  ;; The mistake the gate caught: the region for "no damage" is the whole target, and a
-  ;; scale-2 scene's target is twice its layout size in each direction.  A clip in
-  ;; layout coordinates fills a quarter of the buffer and the rest keeps the previous
-  ;; frame -- which is invisible on a compositor whose window covers it, and wrong.
+  ;; The region for "no damage" is the whole target, and a scale-2 scene's target is
+  ;; twice its layout size in each direction.  A clip in layout coordinates fills a
+  ;; quarter of the buffer and the rest keeps the previous frame -- which is invisible
+  ;; on a compositor whose window covers it, and wrong.
   (let* ((scene (scene:make-scene 100 80 :scale 2))
          (region (scene:scene-background-region scene '() nil)))
     (ok (equal '((0 0 200 160)) (render:region-rectangles region))

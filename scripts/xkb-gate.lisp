@@ -1,21 +1,21 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The keymap gate (clause 24): the layout comes from the session, the keymap we
-;;;; hand a client is the keymap we compiled, and the modifier state is the
-;;;; library's (D57).
+;;;; The keymap gate (clause 24): the layout comes from the session, the keymap
+;;;; handed to a client is the keymap this image compiled, and the modifier state is
+;;;; the library's.
 ;;;;
 ;;;; Run by scripts/xkb-gate.sh, twice: once with XKB_DEFAULT_LAYOUT=us and once
 ;;;; with =de, and the shell checks that the *same* keycode types a different letter
-;;;; in the two runs.  That is the claim phase 4d makes -- a keyboard layout is the
-;;;; session's preference and not this build's -- and it cannot be tested inside one
-;;;; image, because the library reads the environment when the keymap is compiled.
+;;;; in the two runs.  That is the claim: a keyboard layout is the session's
+;;;; preference and not this build's, and it cannot be tested inside one image,
+;;;; because the library reads the environment when the keymap is compiled.
 ;;;;
 ;;;; What else is checked here:
 ;;;;
-;;;;   * the serialized text parses back into a keymap that answers the same
+;;;;   * the serialised text parses back into a keymap that answers the same
 ;;;;     questions -- the only honest way to check that what a client receives is
-;;;;     the keymap we think we compiled;
+;;;;     the keymap that was compiled;
 ;;;;   * the keycode range covers every code wl_keyboard.key can carry;
 ;;;;   * a name a binding is written with (`Alt_L', `F2', `Tab') finds its keycode,
 ;;;;     and a shifted keysym (`asciitilde') finds the key that types it;
@@ -25,8 +25,8 @@
 ;;;;   * the state: Shift+a types `A', a Caps Lock tap locks and the next unlocks,
 ;;;;     a letter repeats and Control_L does not.
 ;;;;
-;;;; No device and no client is needed.  Clause 12 is where a real client parses
-;;;; the keymap fd we send; this clause is about the map itself.
+;;;; No device and no client is needed.  Clause 12 is where a real client parses the
+;;;; keymap fd the seat sends; this clause is about the map itself.
 
 (asdf:load-system "cl-compositor-framework")
 
@@ -35,6 +35,9 @@
 (defvar *checks* 0)
 (defvar *failures* 0)
 
+;; CHECK takes VALUE as the condition being asserted, and DESCRIPTION and ARGUMENTS as a
+;; FORMAT control string and its arguments, so a log line carries the numbers that decided
+;; it.  It returns VALUE, and the count of false ones becomes the exit status.
 (defun check (value description &rest arguments)
   (incf *checks*)
   (if value
@@ -45,13 +48,22 @@
   value)
 
 (defun signals-error-p (thunk)
-  "True when THUNK signals, which is what a bad key name must do."
+  "Return true when calling THUNK signals an error, which is what a bad key name must do.
+
+A name the layout does not produce is a mistake in a binding, so the lookup has to
+complain rather than answer NIL; without this the check would pass on a silent miss.
+Returns T when THUNK signals, NIL when it returns a value."
   (handler-case (progn (funcall thunk) nil)
     (error () t)))
 
+;; NOTE prints an indented line under the checks: something the gate observed that is
+;; neither a pass nor a failure.
 (defun note (description &rest arguments)
   (format t "       ~A~%" (apply #'format nil description arguments)))
 
+;; FINISH prints the summary and exits: 1 when any check failed, 0 when none did.  The exit
+;; status is the only part of the report a shell script reads, so it is taken from the
+;; failure count.
 (defun finish (summary &rest arguments)
   (if (plusp *failures*)
       (progn
@@ -83,16 +95,17 @@
   (check (string= text (cf.input:make-keymap))
          "MAKE-KEYMAP -- what the seat sends -- is that text")
 
-  ;; The environment claim.  XKB_DEFAULT_LAYOUT is what this process was started
-  ;; with, so the shell runs this file twice and compares.
+  ;; The environment claim: CL_XKB_EXPECT names the letter the layout of this run should
+  ;; type at code 21.  XKB_DEFAULT_LAYOUT is read when the keymap is compiled, so one
+  ;; image cannot see both answers and the shell runs this file twice.
   (when expected
     (check (equal expected (cf.input:key-name-for-code 21))
            "XKB_DEFAULT_LAYOUT selected the layout: code 21 types ~S"
            (cf.input:key-name-for-code 21)))
 
-  ;; The round trip: parse the text the client will parse, and ask it the same
-  ;; questions.  A keymap that serializes to something the library cannot read back
-  ;; is a keymap no client will accept.
+  ;; The round trip: parse the text a client would parse and ask it the same questions.
+  ;; A keymap that serialises to something the library cannot read back is one no client
+  ;; will accept.
   (let ((back (cf.input:keymap-from-string text)))
     (unwind-protect
          (progn
@@ -134,9 +147,9 @@
                 "and de's y is where us has z (code 44)")
          (check (string/= (cf.input:keymap-text keymap) (cf.input:keymap-text german))
                 "the two layouts serialize differently, so a client sees the difference")
-         ;; The named keymap, not the default one: this process may have been
-         ;; started with a different layout (the shell runs this twice), and a
-         ;; shifted keysym such as asciitilde moves between layouts.
+         ;; The named keymap rather than the default one: this process may be running
+         ;; under either layout, because the shell runs this file twice, and a shifted
+         ;; keysym such as asciitilde moves between layouts.
          (check (= 15 (cf.input:keycode "Tab" keymap)) "a binding name finds its keycode (Tab = 15)")
          (check (= 60 (cf.input:keycode "F2" keymap)) "F2 = 60")
          (check (= 60 (cf.input:keycode "f2" keymap)) "and names are case-insensitive")
@@ -177,8 +190,8 @@
          (cf.input:update-modifiers modifiers "Shift_L" nil)
          (check (zerop (cf.input:modifiers-depressed modifiers)) "released, nothing is depressed")
          (check (zerop (cf.input:modifiers-group modifiers)) "one layout, so group 0")
-         ;; A tap of Caps Lock locks; the next unlocks.  The masks in between are
-         ;; the library's compatibility rules, not this project's business.
+         ;; A tap of Caps Lock locks and the next unlocks.  The masks in between are the
+         ;; library's compatibility rules, not this gate's business.
          (cf.input:update-modifiers modifiers "Caps_Lock" t)
          (cf.input:update-modifiers modifiers "Caps_Lock" nil)
          (check (= cf.input:+modifier-lock+ (cf.input:modifiers-locked modifiers))

@@ -3,14 +3,14 @@
 ;;;;
 ;;;; logind: the subscription, and what each signal asks the compositor to do.
 ;;;;
-;;;; A scripted bus stands in for logind: a socket pair with the answers to the handshake,
-;;;; Hello, GetSession and three AddMatch calls already written, followed by whatever
-;;;; signal the test is about.  Nothing here forks a process or talks to the real system
-;;;; bus, so the suite runs in a container and on a machine with no logind alike.
+;;;; A scripted bus stands in for logind: a socket pair preloaded with the answers to the
+;;;; handshake, Hello, GetSession and three AddMatch calls, followed by whatever signal the
+;;;; test is about.  Nothing here forks a process or talks to the real system bus, so the
+;;;; suite runs equally in a container and on a machine with no logind.
 ;;;;
 ;;;; The hooks are recorded rather than performed, because what a compositor does with
-;;;; "the machine is going to sleep" is coppice's policy and has its own test there; this
-;;;; file is about the plumbing that gets the signal from the bus to the hook.
+;;;; "the machine is going to sleep" is coppice's policy, which has its own test; this file
+;;;; is about the plumbing that gets the signal from the bus to the hook.
 
 (in-package #:cl-user)
 
@@ -33,6 +33,9 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;; A recording compositor, a function and a macro that hold a session id in the
+;;; environment, and two macros that put a scripted broker on the other end of a socket
+;;; pair.
 
 (defclass recording-compositor (cf:headless-compositor)
   ((sleeps :initform nil :accessor recording-sleeps)
@@ -42,7 +45,7 @@
   (:documentation
    "A compositor whose three logind hooks are recorded instead of performed.
 
-The display is not needed for these tests -- no hook draws anything -- so the instance is
+The display is not needed for these tests, because no hook draws anything, so instances are
 made with a NIL display rather than through MAKE-HEADLESS-COMPOSITOR, which would open a
 socket for a subject that never uses one."))
 
@@ -57,14 +60,16 @@ socket for a subject that never uses one."))
   (incf (recording-unlocks compositor)))
 
 (defun set-session-id (value)
-  "Set XDG_SESSION_ID to VALUE, or remove it when VALUE is NIL."
+  "Set the XDG_SESSION_ID environment variable to VALUE, or remove it when VALUE is NIL."
   (if value
       (setf (uiop:getenv "XDG_SESSION_ID") value)
       #+sbcl (sb-posix:unsetenv "XDG_SESSION_ID")
       #-sbcl (setf (uiop:getenv "XDG_SESSION_ID") "")))
 
 (defmacro with-session-id ((id) &body body)
-  "Run BODY with XDG_SESSION_ID set to ID (or removed for NIL), then restore it."
+  "Run BODY with XDG_SESSION_ID set to ID, or removed when ID is NIL, then restore it.
+
+ID is evaluated first.  Returns the value of the last form in BODY."
   `(let ((previous (uiop:getenv "XDG_SESSION_ID")))
      (unwind-protect
           (progn
@@ -75,7 +80,10 @@ socket for a subject that never uses one."))
 (defparameter *session-path* "/org/freedesktop/login1/session/_9")
 
 (defun logind-head (&key unix-fd)
-  "The broker's answers to the handshake, Hello, GetSession and the three AddMatch calls."
+  "The broker's answers to the handshake, Hello, GetSession and the three AddMatch calls.
+
+UNIX-FD true adds the reply to NEGOTIATE_UNIX_FD, so the connection can carry descriptors.
+Returns the concatenated octets."
   (concatenate '(vector (unsigned-byte 8))
                (auth-ok)
                (if unix-fd
@@ -88,7 +96,7 @@ socket for a subject that never uses one."))
                (reply-message 5 5)))
 
 (defun inhibit-reply (serial)
-  "The broker's answer to the SERIAL-th Inhibit call.
+  "The broker's answer to the SERIAL-th Inhibit call, as octets.
 
 The body names descriptor zero; the descriptor itself is written with the octets by
 WRITE-MESSAGE-WITH-FDS, because a message's control data is not part of its encoding."
@@ -101,12 +109,13 @@ WRITE-MESSAGE-WITH-FDS, because a message's control data is not part of its enco
       (write-octets fd octets)))
 
 (defmacro with-holding-logind ((monitor compositor hold &rest extra) &body body)
-  "A monitor on a broker that passes descriptors, holding HOLD as its sleep inhibitor.
+  "Run BODY with MONITOR on a descriptor-passing broker whose sleep inhibitor is HOLD.
 
-The broker negotiates descriptor passing and answers the Inhibit call with HOLD, a socket
-pair's end the caller owns.  EXTRA is written after that reply, so a test names only the
-signals it is about.  The connection, the broker and both pair ends are closed on the way
-out."
+MONITOR and COMPOSITOR are bound to the monitor and to a recording compositor.  The broker
+negotiates descriptor passing and answers the Inhibit call with HOLD, one end of a socket
+pair the caller owns.  EXTRA holds further octets to write after that reply, so a test
+names only the signals it is about.  The connection, the broker and both pair ends are
+closed on the way out.  Returns the value of the last form in BODY."
   (let ((other (gensym "HOLD-OTHER")))
     `(multiple-value-bind (client broker) (ffi:make-socket-pair)
        (multiple-value-bind (,hold ,other) (ffi:make-socket-pair)
@@ -129,15 +138,17 @@ out."
 
 (defun logind-script (&rest extra)
   "The broker's answers to the handshake, Hello, GetSession and three AddMatch calls,
-followed by EXTRA."
+followed by EXTRA.
+
+Returns the concatenated octets."
   (apply #'concatenate '(vector (unsigned-byte 8)) (logind-head) extra))
 
 (defmacro with-scripted-logind ((monitor compositor &rest extra) &body body)
-  "Open a monitor on a scripted bus around a RECORDING-COMPOSITOR.
+  "Run BODY with MONITOR on a scripted bus and COMPOSITOR bound to a recording compositor.
 
 The script is the standard subscription followed by EXTRA, so a test names only the
 signals it is about.  The connection, the monitor and the broker's end are all closed on
-the way out."
+the way out.  Returns the value of the last form in BODY."
   `(multiple-value-bind (client broker) (ffi:make-socket-pair)
      (unwind-protect
           (let ((connection nil) (,monitor nil))
@@ -153,6 +164,8 @@ the way out."
 ;;; ---------------------------------------------------------------------------
 ;;; The subscription
 ;;; ---------------------------------------------------------------------------
+;;; Opening a monitor from the session id in the environment, and the cases where that
+;;; yields nothing: no session, a connector asked for the wrong bus, no bus at all.
 
 (deftest the-session-is-found-through-the-environment
   (with-session-id ("9")
@@ -223,6 +236,8 @@ the way out."
 ;;; ---------------------------------------------------------------------------
 ;;; The signals
 ;;; ---------------------------------------------------------------------------
+;;; What each of the three subscribed signals asks of the compositor, that another signal
+;;; does nothing, and that a bus which closes or a monitor closed twice behaves quietly.
 
 (deftest prepare-for-sleep-is-a-boolean-hook
   (with-session-id ("9")
@@ -304,7 +319,7 @@ the way out."
 ;;; waits.  The monitor takes one when it opens because a hold has to exist before the
 ;;; sleep starts, so these tests are about when it is closed: a lock that is coming keeps
 ;;; it, a lock that is already there or that cannot start does not, the locked frame
-;;; releases it, and a frame that never arrives is given up on.
+;;; releases it, and a frame that never arrives is given up on once the grace period passes.
 
 (deftest a-monitor-holds-a-sleep-from-the-moment-it-opens
   (with-session-id ("9")
@@ -356,7 +371,7 @@ the way out."
          (signal-message 7 "/org/freedesktop/login1"
                          "org.freedesktop.login1.Manager" "PrepareForSleep"
                          :signature "b" :arguments '(t)))
-      ;; The recording compositor answers NIL for the start: nothing is going to lock.
+      ;; The recording compositor answers NIL for the sleep start, so nothing will lock.
       (let ((held (cf:logind-monitor-inhibit-fd monitor)))
         (cf:poll-logind-monitor monitor)
         (ok (not (ffi:fd-open-p held))

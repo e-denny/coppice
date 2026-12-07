@@ -4,8 +4,9 @@
 ;;;; The popup gate: a real libwayland client opens menus on our compositor.
 ;;;;
 ;;;; Run by scripts/popup-gate.sh, which compiles tests/c-client/wayland-popup-client.c
-;;;; against xdg-shell generated from our vendored XML.  The client is the peer,
-;;;; not the product.
+;;;; against xdg-shell generated from our vendored XML.  The client is the peer, not the
+;;;; product: it speaks the protocol through its own generated bindings, so what it gets
+;;;; back is evidence about the compositor rather than about a private test path.
 ;;;;
 ;;;; What is asserted, and why each assertion is a real one:
 ;;;;
@@ -32,19 +33,23 @@
 ;;;;                                                          that swallowed its own
 ;;;;                                                          dismissal click.
 ;;;;
-;;;; The output is deliberately small (320x240) compared with the window (300x200),
-;;;; because that is what makes the second menu need constraining at all.
+;;;; The output is deliberately small (320x240) against the window (300x200): a menu
+;;;; anchored at the window's bottom-right corner only needs constraining when the output
+;;;; is barely larger than the window.
 
 (asdf:load-system "cl-compositor-framework")
 
 (in-package #:cl-user)
 
-(defparameter *background* #xFF000000 "Opaque black: nothing drawn there.")
-(defparameter *window-colour* #xFF3C8C3C "The toplevel's buffer.")
-(defparameter *popup-colour* #xFFCC33CC "The popup's buffer.")
+(defparameter *background* #xFF000000 "Opaque black: the colour of every uncovered pixel.")
+(defparameter *window-colour* #xFF3C8C3C "The colour of the toplevel's buffer.")
+(defparameter *popup-colour* #xFFCC33CC "The colour of the popup's buffer.")
 
 (defvar *failures* 0)
 
+;; The gate's assertion: print the control and its arguments, count a failure rather than
+;; signalling it so one broken check does not hide the rest, and return VALUE so a check
+;; can guard the checks that depend on it.
 (defun check (value control &rest arguments)
   (if value
       (format t "  ok   ~?~%" control arguments)
@@ -53,7 +58,12 @@
   value)
 
 (defun pump (compositor seconds)
-  "Run the compositor's reactor for SECONDS of wall-clock time."
+  "Run the compositor's reactor for SECONDS of wall-clock time.
+
+COMPOSITOR supplies the display.  Each cycle dispatches client requests and flushes the
+events the compositor queued, so a check that follows a client action pumps first;
+sleeping would leave those events unflushed.  SECONDS is wall-clock time, not a count of
+cycles, so a loaded machine simply gets fewer of them.  Returns no value."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
         (display (cf:compositor-display compositor)))
@@ -61,7 +71,12 @@
           do (wayland.server:run-once display :timeout 0.01))))
 
 (defun pump-until (compositor predicate seconds)
-  "Pump until PREDICATE is true, or SECONDS pass; returns the predicate's value."
+  "Pump until PREDICATE is true, or SECONDS pass.
+
+COMPOSITOR supplies the display; PREDICATE is called once before the first cycle and
+again after every cycle, and SECONDS bounds the wall-clock time spent waiting.  Returns
+PREDICATE's first true value, which is normally the object the caller is waiting for, or
+NIL when the deadline comes first."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second)))
         (display (cf:compositor-display compositor)))
@@ -73,16 +88,27 @@
         (wayland.server:run-once display :timeout 0.01)))))
 
 (defun resources-of-type (compositor type)
-  "Every live RESOURCE of TYPE across the compositor's clients, newest first."
+  "Every live RESOURCE of TYPE across the compositor's clients, newest first.
+
+COMPOSITOR supplies the display; TYPE is a resource class such as
+'wayland.server:xdg-popup.  A client's own resources are newest first and the clients are
+appended in the display's order, so a caller's first match is the newest on its client.
+Returns the matching resources as a list."
   (loop for client in (wayland.server:display-clients (cf:compositor-display compositor))
         append (remove-if-not (lambda (resource) (typep resource type))
                               (wayland.server:client-resources client))))
 
 (defun live-popups (compositor)
-  "The client's popups that have not been dismissed, newest first."
+  "The compositor's popups that have not been dismissed, newest first.
+
+COMPOSITOR supplies the display.  A dismissed popup keeps its protocol resource until its
+client destroys it, so the dismissal flag, and not the resource's existence, is what
+separates the open menu from the closed one."
   (remove-if #'wayland.server:xdg-popup-dismissed-p
              (resources-of-type compositor 'wayland.server:xdg-popup)))
 
+;; A full press and release at (X, Y), followed by a short pump so the client has the
+;; events and the compositor has reacted before the caller looks at the result.
 (defun click (compositor x y &key (button :left))
   (cf:inject-pointer-motion compositor x y)
   (cf:inject-pointer-button compositor button :pressed)
@@ -102,8 +128,8 @@
          (format t "client: ~A~%" client)
          (setf process (sb-ext:run-program client nil :wait nil :output t :error t))
 
-         ;; 1. The window maps and is drawn where the framework places the first
-         ;;    window: (0, 0) of the cascade.
+         ;; 1. The window maps, and is drawn where the framework places the first window:
+         ;;    (0, 0) of the cascade.
          (check (pump-until compositor
                             (lambda ()
                               (let ((toplevel (first (resources-of-type
@@ -118,10 +144,9 @@
          (check (= *background* (cf:frame-pixel compositor 310 230))
                 "and nothing is drawn outside it")
 
-         ;; 2. A press inside the window opens the first menu.  Its positioner
-         ;;    anchors at (10 10 20 20) with bottom-right anchor and gravity, so
-         ;;    the popup belongs at (30, 30) -- and it fits, so no constraint
-         ;;    adjustment should move it.
+         ;; 2. A press inside the window opens the first menu.  Its positioner anchors at
+         ;;    (10 10 20 20) with bottom-right anchor and gravity, so the popup belongs at
+         ;;    (30, 30) -- and it fits the output, so no constraint adjustment moves it.
          (click compositor 50 50)
          (let ((popup (pump-until compositor
                                   (lambda ()
@@ -152,7 +177,8 @@
                        (cf:frame-pixel compositor 300 200))
                     "and so is everything past the window")
 
-             ;; 3. Escape: the grab consumes it and the client is told.
+             ;; 3. Escape: the grab consumes the key, so the client learns of the dismissal
+             ;;    through popup_done rather than through a key event.
              (cf:inject-key compositor "Escape" :pressed)
              (cf:inject-key compositor "Escape" :released)
              (check (pump-until compositor
@@ -166,9 +192,9 @@
                     "and the grab ended with it")))
 
          ;; 4. A second menu, anchored at the window's bottom-right corner.  At
-         ;;    (300, 200) plus 120x80 it would leave a 320x240 output, so the
-         ;;    compositor flips it: the anchor becomes top-right and the answer is
-         ;;    (170, 110).
+         ;;    (300, 200) the 120x80 menu would reach past the right and bottom edges of
+         ;;    the 320x240 output, so the compositor flips it inside: the anchor becomes
+         ;;    top-right and the answer is (170, 110).
          (pump-until compositor (lambda () (null (live-popups compositor))) 10)
          (click compositor 60 60)
          (let ((popup (pump-until compositor
@@ -190,8 +216,8 @@
              (check (= *background* (cf:frame-pixel compositor 305 205))
                     "and the requested place -- past the output's corner -- is empty")
 
-             ;; 5. A press outside the menu dismisses it, and is swallowed: the
-             ;;    client must not see a click for a menu that has already closed.
+             ;; 5. A press outside the menu dismisses it and is swallowed: the client must
+             ;;    not see a click for a menu that has already closed.
              (click compositor 250 20)
              (check (pump-until compositor
                                 (lambda () (wayland.server:xdg-popup-dismissed-p popup))
@@ -217,9 +243,9 @@
 ;;; The manual demo's mode: --follow-pointer
 ;;;
 ;;; scripts/popup-demo.sh launches the same client with --follow-pointer, so the menu
-;;; appears where it was clicked instead of at one of the two fixed anchors.  That is
-;;; a different code path in the client (a 1x1 anchor rectangle at the pointer), and
-;;; it is the one a person sees, so it is checked here rather than trusted.
+;;; appears where it was clicked instead of at one of the two fixed anchors.  That is a
+;;; different code path in the client (a 1x1 anchor rectangle at the pointer) and the
+;;; path a person sees, so it is checked here rather than trusted.
 ;;; ---------------------------------------------------------------------------
 
 (let* ((client (or (uiop:getenv "POPUP_CLIENT")
@@ -242,8 +268,8 @@
                             20)
                 "the follow-pointer client's window mapped")
          (pump compositor 0.2)
-         ;; Well away from every corner, so nothing about this depends on the output's
-         ;; edges: the menu must land on the click.
+         ;; Well away from every corner, so nothing here depends on the output's edges:
+         ;; the menu must land on the click itself.
          (click compositor 77 63)
          (let ((popup (pump-until compositor
                                   (lambda ()
@@ -258,7 +284,7 @@
                     '(78 64 120 80) (wayland.server:xdg-popup-geometry popup))
              (pump compositor 0.2)
              ;; Away from the pointer, which draws its own cursor over the menu at
-             ;; (77, 63): the point here is the *popup's* pixels, not the arrow's.
+             ;; (77, 63): the assertion is about the *popup's* pixels, not the arrow's.
              (check (= *popup-colour* (cf:frame-pixel compositor 150 100))
                     "its pixels are drawn at the click's menu (150, 100)")
              (cf:inject-key compositor "Escape" :pressed)

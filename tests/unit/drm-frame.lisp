@@ -1,12 +1,12 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The frame that goes into the scanout: a padded pitch, and the cursor in it (D58).
+;;;; The frame that goes into the scanout: a padded pitch, and the cursor in it.
 ;;;;
 ;;;; No card is opened here.  A dumb buffer is a width, a height, a pitch and a
 ;;;; mapping, and the only thing about it that the renderer reads is the pitch -- so
 ;;;; these tests build one over a memfd, deliberately *padded*, and check the two
-;;;; claims the slice makes:
+;;;; claims that makes:
 ;;;;
 ;;;;   * the picture is the same whatever the pitch, so a driver that pads is not a
 ;;;;     driver that shears;
@@ -14,8 +14,8 @@
 ;;;;     cursor in the scanout" means -- there is no cursor plane in this design.
 ;;;;
 ;;;; And the negatives: nothing outside the buffer's own rows is written (padding is
-;;;; somebody else's memory in principle, and D55's fill-rect bug was a write before a
-;;;; mapping), and a damaged frame does not repaint what it did not damage (D50).
+;;;; somebody else's memory in principle, and a fill-rectangle bug once wrote in front
+;;;; of a mapping), and a damaged frame does not repaint what it did not damage.
 
 (in-package #:cl-user)
 
@@ -27,18 +27,20 @@
                     (#:pix #:cf.render.pixman)
                     (#:scene #:cf.scene))
   (:documentation "Rendering a scene -- cursor included -- into a padded scanout
-buffer (D58)."))
+buffer."))
 
 (in-package #:wayland.test.drm-frame)
 
 ;;; ---------------------------------------------------------------------------
-;;; A buffer with a padded pitch, over memory we own
+;;; A buffer with a padded pitch, over memory the test owns
 ;;; ---------------------------------------------------------------------------
 
 (defstruct (mapping (:constructor %make-mapping))
   pointer fd size)
 
 (defun make-mapping (size)
+  ;; The descriptor is closed as soon as the mapping exists: the map keeps the memory
+  ;; alive, and nothing else here has a use for the fd.
   (let ((fd (ffi:memfd-create "cl-wayland-scanout-test")))
     (unwind-protect
          (progn
@@ -48,16 +50,20 @@ buffer (D58)."))
       (ffi:close-fd fd))))
 
 (defun free-mapping (mapping)
+  ;; The null pointer is what marks a mapping as already unmapped, so a second call is
+  ;; harmless.
   (unless (cffi:null-pointer-p (mapping-pointer mapping))
     (ffi:unmap-file (mapping-pointer mapping) (mapping-size mapping))
     (setf (mapping-pointer mapping) (cffi:null-pointer))))
 
 (defun make-scanout-buffer (width height padding)
-  "A DUMB-BUFFER over a memfd, with PADDING bytes at the end of every row.
+  "Return a dumb buffer of WIDTH x HEIGHT device pixels over a memfd, with PADDING
+bytes at the end of every row.
 
-A real dumb buffer comes from the driver; nothing in the renderer looks at the
-device, so a buffer with no device is the honest fake -- and the padding is the
-point, because the driver is allowed to pad even where this card does not."
+A real dumb buffer comes from the driver, but nothing in the renderer looks at the
+device, so a buffer with no device is the honest fake.  The padding is the point:
+the driver is allowed to pad rows even where this card does not pad them.  Returns
+the buffer, its mapping and its pitch as three values."
   (let* ((pitch (+ (* width 4) padding))
          (mapping (make-mapping (* pitch height)))
          (buffer (make-instance 'drm:dumb-buffer
@@ -70,12 +76,17 @@ point, because the driver is allowed to pad even where this card does not."
     (values buffer mapping pitch)))
 
 (defmacro with-scanout-buffer ((buffer mapping pitch width height &key (padding 64)) &body body)
+  ;; The mapping is freed whether BODY returns or unwinds, so a failing assertion leaves
+  ;; no mapping behind.
   `(multiple-value-bind (,buffer ,mapping ,pitch)
        (make-scanout-buffer ,width ,height ,padding)
      (unwind-protect (progn ,@body)
        (free-mapping ,mapping))))
 
 (defun sentinel (mapping)
+  ;; The byte itself is arbitrary; what matters is that every byte is written before the
+  ;; frame, so a later read of the padding, the tail or the far side of the damage tells
+  ;; a byte the frame wrote from one it left alone.
   (loop for index below (mapping-size mapping)
         do (setf (cffi:mem-aref (mapping-pointer mapping) :unsigned-char index) #x5A)))
 
@@ -88,6 +99,8 @@ point, because the driver is allowed to pad even where this card does not."
     (ok (not (cffi:null-pointer-p (drm:dumb-buffer-mapping buffer))))))
 
 (defun scene-with-cursor (width height &key (x 40) (y 24) (scale 1))
+  ;; WIDTH, HEIGHT, X and Y are layout coordinates, so SCALE 2 puts the pointer at twice
+  ;; its X and Y on device pixels; the cursor node keeps the scene's built-in arrow.
   (let ((scene (scene:make-scene width height :scale scale)))
     (setf (scene:scene-cursor-visible-p scene) t)
     (scene:set-node-position (scene:scene-cursor scene) x y)
@@ -129,9 +142,9 @@ point, because the driver is allowed to pad even where this card does not."
 
 (deftest the-cursor-lands-where-the-scene-put-it
   ;; The pointer is drawn by the scene, last, into the scanout mapping.  So after a
-  ;; full frame, the pixels the built-in arrow covers are not the background, they are
-  ;; inside the 16x16 box the scene positioned, and a pixel well away from the
-  ;; pointer is still the background.
+  ;; full frame the pixels the built-in arrow covers are not the background but the
+  ;; pointer's own colour, all of them inside the 16x16 box the scene positioned, while a
+  ;; pixel well away from the pointer is still the background.
   (with-scanout-buffer (buffer mapping pitch 64 40 :padding 16)
     (let* ((scene (scene-with-cursor 64 40 :x 20 :y 10))
            (inside 0))
@@ -148,10 +161,10 @@ point, because the driver is allowed to pad even where this card does not."
           "a pixel away from the pointer is still the background"))))
 
 (deftest the-cursor-is-drawn-last-and-at-device-scale
-  ;; At scale 2 the same scene puts a 32x32 arrow on device pixels.  That is the
-  ;; compositor's existing rule (D40); what this asserts is that it survives the trip
-  ;; into a scanout buffer, because the cursor is not a separate plane with its own
-  ;; scale setting.
+  ;; At scale 2 the same scene puts a 32x32 arrow on device pixels.  Scaling the cursor
+  ;; by the output's scale is the compositor's rule; what this asserts is that it
+  ;; survives the trip into a scanout buffer, because the cursor is not a separate plane
+  ;; with its own scale setting.
   (with-scanout-buffer (buffer mapping pitch 64 40 :padding 16)
     (let* ((scene (scene-with-cursor 32 20 :x 5 :y 5 :scale 2))
            (painted 0))
@@ -170,7 +183,7 @@ point, because the driver is allowed to pad even where this card does not."
 ;;; ---------------------------------------------------------------------------
 
 (deftest the-padding-and-the-tail-are-untouched
-  ;; Padding is not ours to write, and neither is anything past the last row.  The
+  ;; Padding is not the frame's to write, and neither is anything past the last row.  The
   ;; cursor is put at the bottom-right corner so that the frame's most extreme write
   ;; is the one being tested.
   (with-scanout-buffer (buffer mapping pitch 64 40 :padding 16)
@@ -192,8 +205,8 @@ point, because the driver is allowed to pad even where this card does not."
 
 (deftest a-damaged-frame-repaints-only-its-damage
   ;; A damaged frame does not paint the background, or buffer age stops meaning
-  ;; anything (D50).  Sentinel everywhere, damage a 8x8 rectangle, and check that the
-  ;; write stayed inside it -- with the cursor parked far away.
+  ;; anything.  Sentinel everywhere, damage an 8x8 rectangle, and check that the write
+  ;; stayed inside it -- with the cursor parked far away.
   (with-scanout-buffer (buffer mapping pitch 64 40 :padding 16)
     (let ((scene (scene-with-cursor 64 40 :x 56 :y 32))
           (damage (render:make-region)))

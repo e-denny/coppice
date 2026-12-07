@@ -4,11 +4,11 @@
 ;;;; Server tests: a real socket in a real directory, a real client on the other
 ;;;; end, and raw messages where a test needs to break the protocol on purpose.
 ;;;;
-;;;; Two ends of our own stack in one image need a pump, because neither side may
+;;;; Two ends of the same stack in one image need a pump, because neither side may
 ;;;; block: the client's reactor gets a 1 ms repeating timer that runs one server
 ;;;; cycle, so an ordinary (ROUNDTRIP CLIENT) drives both.  That is a test
 ;;;; arrangement, not the compositor's design -- the server itself has one loop
-;;;; and no threads (D9).
+;;;; and no threads.
 
 (in-package #:cl-user)
 
@@ -21,38 +21,57 @@
                     (#:wire #:wayland.wire)
                     (#:reactor #:wayland.reactor)
                     (#:wp #:wayland.protocol))
-  (:documentation "Tests for wayland.server: socket, accept, ids, dispatch, teardown."))
+  (:documentation
+   "Tests for wayland.server: the socket, accepting clients, object ids, dispatch
+and teardown."))
 
 (in-package #:wayland.test.server)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test needs a directory of its own and a display bound to a name inside it.
+;; These forms make that the first line of a test and take it apart afterwards, so
+;; no test has to remember the order.
 
+;; Distinguishes two test directories made in the same second, so a parallel run
+;; cannot hand both of them the same name.
 (defvar *directory-counter* 0)
 
 (defun make-test-directory ()
-  "A private directory to put a socket in, the way $XDG_RUNTIME_DIR is private."
+  "Create a private directory to hold a socket, the way $XDG_RUNTIME_DIR is private.
+
+Returns the path with its trailing slash.  The name carries the time and the
+counter, and the mode is 0700 so only this user may connect."
   (let ((path (format nil "/tmp/cl-wayland-server-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
     (ffi:chmod-path (string-right-trim "/" path) #o700)
     path))
 
+;; Removing a directory that still holds a socket or a lock file would hide the
+;; leak the test was meant to catch, so only the empty case is handled.
 (defun clean-test-directory (directory)
   (handler-case (uiop:delete-empty-directory directory)
     (error () nil)))
 
 (defmacro with-directory ((directory) &body body)
-  "A private directory, and a quiet server: connect/disconnect chatter at :info
-would drown a test run, and the assertions are the evidence."
+  "Run BODY with DIRECTORY bound to a fresh private directory and a quiet server.
+
+The server logs at :warn for the duration: connect and disconnect chatter at :info
+would drown a test run, and the assertions are the evidence.  The directory is
+removed afterwards."
   `(let ((,directory (make-test-directory))
          (srv:*log-level* :warn))
      (unwind-protect (locally ,@body)
        (clean-test-directory ,directory))))
 
 (defmacro with-display ((display &rest arguments) &body body)
-  "A bare display: socket and accept loop, no globals."
+  "Run BODY with DISPLAY bound to a bare display: a socket and an accept loop, with
+no globals.
+
+ARGUMENTS are passed on to MAKE-DISPLAY, and the display is closed afterwards."
   `(with-directory (directory)
      (let ((,display (srv:make-display :display-name "test-0"
                                        :runtime-dir directory
@@ -61,7 +80,11 @@ would drown a test run, and the assertions are the evidence."
          (srv:close-display ,display)))))
 
 (defmacro with-demo ((display &rest arguments) &body body)
-  "The demo display: wl_compositor and wl_output."
+  "Run BODY with DISPLAY bound to the demo display, which offers wl_compositor and
+wl_output.
+
+ARGUMENTS are passed on to MAKE-DEMO-DISPLAY, and the display is closed
+afterwards."
   `(with-directory (directory)
      (let ((,display (srv:make-demo-display :display-name "test-0"
                                             :runtime-dir directory
@@ -70,7 +93,12 @@ would drown a test run, and the assertions are the evidence."
          (srv:close-display ,display)))))
 
 (defmacro with-loopback ((client display) &body body)
-  "CLIENT connected to DISPLAY, with DISPLAY pumped from CLIENT's reactor."
+  "Run BODY with CLIENT connected to DISPLAY and DISPLAY pumped from CLIENT's own
+reactor.
+
+A 1 ms repeating timer runs one server cycle, so a call on CLIENT that waits for
+the server -- ROUNDTRIP, for instance -- drives both ends.  The timer is cancelled
+and the client disconnected afterwards."
   (let ((reactor (gensym "REACTOR")) (timer (gensym "TIMER")))
     `(let* ((,client (wc:connect :path (srv:display-socket-path ,display)))
             (,reactor (wc:display-reactor ,client))
@@ -87,28 +115,46 @@ would drown a test run, and the assertions are the evidence."
 ;;; ---------------------------------------------------------------------------
 ;;; Pumps and raw clients
 ;;; ---------------------------------------------------------------------------
+;;
+;; Moving bytes by hand: cycles on the server, a peer with no protocol code at all,
+;; and the reading side that decodes what came back.
 
 (defun run-server (display &key (cycles 8) (timeout 0.01))
-  "Give DISPLAY a few cycles.  Level-triggered epoll means nothing is lost."
+  "Run CYCLES server cycles on DISPLAY, each waiting at most TIMEOUT seconds.
+
+A short cycle count is enough to drain the work queued so far: epoll is
+level-triggered, so whatever one cycle misses is ready for the next."
   (loop repeat cycles do (srv:run-once display :timeout timeout)))
 
 (defun raw-connect (display)
-  "A connection with no protocol code at all, so a test can write anything."
+  "Connect to DISPLAY over a bare socket that carries no protocol code, so a test
+can write anything on it.
+
+The server is given one cycle to accept, so the new client is in
+DISPLAY-CLIENTS when this returns.  Returns the descriptor, which the caller
+closes."
   (let ((fd (ffi:connect-unix-socket (srv:display-socket-path display))))
     (run-server display)
     fd))
 
+;; Every test here connects one peer, so the first client is also the only one;
+;; a test that holds a raw socket and wants the server's view of it uses this.
 (defun only-client (display)
   (first (srv:display-clients display)))
 
 (defun send-message (fd object-id opcode &optional writer)
-  "Write one message, with WRITER filling in the arguments."
+  "Send one message with OPCODE on OBJECT-ID over FD.
+
+WRITER, when non-NIL, is called with the message buffer after the header so it
+can write the arguments.  Returns the value of the flush."
   (let ((buffer (wire:make-message-buffer)))
     (let ((start (wire:begin-message buffer object-id opcode)))
       (when writer (funcall writer buffer))
       (wire:end-message buffer start))
     (io:flush-buffer fd buffer)))
 
+;; Read what is available on FD without blocking, and close the descriptors that
+;; came with it: a test that does not look at them must not leak one.
 (defun receive-octets (fd &key (size 8192))
   (let ((octets (make-array size :element-type '(unsigned-byte 8))))
     (multiple-value-bind (count fds truncated-p eof-p)
@@ -118,7 +164,10 @@ would drown a test run, and the assertions are the evidence."
       (values (subseq octets 0 count) eof-p))))
 
 (defun parse-messages (octets)
-  "Every complete message in OCTETS, as (object-id opcode reader)."
+  "Return every complete message in OCTETS, as a list of (object-id opcode reader).
+
+An incomplete message at the end is dropped rather than buffered, so a caller that
+can be cut mid-message has to keep the tail octets itself."
   (let ((messages '())
         (start 0))
     (loop
@@ -134,7 +183,10 @@ would drown a test run, and the assertions are the evidence."
         (incf start size)))))
 
 (defun read-events (fd &key (timeout 0.5))
-  "Read until at least one whole message arrives, or TIMEOUT passes."
+  "Read FD until at least one whole message arrives, or TIMEOUT seconds pass.
+
+Returns the list of messages, which may be NIL when TIMEOUT passes or the peer
+closes before a whole message arrives."
   (let ((deadline (+ (reactor:monotonic-now) timeout)))
     (loop
       (multiple-value-bind (octets eof-p) (receive-octets fd)
@@ -145,12 +197,15 @@ would drown a test run, and the assertions are the evidence."
         (return nil)))))
 
 (defun fd-count ()
-  "Open descriptors of this process, which is how a leak shows up."
+  "Return how many descriptors this process has open, which is how a leak shows up."
   (length (directory (pathname "/proc/self/fd/*"))))
 
 (defun error-reply (events)
-  "The one wl_display.error in EVENTS as (object-id code message), after asserting
-that there is exactly one message and that it is an error."
+  "Decode the single wl_display.error in EVENTS as (object-id code message).
+
+Asserts that EVENTS holds exactly one message and that it is an error on
+wl_display, so a caller can compare the error's contents without repeating those
+two checks."
   (ok (= 1 (length events)) (format nil "exactly one reply expected, got ~D" (length events)))
   (destructuring-bind (id opcode reader) (first events)
     (ok (= 1 id) "wl_display.error arrives on object 1")
@@ -160,6 +215,10 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; The socket
 ;;; ---------------------------------------------------------------------------
+;;
+;; The socket file, the lock file and the accept path: the lock that makes a second
+;; server refuse the name, the credentials an accepted client brings, and the budget
+;; that keeps a connect storm from starving the clients already connected.
 
 (deftest socket-and-lock-exist-with-private-modes
   (with-display (display)
@@ -247,6 +306,10 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; Globals, bind, initial events
 ;;; ---------------------------------------------------------------------------
+;;
+;; wl_registry and the objects it hands out: the order globals are announced, the
+;; events a bound object sends before anything is asked of it, and the binds that
+;; must be refused.
 
 (deftest client-sees-globals-in-registration-order
   (with-demo (display)
@@ -313,7 +376,11 @@ that there is exactly one message and that it is an error."
             "done, scale, name and description are newer than version 1")))))
 
 (defmacro expect-bind-failure ((name interface version) display)
-  "Bind something invalid on a fresh client; the server must say so and hang up."
+  "Bind NAME as INTERFACE at VERSION on a fresh client of DISPLAY; the server must
+report an error and hang up.
+
+Asserts that the client sees a WC:DISPLAY-ERROR and that DISPLAY keeps no client at
+all afterwards."
   `(with-loopback (fresh ,display)
      (let ((registry (wc:wl-display.get-registry fresh)))
        (wc:roundtrip fresh)
@@ -328,14 +395,14 @@ that there is exactly one message and that it is an error."
 
 (deftest bind-validates-what-the-client-asked-for
   (with-demo (display)
-    (expect-bind-failure (1 "wl_output" 1) display)       ; interface mismatch
+    (expect-bind-failure (1 "wl_output" 1) display)       ; the interface is wrong
     (expect-bind-failure (99 "wl_compositor" 1) display)  ; no such global
     ;; The server survived both: a fresh client still gets a roundtrip.
     (with-loopback (fresh display)
       (ok (wc:roundtrip fresh)))))
 
 (deftest a-version-above-the-globals-is-refused
-  ;; Our client clamps the version it asks for (docs/protocol-layer.md §6), so
+  ;; The client clamps the version it asks for (docs/protocol-layer.md §6), so
   ;; the only way to ask for something too new is to say it on the wire.
   (with-demo (display)
     (let ((fd (raw-connect display)))
@@ -388,6 +455,9 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; Ids, sync, delete_id
 ;;; ---------------------------------------------------------------------------
+;;
+;; The id space: sync and the two messages a client waits for, then the bookkeeping
+;; that lets a released id be used again.
 
 (deftest sync-answers-with-done-then-delete-id
   (with-demo (display)
@@ -458,6 +528,10 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; Dispatch failures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Requests that cannot be served -- an unknown object, an unknown opcode, a version
+;; above the one bound, a method nothing implements -- plus a destructor, which is
+;; served.  Each refusal is a wl_display.error naming the object the client used.
 
 (deftest an-unknown-object-id-is-invalid-object
   (with-demo (display)
@@ -556,6 +630,9 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; Teardown and hygiene
 ;;; ---------------------------------------------------------------------------
+;;
+;; How a client leaves: end of file, a message cut in half, a client that never
+;; reads, and the descriptor count across fifty connect/disconnect cycles.
 
 (deftest peer-eof-tears-the-client-down
   (with-demo (display)
@@ -629,9 +706,13 @@ that there is exactly one message and that it is an error."
 ;;; ---------------------------------------------------------------------------
 ;;; wl_shm: pools, buffers, and the numbers a client could otherwise abuse
 ;;; ---------------------------------------------------------------------------
+;;
+;; A pool is a mapping and a buffer is a window into it, so every number in these
+;; requests -- stride, offset, size, format -- is a chance to read memory the client
+;; does not own.  The tests below make the wrong request and read the answer.
 
 (defmacro with-shm-display ((display) &body body)
-  "A display offering wl_shm as well as the socket, for the pixel tests."
+  "Run BODY with DISPLAY bound to a display offering wl_shm as well as the socket."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -640,6 +721,8 @@ that there is exactly one message and that it is an error."
                      :bind #'srv:send-shm-formats)
      (locally ,@body)))
 
+;; SEND-BIND writes wl_registry.bind for the global NAME at VERSION, claiming NEW-ID
+;; on the registry the client knows as REGISTRY-ID.
 (defun send-bind (socket registry-id name interface version new-id)
   (send-message socket registry-id 0
                 (lambda (buffer)
@@ -648,11 +731,15 @@ that there is exactly one message and that it is an error."
                   (wire:put-uint buffer version)
                   (wire:put-new-id buffer new-id))))
 
+;; SEND-GET-REGISTRY asks wl_display for a registry and claims REGISTRY-ID for it.
 (defun send-get-registry (socket registry-id)
   (send-message socket 1 1 (lambda (buffer) (wire:put-new-id buffer registry-id))))
 
 (defun bind-shm (display socket)
-  "get_registry then bind the wl_shm global as object 3; returns the socket."
+  "Run get_registry on SOCKET and bind the wl_shm global as object 3, discarding the
+events each step produces.
+
+DISPLAY supplies the server cycles.  Returns SOCKET, so a caller can use it inline."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the global announcement
@@ -661,6 +748,8 @@ that there is exactly one message and that it is an error."
   (read-events socket)                          ; the two format events
   socket)
 
+;; SEND-CREATE-POOL writes wl_shm.create_pool on the wl_shm object SHM-ID, with the
+;; descriptor and size the pool should have and POOL-ID as its new id.
 (defun send-create-pool (socket pool-id fd size &key (shm-id 3))
   (let ((buffer (wire:make-message-buffer)))
     (let ((start (wire:begin-message buffer shm-id 0)))
@@ -670,6 +759,8 @@ that there is exactly one message and that it is an error."
       (wire:end-message buffer start))
     (io:flush-buffer socket buffer)))
 
+;; SEND-CREATE-BUFFER writes wl_shm_pool.create_buffer on POOL-ID, claiming BUFFER-ID
+;; and describing the offset, size, stride and format the buffer should have.
 (defun send-create-buffer (socket pool-id buffer-id offset width height stride format)
   (send-message socket pool-id 0
                 (lambda (buffer)
@@ -681,7 +772,10 @@ that there is exactly one message and that it is an error."
                   (wire:put-uint buffer format))))
 
 (defun make-pixels (width height colour)
-  "An image of solid COLOUR, as the client would have written it: ARGB8888."
+  "Return a WIDTH by HEIGHT image of solid COLOUR as a client writes one.
+
+The layout is ARGB8888 little-endian: four octets per pixel with the low byte
+first, so blue, green, red and alpha in memory order."
   (let* ((stride (* width 4))
          (octets (make-array (* stride height) :element-type '(unsigned-byte 8))))
     (dotimes (row height octets)
@@ -693,7 +787,10 @@ that there is exactly one message and that it is an error."
                 (aref octets (+ offset 3)) (ldb (byte 8 24) colour)))))))
 
 (defun make-client-pool (width height colour)
-  "A memfd holding a solid image; returns (values fd size)."
+  "Create a memfd holding a WIDTH by HEIGHT image of solid COLOUR.
+
+Returns (values FD SIZE).  FD is open and the caller closes it; SIZE is the byte
+length of the file, which is what a wl_shm pool is created with."
   (let* ((stride (* width 4))
          (size (* stride height))
          (fd (ffi:memfd-create "cl-wayland-shm-test")))
@@ -758,10 +855,12 @@ that there is exactly one message and that it is an error."
         (ffi:close-fd socket))))))
 
 (defun shm-attempt (display width height stride offset format &key (pool-size 128))
-  "Create a pool and an (often invalid) buffer; return the error code, or NIL.
+  "Create a pool of POOL-SIZE and a buffer of WIDTH, HEIGHT, STRIDE, OFFSET and
+FORMAT in it, then return the error code the server answers with.
 
-A top-level helper rather than a local one: the assertions read better without a
-nested flet, and the unwind-protect is easier to get right in one place."
+The buffer is often invalid on purpose, which is what the buffer-validation tests
+ask about.  A top-level helper rather than a local one: the assertions read better
+without a nested flet, and the unwind-protect is easier to get right in one place."
   (let ((socket (raw-connect display)))
     (unwind-protect
          (progn
@@ -918,15 +1017,17 @@ nested flet, and the unwind-protect is easier to get right in one place."
 ;;; xdg-shell: the toplevel handshake
 ;;;
 ;;; Raw messages again, for the same reason as the shm tests: only a client that
-;;; can make the *wrong* request can prove that we refuse it.  Opcodes used here
-;;; are the schema's: wl_compositor.create_surface 0, xdg_wm_base.get_xdg_surface
-;;; 2, .create_positioner 1, .destroy 0, .pong 3, xdg_surface.get_toplevel 1,
-;;; .ack_configure 4, .destroy 0, wl_surface.destroy 0, .attach 1, .damage 2,
-;;; .frame 3, .commit 6, xdg_toplevel.set_title 2, .set_app_id 3.
+;;; can make the *wrong* request can prove that the server refuses it.  Opcodes
+;;; used here are the schema's: wl_compositor.create_surface 0,
+;;; xdg_wm_base.get_xdg_surface 2, .create_positioner 1, .destroy 0, .pong 3,
+;;; xdg_surface.get_toplevel 1, .ack_configure 4, .destroy 0, wl_surface.destroy
+;;; 0, .attach 1, .damage 2, .frame 3, .commit 6, xdg_toplevel.set_title 2,
+;;; .set_app_id 3.
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-xdg-display ((display) &body body)
-  "A display offering wl_shm (global 1), wl_compositor (2) and xdg_wm_base (3)."
+  "Run BODY with DISPLAY bound to a display offering wl_shm (global 1),
+wl_compositor (2) and xdg_wm_base (3)."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -944,7 +1045,8 @@ nested flet, and the unwind-protect is easier to get right in one place."
      (locally ,@body)))
 
 (defun bind-xdg (display socket)
-  "get_registry (2), then bind wl_shm as 5, wl_compositor as 3, xdg_wm_base as 4."
+  "Run get_registry (registry 2), then bind wl_shm as 5, wl_compositor as 3 and
+xdg_wm_base as 4, discarding the events each step produces.  Returns SOCKET."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                          ; the three global announcements
@@ -956,11 +1058,14 @@ nested flet, and the unwind-protect is easier to get right in one place."
   socket)
 
 (defun server-object (display id)
-  "The resource the server holds for the client-chosen object id ID."
+  "Return the resource the server holds for the client-chosen object id ID.
+
+DISPLAY is the test display, whose one client owns every object id a test names."
   (wayland.object:object-table-ref (srv:client-objects (only-client display)) id))
 
 (defun make-toplevel (display socket)
-  "create_surface (10), get_xdg_surface (11), get_toplevel (12); nothing committed."
+  "Create wl_surface 10, xdg_surface 11 and xdg_toplevel 12 on SOCKET; nothing is
+committed, so no configure has been asked for."
   (send-message socket 3 0 (lambda (buffer) (wire:put-new-id buffer 10)))
   (send-message socket 4 2 (lambda (buffer)
                              (wire:put-new-id buffer 11)
@@ -969,16 +1074,21 @@ nested flet, and the unwind-protect is easier to get right in one place."
   (run-server display))
 
 (defun commit-surface (display socket &optional (surface-id 10))
-  "wl_surface.commit, then give the server the cycle it needs to answer it."
+  "Send wl_surface.commit on SURFACE-ID and give the server the cycle it needs to
+answer it."
   (send-message socket surface-id 6 nil)
   (run-server display))
 
+;; ACK-CONFIGURE answers the configure SERIAL on the xdg_surface SHELL-ID, which is
+;; what lets a client go on to commit.
 (defun ack-configure (socket serial &optional (shell-id 11))
   (send-message socket shell-id 4 (lambda (buffer) (wire:put-uint buffer serial))))
 
 (defun attach-buffer (socket buffer-id &optional (surface-id 10))
-  "wl_surface.attach is opcode 1: opcode 0 is destroy, which is how this test
-first proved that opcodes are worth looking up rather than assuming."
+  "Attach BUFFER-ID to SURFACE-ID with wl_surface.attach, which is opcode 1.
+
+Opcode 0 is destroy, which is why every opcode here is looked up rather than
+assumed.  A NIL BUFFER-ID is the detach that unmaps the surface."
   (send-message socket surface-id 1
                 (lambda (buffer)
                   (wire:put-object buffer buffer-id)
@@ -986,7 +1096,8 @@ first proved that opcodes are worth looking up rather than assuming."
                   (wire:put-int buffer 0))))
 
 (defun make-buffer-on-the-shm-global (display socket &key (pool-id 20) (buffer-id 21))
-  "A real 8x4 ARGB8888 buffer; the wl_shm global is object 5 (see BIND-XDG)."
+  "Create a real 8x4 ARGB8888 buffer on the wl_shm global -- object 5, see
+BIND-XDG -- as pool POOL-ID and buffer BUFFER-ID."
   (multiple-value-bind (fd size) (make-client-pool 8 4 #xFF00FF00)
     (send-create-pool socket pool-id fd size :shm-id 5)
     (run-server display)
@@ -995,7 +1106,11 @@ first proved that opcodes are worth looking up rather than assuming."
     (run-server display)))
 
 (defun read-configure (socket)
-  "Decode an initial configure pair; returns (values width height states serial)."
+  "Decode a toplevel configure and the surface configure that follows it.
+
+Returns (values WIDTH HEIGHT STATES SERIAL): the size and state array the toplevel
+was given, and the serial an ack must repeat.  Asserts that exactly two messages
+arrived, xdg_toplevel.configure on object 12 and xdg_surface.configure on 11."
   (let ((events (read-events socket)))
     (ok (= 2 (length events))
         (format nil "a toplevel configure and a surface configure, got ~D message~:P"
@@ -1156,9 +1271,9 @@ first proved that opcodes are worth looking up rather than assuming."
 
 (deftest a-request-with-no-method-is-an-implementation-error
   ;; wl_display.error.implementation is what the dispatch layer says when a request
-  ;; exists in the schema but nothing implements it on the object's class -- the
-  ;; honest "not built yet" (D9).  Every xdg-shell v1 request is implemented now, so
-  ;; the subject here is a bare resource class: a wl_output bound as SRV:RESOURCE
+  ;; exists in the schema but nothing implements it on the object's class: the
+  ;; honest "not built yet".  Every xdg-shell v1 request is implemented, so the
+  ;; subject here is a bare resource class -- a wl_output bound as SRV:RESOURCE
   ;; answers nothing, which is exactly the shape a half-written compositor has.
   (with-display (display)
     (srv:add-global display
@@ -1251,8 +1366,8 @@ first proved that opcodes are worth looking up rather than assuming."
              (bind-xdg display socket)
              (let* ((wm-base (server-object display 4))
                     (serial (srv:ping-xdg-wm-base wm-base)))
-               ;; The event is queued in our output buffer, not on the socket
-               ;; yet: nothing was dispatched, so no cycle flushed it.
+               ;; The event is queued in the server's output buffer, not on the
+               ;; socket yet: nothing was dispatched, so no cycle flushed it.
                (srv:flush-all display)
                (destructuring-bind (object-id opcode reader) (first (read-events socket))
                  (ok (= 4 object-id))
@@ -1264,6 +1379,7 @@ first proved that opcodes are worth looking up rather than assuming."
                (ok (null (srv:xdg-wm-base-pending-pings wm-base)))
                (ok (= 1 (srv:xdg-wm-base-pong-count wm-base)))))
         (ffi:close-fd socket)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; wl_seat, wl_pointer, wl_keyboard: the input protocol, and the descriptors it
 ;;; carries
@@ -1275,9 +1391,9 @@ first proved that opcodes are worth looking up rather than assuming."
 ;;; wl_keyboard.keymap 0, .enter 1, .leave 2, .key 3, .modifiers 4, .repeat_info 5;
 ;;; wl_seat.capabilities 0, .name 1.
 ;;;
-;;; The keymap the tests hand the seat is a literal, not cf.input's: this is a
-;;; wire test, and what matters is that the octets and the descriptor arrive, not
-;;; that the generator is good (the seat gate checks that with libxkbcommon).
+;;; The keymap these tests hand the seat is a literal, not one from cf.input: this
+;;; is a wire test, and what matters is that the octets and the descriptor arrive,
+;;; not that the generator is good (the seat gate checks that with libxkbcommon).
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *test-keymap*
@@ -1285,7 +1401,12 @@ first proved that opcodes are worth looking up rather than assuming."
   "A minimal keymap, sent verbatim so the test can compare octets.")
 
 (defmacro with-seat-display ((display &key (capabilities 3)) &body body)
-  "A display offering wl_shm (global 1), wl_compositor (2) and wl_seat (3)."
+  "Run BODY with DISPLAY bound to a display offering wl_shm (global 1),
+wl_compositor (2) and wl_seat (3).
+
+CAPABILITIES becomes the seat's capability bitmask, where 3 is pointer and
+keyboard.  The seat is named \"seat0\" and gets *TEST-KEYMAP* with a 25 Hz repeat
+rate and a 600 ms delay."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -1303,13 +1424,17 @@ first proved that opcodes are worth looking up rather than assuming."
        (locally ,@body))))
 
 (defun seat-of (display)
-  "The SEAT the test display offers (the global's data, found by interface)."
+  "Return the SEAT DISPLAY offers, which is the data of its wl_seat global.
+
+The seat is found by interface name, so the test does not depend on the global's
+number."
   (srv:global-data
    (find "wl_seat" (srv:display-globals display)
          :key #'srv:global-interface :test #'string=)))
 
 (defun bind-seat (display socket &key (version 4) (id 4))
-  "get_registry (2) and bind wl_seat as ID; returns the seat resource."
+  "Run get_registry (registry 2), bind wl_seat at VERSION as ID, and return the seat
+resource the server made."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)
@@ -1319,7 +1444,9 @@ first proved that opcodes are worth looking up rather than assuming."
   (server-object display id))
 
 (defun receive-octets/keep-fds (fd &key (size 8192))
-  "RECEIVE-OCTETS, but handing back the descriptors instead of closing them."
+  "RECEIVE-OCTETS, but handing the descriptors back instead of closing them.
+
+Returns (values OCTETS FDS EOF-P); the caller closes FDS."
   (let ((octets (make-array size :element-type '(unsigned-byte 8))))
     (multiple-value-bind (count fds truncated-p eof-p)
         (ffi:receive-with-ancillary fd octets 0 size :fds-max 8)
@@ -1327,11 +1454,12 @@ first proved that opcodes are worth looking up rather than assuming."
       (values (subseq octets 0 count) fds eof-p))))
 
 (defun read-events-and-fds (fd &key (timeout 0.5))
-  "READ-EVENTS, plus the descriptors that arrived (in order, not closed).
+  "READ-EVENTS, plus the descriptors that arrived, in order and not closed.
 
+Returns (values MESSAGES FDS), with NIL MESSAGES when TIMEOUT seconds pass first.
 Descriptors are attached to writes, not to messages, so the caller is told what
-arrived and which messages came with it; for one message carrying one keymap that
-is exactly enough."
+arrived rather than which message carried it; for one message carrying one keymap
+that is exactly enough."
   (let ((deadline (+ (reactor:monotonic-now) timeout))
         (fds '()))
     (loop
@@ -1344,7 +1472,9 @@ is exactly enough."
         (return (values nil fds))))))
 
 (defun fresh-surface (display socket &key (surface-id 6) (compositor-id 3))
-  "Bind wl_compositor and create one surface; returns the surface resource."
+  "Bind wl_compositor as COMPOSITOR-ID and create wl_surface SURFACE-ID on SOCKET.
+
+Returns the surface resource the server made."
   (send-bind socket 2 2 "wl_compositor" 1 compositor-id)
   (run-server display)
   (read-events socket)
@@ -1353,7 +1483,8 @@ is exactly enough."
   (server-object display surface-id))
 
 (defun keymap-octets (fd size)
-  "Map FD, copy SIZE octets and unmap: what a client does with a keymap event."
+  "Return the SIZE octets of FD, mapping and unmapping it as a client does with a
+keymap event."
   (let ((mapping (ffi:map-file fd size)))
     (unwind-protect (ffi:mapped-octets mapping 0 size)
       (ffi:unmap-file mapping size))))
@@ -1393,8 +1524,8 @@ is exactly enough."
                (destructuring-bind ((id1 op1 reader1) (id2 op2 reader2)) events
                  (ok (= 5 id1))
                  (ok (= 0 op1) "wl_keyboard.keymap is opcode 0")
-                 ;; The descriptor occupies no octets (D23): the reader holds
-                 ;; the format and then the size, and the fd arrives out of band.
+                 ;; The descriptor occupies no octets: the reader holds the format
+                 ;; and then the size, and the fd arrives out of band.
                  (let ((format (wire:read-uint reader1))
                        (size (wire:read-uint reader1)))
                    (ok (= 1 format) "xkb_v1")
@@ -1644,10 +1775,10 @@ is exactly enough."
 
 (deftest an-input-region-survives-being-destroyed-before-the-commit
   ;; weston's own clients do this: set_input_region, destroy the wl_region, then
-  ;; commit.  Reading the rectangles at commit time would read a region that no
-  ;; longer has any (found by weston-eventdemo, whose window became
+  ;; commit.  A compositor that read the rectangles at commit time would read a
+  ;; region that no longer holds any, which is how weston-eventdemo's window became
   ;; input-transparent at (0,0) -- an inset input region is exactly the shape of
-  ;; thing that bug turns into silence).
+  ;; thing that bug turns into silence.
   (with-seat-display (display)
     (let ((socket (raw-connect display)))
       (unwind-protect
@@ -1741,10 +1872,10 @@ is exactly enough."
 ;;; Serials and grab requests
 ;;; ---------------------------------------------------------------------------
 ;;
-;; A serial is a capability: it is meaningful only because *we* issued it in
-;; response to an input event.  These are the two halves of the rule -- is the
-;; number ours and recent, and is the asking surface the one the seat is on --
-;; which together decide whether an xdg_toplevel.move becomes a grab (D33).
+;; A serial is a capability: it is meaningful only because the compositor issued
+;; it, in response to an input event.  These are the two halves of the rule -- is
+;; the number the compositor's and recent, and is the asking surface the one the
+;; seat is on -- which together decide whether an xdg_toplevel.move becomes a grab.
 
 (deftest only-recent-serials-are-valid
   (with-seat-display (display)
@@ -1787,7 +1918,7 @@ is exactly enough."
 ;;;   * the positioner's *arithmetic*, as pure functions -- a flip that is one pixel
 ;;;     off is invisible in a screenshot and obvious in a number;
 ;;;   * the popup's state machine over raw messages -- only a client that can make
-;;;     the wrong request can prove that we refuse it.
+;;;     the wrong request can prove that the server refuses it.
 ;;;
 ;;; Opcodes used: wl_compositor.create_surface 0, xdg_wm_base.get_xdg_surface 2,
 ;;; .create_positioner 1, xdg_positioner.set_size 1, .set_anchor_rect 2,
@@ -1797,12 +1928,18 @@ is exactly enough."
 
 (defun test-rule (&key (width 100) (height 60) (rect '(10 20 30 40))
                        (anchor 8) (gravity 8) (adjustment 0) (offset '(0 0)))
-  "A positioner rule plist; the defaults are a 100x60 popup hung off a corner."
+  "Return a positioner rule plist for a popup WIDTH by HEIGHT.
+
+RECT is the anchor rectangle as (x y width height) and defaults to a 30x40
+rectangle at (10, 20); ANCHOR and GRAVITY are the xdg_positioner enum values,
+ADJUSTMENT is the constraint-adjustment bitmask and OFFSET is (x y).  The default
+anchor and gravity are the bottom-right corner, so the popup hangs off it."
   (list :width width :height height :anchor-rect rect :anchor anchor
         :gravity gravity :constraint adjustment :offset offset))
 
 (defmacro edges (form)
-  "The values FORM produces, as a list: (edges (f x)) is (multiple-value-list (f x))."
+  "Return every value FORM produces, as a list: (edges (f x)) is
+(multiple-value-list (f x))."
   `(multiple-value-list ,form))
 
 (deftest an-anchor-point-is-a-corner-an-edge-middle-or-the-centre
@@ -1820,9 +1957,9 @@ is exactly enough."
   (ok (equal '(40 60) (edges (srv:popup-position (test-rule) 8 8))))
   ;; Top-left gravity and anchor put the popup's bottom-right corner on it.
   (ok (equal '(-90 -40) (edges (srv:popup-position (test-rule) 5 5))))
-  ;; A gravity with no horizontal direction centres the popup on the anchor.
-  ;; Anchor bottom-right (40, 60); gravity `bottom' has no horizontal direction, so
-  ;; the popup is centred across and its bottom edge sits on the anchor: x = 40 - 50.
+  ;; A gravity with no horizontal direction centres the popup on the anchor: with
+  ;; the anchor at (40, 60) and bottom gravity, the popup is centred across and its
+  ;; bottom edge sits on the anchor, so x = 40 - 50.
   (ok (equal '(-10 60) (edges (srv:popup-position (test-rule) 8 2)))
       "bottom gravity: centred across, bottom edge on the anchor")
   ;; The offset is added after the gravity, which is what makes it an offset.
@@ -1875,9 +2012,11 @@ is exactly enough."
                                             (rect '(10 20 30 40))
                                             (anchor 8) (gravity 8)
                                             (adjustment 0) (offset '(0 0)))
-  "create_positioner (id), and fill it in: size, anchor rect, anchor, gravity,
-adjustment and offset.  WIDTH/RECT of NIL leave that rule unset (an incomplete
-positioner is the negative test)."
+  "Create positioner ID on SOCKET and fill it in: size, anchor rectangle, anchor,
+gravity, adjustment and offset.
+
+WIDTH or RECT of NIL leave that rule unset, which is how the negative tests build
+an incomplete positioner."
   (send-message socket 4 1 (lambda (buffer) (wire:put-new-id buffer id)))
   (run-server display)
   (when width
@@ -1896,9 +2035,11 @@ positioner is the negative test)."
   (run-server display))
 
 (defmacro with-popup-display ((display) &body body)
-  "A display offering wl_shm (global 1), wl_compositor (2), xdg_wm_base (3) and
-wl_seat (4).  The seat matters because a popup grab names one, and its serials are
-only valid because this display issued them."
+  "Run BODY with DISPLAY bound to a display offering wl_shm (global 1),
+wl_compositor (2), xdg_wm_base (3) and wl_seat (4).
+
+The seat matters because a popup grab names one, and its serials are valid only
+because this display issued them."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -1918,8 +2059,10 @@ only valid because this display issued them."
        (locally ,@body))))
 
 (defun bind-popup (display socket)
-  "get_registry (2), then bind wl_shm as 5, wl_compositor as 3, xdg_wm_base as 4 and
-wl_seat as 6: the same layout as WITH-XDG-DISPLAY plus a seat."
+  "Run get_registry (registry 2), then bind wl_shm as 5, wl_compositor as 3,
+xdg_wm_base as 4 and wl_seat as 6: the layout BIND-XDG makes, plus a seat.
+
+Returns SOCKET."
   (send-get-registry socket 2)
   (run-server display)
   (read-events socket)                                  ; four global announcements
@@ -1933,7 +2076,10 @@ wl_seat as 6: the same layout as WITH-XDG-DISPLAY plus a seat."
 
 (defun make-popup (display socket &key (surface 40) (shell 41) (popup 42)
                                  (parent 11) (positioner 30))
-  "A wl_surface, an xdg_surface and a popup role for it; nothing committed."
+  "Create wl_surface SURFACE, xdg_surface SHELL and the xdg_popup POPUP on SOCKET.
+
+The popup's parent is the xdg_surface PARENT and its positioner is POSITIONER.
+Nothing is committed, so no configure has been asked for."
   (send-message socket 3 0 (lambda (buffer) (wire:put-new-id buffer surface)))
   (send-message socket 4 2 (lambda (buffer)
                              (wire:put-new-id buffer shell)
@@ -1945,8 +2091,10 @@ wl_seat as 6: the same layout as WITH-XDG-DISPLAY plus a seat."
   (run-server display))
 
 (defun read-popup-configure (socket popup-id shell-id)
-  "Decode xdg_popup.configure + xdg_surface.configure.
-Returns (values x y width height serial)."
+  "Decode xdg_popup.configure and the xdg_surface.configure that follows it.
+
+Returns (values X Y WIDTH HEIGHT SERIAL).  Asserts that exactly two messages
+arrived and that they are on POPUP-ID and SHELL-ID."
   (let ((events (read-events socket)))
     (ok (= 2 (length events))
         (format nil "a popup configure and a surface configure, got ~D message~:P"
@@ -2001,7 +2149,7 @@ Returns (values x y width height serial)."
                             (srv:xdg-surface-pending-serials (server-object display 41)))
                      "the popup's serial waits for its ack")
                  ;; The rules were copied at get_popup, so reusing the positioner
-                 ;; now changes nothing about this popup.
+                 ;; afterwards changes nothing about this popup.
                  (send-message socket 30 1 (lambda (buffer)
                                             (wire:put-int buffer 10)
                                             (wire:put-int buffer 10)))
@@ -2301,15 +2449,16 @@ Returns (values x y width height serial)."
         (ffi:close-fd socket)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The client's list of what it created (D85)
+;;; The client's list of what it created
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; CLIENT-RESOURCES exists so TEARDOWN-CLIENT can destroy resources in reverse
-;; creation order, and it was append-only: DESTROY-RESOURCE unlinked the id, recycled
-;; it and told the client, and left the object in this list.  A wl_callback is created
-;; once per frame by every animating client, so the list grew at the frame rate -- 58 a
-;; second for four hours is 835,200 live objects that nothing would ever look at again.
-;; The first four-hour soak attempt died of it (it was the smaller of the two leaks).
+;; creation order, so it holds the client's live resources and nothing else:
+;; DESTROY-RESOURCE unlinks the id, recycles it, tells the client and takes the
+;; object back out of the list.  A list that kept destroyed objects grows at the
+;; frame rate -- a wl_callback is created once per frame by every animating client,
+;; and 58 a second for four hours is 835,200 live objects that nothing would ever
+;; look at again.  A four-hour soak finds two leaks, and this one is the smaller.
 
 (deftest a-destroyed-resource-leaves-the-clients-list
   (with-demo (display)
@@ -2344,14 +2493,15 @@ resources, not a history of everything it ever made")
         (ffi:close-fd socket)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; A configure flood is a resize that lags behind the hand (D130)
+;;; A configure flood is a resize that lags behind the hand
 ;;; ---------------------------------------------------------------------------
 
 (defun a-configure-shell (display)
-  "A client over a socket pair, a shell with a toplevel role, and the toplevel.
+  "Return (values CLIENT PEER-FD SHELL TOPLEVEL): a client over a socket pair, an
+xdg_surface with the toplevel role, and that toplevel.
 
-A socket pair rather than the display's own listener: what this asks is what the
-*shell* sends, and a real peer would only add a handshake to the question."
+A socket pair rather than the display's own listener, because what this asks is
+what the shell sends, and a real peer would only add a handshake to the question."
   (multiple-value-bind (server-fd peer-fd) (ffi:make-socket-pair)
     (let* ((client (make-instance 'srv:client :id 77 :display display :fd server-fd))
            (surface (make-instance 'cf:cf-surface :client client :id 21
@@ -2373,8 +2523,8 @@ A socket pair rather than the display's own listener: what this asks is what the
 (deftest a-resize-drag-sends-one-configure-per-cycle
   ;; A drag calls REQUEST-TOPLEVEL-SIZE once per motion event -- a thousand times a
   ;; second -- and each configure makes a client allocate a buffer the size of the
-  ;; window and redraw it.  The queue of sizes is why a resize catches up with the
-  ;; pointer only after the hand stops (D130).
+  ;; window and redraw it.  Keeping one pending size instead of sending each one is
+  ;; why a resize catches up with the pointer only after the hand stops.
   (with-display (display)
     (multiple-value-bind (client peer shell toplevel) (a-configure-shell display)
       (declare (ignore client))
@@ -2416,7 +2566,8 @@ A socket pair rather than the display's own listener: what this asks is what the
 ;;; ---------------------------------------------------------------------------
 
 (defmacro with-decoration-display ((display) &body body)
-  "A display offering wl_shm, wl_compositor, xdg_wm_base and the decoration manager."
+  "Run BODY with DISPLAY bound to a display offering wl_shm, wl_compositor,
+xdg_wm_base and the decoration manager."
   `(with-xdg-display (,display)
      (srv:add-global ,display
                      :interface "zxdg_decoration_manager_v1"
@@ -2425,20 +2576,24 @@ A socket pair rather than the display's own listener: what this asks is what the
      (locally ,@body)))
 
 (defun bind-decoration-manager (display socket)
-  "Bind the decoration manager (global 4) as object 6."
+  "Bind the decoration manager, global 4, as object 6 on SOCKET; returns SOCKET."
   (send-bind socket 2 4 "zxdg_decoration_manager_v1" 1 6)
   (run-server display)
   socket)
 
 (defun create-decoration (display socket &key (toplevel-id 12) (decoration-id 13))
-  "zxdg_decoration_manager_v1.get_toplevel_decoration for TOPLEVEL-ID."
+  "Ask the decoration manager (object 6) on SOCKET for a decoration on TOPLEVEL-ID.
+
+The new decoration object is DECORATION-ID."
   (send-message socket 6 1 (lambda (buffer)
                              (wire:put-new-id buffer decoration-id)
                              (wire:put-object buffer toplevel-id)))
   (run-server display))
 
 (defun decoration-mode-event (socket)
-  "Read one zxdg_toplevel_decoration_v1.configure and return its mode value."
+  "Read one zxdg_toplevel_decoration_v1.configure and return its mode.
+
+Asserts that exactly one message arrived and that it is the configure on object 13."
   (let ((events (read-events socket)))
     (ok (= 1 (length events))
         (format nil "one decoration configure expected, got ~D" (length events)))

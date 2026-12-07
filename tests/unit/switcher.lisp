@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; Switcher tests: the font, the overlay, and the state machine (D51).
+;;;; Switcher tests: the font, the overlay, and the state machine.
 ;;;;
 ;;;; Three levels, because three things can be wrong independently:
 ;;;;
@@ -12,9 +12,9 @@
 ;;;;   * the switcher -- what it lists, what Tab and Shift+Tab do, what releasing
 ;;;;     Alt does, and what cancels it.
 ;;;;
-;;;; The pixels are the gate's business (scripts/switcher-gate.lisp, clause 20):
-;;;; the gate draws a real overlay over real clients and reads it back.  Here the
-;;;; surfaces are made by hand, so a failing test names the rule that broke.
+;;;; The pixels belong to the gate in scripts/switcher-gate.lisp: it draws a real
+;;;; overlay over real clients and reads the frame back.  Here the surfaces are
+;;;; made by hand, so a failing test names the rule that broke.
 
 (in-package #:cl-user)
 
@@ -26,13 +26,15 @@
                     (#:headless #:cf.backend.headless)
                     (#:input #:cf.input)
                     (#:srv #:wayland.server))  (:documentation
-   "Tests for cf.font, the scene's overlay and cf.switcher (D51)."))
+   "Tests for cf.font, the scene's overlay and cf.switcher."))
 
 (in-package #:wayland.test.switcher)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;; The compositor, the surfaces and the windows the tests below are built from,
+;;; each one cheap enough to make inside a test and throw away afterwards.
 
 (defvar *directory-counter* 0)
 
@@ -44,7 +46,13 @@
     path))
 
 (defmacro with-compositor ((compositor &key (width 320) (height 240) (scale 1)) &body body)
-  "A headless compositor on a private socket and a quiet server."
+  "A headless compositor of WIDTH by HEIGHT at SCALE on a private socket.
+
+WIDTH, HEIGHT and SCALE default to 320 by 240 at scale 1.  COMPOSITOR is bound to
+the compositor for the extent of BODY, and the display is closed and the private
+runtime directory removed afterwards, even when a test signals.  The socket is
+named switcher-0 inside that directory, and the server logs at :warn so that a
+failing test's output is the only signal.  Returns whatever BODY returns."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn))
@@ -63,9 +71,9 @@
   (:documentation
    "A surface whose keyboard focus is a bookkeeping change and nothing else.
 
-The framework's method configures the client's toplevel on a focus change, and
-these surfaces have no client: suppressing the configure here keeps the tests about
-what the switcher does to the *stack*, not about what a socket would have received."))
+The framework's method configures the client's toplevel on a focus change, and these
+surfaces have no client.  Suppressing the configure here keeps the tests about what
+the switcher does to the *stack*, not about what a socket would have received."))
 
 (defmethod srv:seat-focus-changed ((seat srv:seat) (surface test-surface) has-focus)
   (declare (ignore seat has-focus))
@@ -74,8 +82,10 @@ what the switcher does to the *stack*, not about what a socket would have receiv
 (defun fake-surface (&key (width 10) (height 10) mapped-p)
   "A wl_surface with a buffer of a known size and nothing else.
 
-The scene only asks a surface for its buffer, its size, its scale, its transform
-and its regions, and the protocol state machine has its own tests."
+WIDTH and HEIGHT are the buffer's size in pixels.  MAPPED-P attaches the buffer and
+marks the surface mapped, the state the scene draws.  The scene only asks a surface
+for its buffer, its size, its scale, its transform and its regions, and the protocol
+state machine has its own tests.  Returns the surface."
   (let ((surface (make-instance 'srv:surface
                                 :client nil :id 9 :interface nil :version 1))
         (buffer (make-instance 'srv:shm-buffer
@@ -94,7 +104,7 @@ The role object is real: WINDOW-TITLE reads the client's title from it, and a
 window with no title and no app id is a case the switcher has to survive.  The
 surface is a TEST-SURFACE, whose focus change sends nothing: there is no client on
 the other end of these sockets, and a configure addressed to nobody is not the
-topic here (gate clause 18 checks the activated state with real clients).
+topic here (the gate checks the activated state with real clients).
 
 BUFFER is the buffer to attach, for a test that needs real pixels (PICTURE-BUFFER);
 the default is a buffer with no pool behind it, which has a size and no picture --
@@ -145,9 +155,10 @@ exactly -- which is a claim about scale, orientation and colour at once."
 (defun picture-buffer (width height &key (left #xFFFF0000) (right #xFF0000FF))
   "A shm buffer with real pixels in a real mapping; four values.
 
-(values BUFFER FD MAPPING SIZE).  A memfd, mapped read-only the way a pool maps it:
-no socket, no client, and pixels the test can read back through the renderer.  The
-caller unmaps MAPPING when it is done (nothing else owns it here).
+(values BUFFER FD MAPPING SIZE).  A memfd mapped read-write so that the test can
+play the client and write its own pixels: no socket, no client, and pixels the
+test can read back through the renderer.  The caller unmaps MAPPING and closes FD
+when it is done (nothing else owns them here).
 
 This is what a thumbnail needs and what a fake surface cannot give: SHM-BUFFER-POINTER
 needs a mapped pool, so a snapshot of a fake buffer is correctly *no picture* --
@@ -178,7 +189,9 @@ which is the other half of the same rule."
       (values buffer fd mapping size))))
 
 (defun fill-picture (mapping width height colour)
-  "Overwrite every pixel in MAPPING with COLOUR, as a client redrawing would."
+  "Overwrites every pixel in MAPPING with COLOUR, as a client redrawing would.
+
+WIDTH and HEIGHT are the picture's size in pixels.  Returns COLOUR."
   (let ((octets (make-array (* 4 width height) :element-type '(unsigned-byte 8))))
     (dotimes (index (* width height))
       (setf (aref octets (* 4 index)) (ldb (byte 8 0) colour)
@@ -189,12 +202,12 @@ which is the other half of the same rule."
     colour))
 
 (defun snapshot-nodes (compositor)
-  "The overlay's pictures, in draw order -- one per row that has one."
+  "Returns the overlay's picture nodes in draw order, one per row that has one."
   (remove-if-not (lambda (node) (typep node 'scene:snapshot-node))
                  (scene-overlay-children compositor)))
 
 (defun raster-pixel (octets width x y)
-  "The 0xAARRGGBB pixel at (X, Y) of an ARGB8888 raster WIDTH pixels wide."
+  "Returns the 0xAARRGGBB pixel at (X, Y) of an ARGB8888 raster WIDTH pixels wide."
   (let ((offset (* 4 (+ x (* width y)))))
     (logior (aref octets offset)
             (ash (aref octets (+ offset 1)) 8)
@@ -214,11 +227,11 @@ which is the other half of the same rule."
   (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
 
 (defun install-switcher-binding (compositor)
-  "Bind Alt+Tab to the switcher, the way a compositor declares it wants one.
+  "Binds Alt+Tab to the switcher, the way a compositor declares that it wants one.
 
-The framework's default table still cycles the stack directly (FOCUS-STACK-CYCLE):
-one of these two is a decision a compositor makes, and the default is the one that
-puts nothing on the screen."
+The framework's default table cycles the stack directly (FOCUS-STACK-CYCLE): the
+choice between the two belongs to the compositor, and the default is the one that
+puts nothing on the screen.  Returns COMPOSITOR."
   (cf:add-keybinding compositor "Tab"
                      (lambda () (cf:start-switcher compositor))
                      :modifiers input:+modifier-mod1+
@@ -227,6 +240,7 @@ puts nothing on the screen."
 
 (defun three-windows (compositor)
   "Windows A, B and C mapped and focused in that order: the stack is (C B A).
+
 Returns the three surfaces as a list (A B C), in the order they were focused."
   (let ((a (window compositor :title "ALPHA" :x 0))
         (b (window compositor :title "BETA" :x 40))
@@ -236,8 +250,11 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
     (list a b c)))
 
 ;;; ---------------------------------------------------------------------------
-;;; The font (D51)
+;;; The font
 ;;; ---------------------------------------------------------------------------
+;;; The glyph table and the arithmetic over it: how wide a title is, and the raster
+;;; a text node produces at a given scale.  A font that is wrong here fails before
+;;; the overlay can be blamed for it.
 
 (deftest the-font-has-every-printable-ascii-glyph
   (ok (= 95 (font:glyph-count)) "printable ASCII is 95 characters")
@@ -322,8 +339,10 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
       (ok (zerop (scene:node-height node)) "and no height"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The scene's overlay (D51)
+;;; The scene's overlay
 ;;; ---------------------------------------------------------------------------
+;;; The second root the switcher draws into: above the windows, below the cursor,
+;;; reachable by no hit test, and cleared in one call.
 
 (deftest the-overlay-is-drawn-above-the-windows-and-below-the-cursor
   (let* ((scene (scene:make-scene 100 100))
@@ -367,6 +386,8 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
 ;;; ---------------------------------------------------------------------------
 ;;; Titles
 ;;; ---------------------------------------------------------------------------
+;;; The one rule that names a window for a row: the client's title, then its app
+;;; id, then nothing.
 
 (deftest a-window-is-named-by-its-title-then-its-app-id-then-nothing
   (with-compositor (compositor)
@@ -383,6 +404,8 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
 ;;; ---------------------------------------------------------------------------
 ;;; What the switcher lists
 ;;; ---------------------------------------------------------------------------
+;;; What a newly opened switcher lists, and what walking that list does before a
+;;; choice is made: the stack is read from its tail and left alone.
 
 (deftest the-switcher-lists-the-focus-stack-from-its-tail
   (with-compositor (compositor)
@@ -474,8 +497,10 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
       (ok (every (lambda (title) (plusp (length title))) (sw:switcher-titles switcher))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Pictures in the rows (D52)
+;;; Pictures in the rows
 ;;; ---------------------------------------------------------------------------
+;;; The thumbnail beside a title: how it is sized, when it is taken, and the
+;;; title-only layout a compositor gets when no window has pixels to show.
 
 (deftest a-thumbnail-fits-the-box-without-stretching
   ;; The box is a limit, not a shape: a wide window keeps its shape and a small one
@@ -569,7 +594,7 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
 
 (deftest a-thumbnail-is-taken-once-and-not-followed-around
   ;; A client may repaint whenever it likes.  The picture in the row does not move
-  ;; with it: it is what the window looked like when the switcher opened (D52), so a
+  ;; with it: it is what the window looked like when the switcher opened, so a
   ;; painting client cannot make the panel repaint, and cannot make the picture
   ;; sometimes-stale -- it is always the picture that was taken.
   (with-compositor (compositor :width 320 :height 240)
@@ -613,8 +638,8 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
         (wayland.ffi:close-fd picture-fd)))))
 
 (deftest a-window-with-no-pixels-gets-the-title-only-switcher
-  ;; The layout a compositor gets when nothing has a picture is the one it had before
-  ;; pictures existed: no gutter, no taller rows (D51's arithmetic, unchanged).
+  ;; The layout with no pictures at all is the title-only one: no gutter, no taller
+  ;; rows.
   (with-compositor (compositor)
     (destructuring-bind (a b c) (three-windows compositor)
       (declare (ignore a b c))
@@ -704,7 +729,7 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
 
 (deftest start-switcher-can-open-backwards
   ;; Alt+Shift+Tab is one binding away from this: cl-tinywl passes :step -1, so the
-  ;; overlay opens on the window that has the keys now rather than on the tail.
+  ;; overlay opens on the window that holds the keys rather than on the tail.
   (with-compositor (compositor)
     (destructuring-bind (a b c) (three-windows compositor)
       (declare (ignore b))
@@ -781,8 +806,7 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
 
 (deftest a-compositor-without-a-switcher-binding-still-cycles
   ;; The framework's default table is FOCUS-STACK-CYCLE: the overlay is a
-  ;; compositor's choice, and one that has not made it keeps the old behaviour
-  ;; (D45's cycle, gate clause 18).
+  ;; compositor's choice, and one that has not made it keeps the default cycle.
   (with-compositor (compositor)
     (destructuring-bind (a b c) (three-windows compositor)
       (declare (ignore b c))

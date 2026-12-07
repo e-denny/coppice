@@ -7,9 +7,8 @@
 ;;;;
 ;;;; Nothing here starts a compositor thread.  The "server" is the other end of
 ;;;; a socket pair: it writes the bytes a compositor would write, and the client
-;;;; under test has no way to tell the difference.  What is *not* covered is
-;;;; interoperation with libwayland itself; that arrives with the phase-0 gate
-;;;; and a real compositor.
+;;;; under test has no way to tell the difference.  Interoperation with
+;;;; libwayland itself, and with a real compositor, is *not* covered here.
 
 (in-package #:cl-user)
 
@@ -20,16 +19,26 @@
                     (#:io #:wayland.io)
                     (#:ffi #:wayland.ffi)
                     (#:wp #:wayland.protocol))
-  (:documentation "Tests for wayland.client (phase-0 minimal client)."))
+  (:documentation "Tests for wayland.client: socket paths, the bytes requests and events
+occupy on the wire, roundtrips and object lifetimes."))
 
 (in-package #:wayland.test.client)
 
 ;;; ---------------------------------------------------------------------------
 ;;; A server made of a socket pair
 ;;; ---------------------------------------------------------------------------
+;;
+;; Every test below is built from the helpers in this section: a socket pair standing in
+;; for the compositor, an encoder for the bytes a compositor would send, a reader for the
+;; bytes the client wrote, and a dispatch loop bounded by a deadline.  Encoding both
+;; directions with WAYLAND.WIRE keeps the tests at the message level rather than the
+;; octet level.
 
 (defmacro with-display ((display peer) &body body)
-  "A display connected to PEER, the far end of a socket pair."
+  "Bind DISPLAY to a client display and PEER to the far end of a socket pair, then run BODY.
+
+PEER is a bare file descriptor the test drives in place of a compositor.  Both ends are
+closed when BODY exits, however it exits."
   (let ((client (gensym "CLIENT")))
     `(multiple-value-bind (,client ,peer) (ffi:make-socket-pair)
        (let ((,display (wc:make-display-from-fd ,client)))
@@ -38,7 +47,11 @@
            (ffi:close-fd ,peer))))))
 
 (defun encode-message (object-id opcode typed-arguments)
-  "TYPOED-ARGUMENTS is a flat list: type, value, type, value, ..."
+  "Encode one message into a fresh message buffer and return that buffer.
+
+OBJECT-ID and OPCODE form the header.  TYPED-ARGUMENTS is a flat list of type and value
+pairs -- :uint, :int, :string, :object or :new-id, then the value.  A proxy is accepted
+where an object id is expected, and its id is written."
   (let* ((buffer (wire:make-message-buffer))
          (start (wire:begin-message buffer object-id opcode)))
     (loop for (type value) on typed-arguments by #'cddr
@@ -56,13 +69,19 @@
     buffer))
 
 (defun emit (peer object-id opcode &rest typed-arguments)
-  "Write one message to the peer; returns the buffer it went out in."
+  "Encode one message and write it to PEER, returning the buffer it was written from.
+
+TYPED-ARGUMENTS is as for ENCODE-MESSAGE.  The write goes out at once, so the caller need
+not flush; the returned buffer is what the peer received."
   (let ((buffer (encode-message object-id opcode typed-arguments)))
     (io:flush-buffer peer buffer)
     buffer))
 
 (defun read-message (fd &key (size 4096))
-  "Everything the client wrote, as octets."
+  "Read one datagram from FD and return it as a vector of octets.
+
+SIZE bounds the read.  A datagram longer than SIZE fails the test rather than being
+truncated silently, and any descriptor that arrived alongside the octets is closed here."
   (let ((octets (make-array size :element-type '(unsigned-byte 8))))
     (multiple-value-bind (count fds truncated-p eof-p)
         (ffi:receive-with-ancillary fd octets 0 size :fds-max 8)
@@ -72,7 +91,10 @@
       (subseq octets 0 count))))
 
 (defun read-messages (fd)
-  "Every complete message the client wrote, as (object-id opcode reader) lists."
+  "Decode the datagram FD holds into (OBJECT-ID OPCODE READER) lists, in wire order.
+
+A trailing partial message is dropped: only headers whose declared size is entirely
+present are returned."
   (let ((octets (read-message fd))
         (messages '())
         (start 0))
@@ -89,7 +111,11 @@
         (incf start size)))))
 
 (defun dispatch-until (display stop &key (timeout 2))
-  "Dispatch up to TIMEOUT seconds, stopping when STOP returns true."
+  "Dispatch DISPLAY until STOP returns true or TIMEOUT seconds elapse.
+
+TIMEOUT is measured on the monotonic clock, and the remaining time is passed on as the
+dispatch timeout so that a quiet socket cannot stretch the deadline.  Returns NIL either
+way, so the caller checks the state it was waiting for rather than the return value."
   (let ((deadline (+ (wayland.reactor:monotonic-now) timeout)))
     (loop until (funcall stop)
           do (let ((remaining (- deadline (wayland.reactor:monotonic-now))))
@@ -108,8 +134,8 @@
             (wc:socket-path :display-name "/tmp/nested-wayland" :runtime-dir "/run/user/1000")))
   (ok (equal "/run/user/1000/wayland-7"
             (wc:socket-path :display-name "wayland-7" :runtime-dir "/run/user/1000/")))
-  ;; The bare default, independent of this machine's WAYLAND_DISPLAY; then the
-  ;; environment value, passed in explicitly so the test owns it.
+  ;; The first case pins the bare default whatever the host's WAYLAND_DISPLAY holds;
+  ;; the second passes the environment value in explicitly so the test owns it.
   (ok (equal "wayland-0"
              (pathname-name (pathname (wc:socket-path :display-name nil
                                                       :wayland-display nil
@@ -257,7 +283,8 @@
       (push (lambda (event &rest arguments)
               (push (cons event arguments) offers))
             (wc:proxy-hooks (wc:object-for-id display 2)))
-      ;; data_offer(id :new-id "wl_data_offer") at opcode 0.
+      ;; wl_data_device.data_offer(id :new-id "wl_data_offer") is opcode 0, and the
+      ;; new id is all that travels: the interface comes from the schema.
       (emit peer 2 0 :new-id 9)
       (dispatch-until display (lambda () offers))
       (let ((offer (wc:object-for-id display 9)))
@@ -356,16 +383,19 @@
           "no proxy was leaked by the failed bind"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Surfaces, regions and buffers (phase 3, nested backend)
+;;; Surfaces, regions and buffers
 ;;; ---------------------------------------------------------------------------
 ;;
-;; These tests are wire-level on purpose: the compositor half of the same schema is
-;; already covered by wayland.test.server, so what is worth pinning here is that the
-;; *client* puts the right opcode, id and arguments in the right order -- and, for
-;; shm, that the descriptor really travels.
+;; These tests are wire-level on purpose: wayland.test.server covers the compositor half
+;; of the same schema, so what is worth pinning here is that the *client* puts the right
+;; opcode, id and arguments in the right order -- and, for shm, that the descriptor
+;; really travels.
 
 (defun receive-message-with-fds (fd &key (size 4096))
-  "The octets and the descriptors the client wrote; the caller closes the fds."
+  "Read one datagram from FD and return its octets and its ancillary descriptors.
+
+SIZE bounds the read, and a truncated datagram fails the test.  The caller owns the
+returned descriptors and must close them."
   (let ((octets (make-array size :element-type '(unsigned-byte 8))))
     (multiple-value-bind (count fds truncated-p eof-p)
         (ffi:receive-with-ancillary fd octets 0 size :fds-max 8)
@@ -384,7 +414,7 @@
       (ok (equal 3 (wc:proxy-version surface)) "a surface speaks the compositor's version")
       (wc:flush display)
       (let ((messages (read-messages peer)))
-        ;; get_registry, bind, create_surface, create_region
+        ;; get_registry, bind, create_surface and create_region, in that order.
         (ok (equal 4 (length messages)))
         (destructuring-bind (object-id opcode reader) (third messages)
           (ok (equal (wc:proxy-id compositor) object-id))
@@ -412,7 +442,7 @@
       (wc:wl-surface.commit surface)
       (wc:flush display)
       (let ((messages (read-messages peer)))
-        ;; get_registry, bind, create_surface, then everything above.
+        ;; get_registry, bind and create_surface, then every request above.
         (ok (equal 9 (length messages)))
         (destructuring-bind (object-id opcode reader) (nth 3 messages)
           (ok (equal (wc:proxy-id surface) object-id))
@@ -448,7 +478,7 @@
 
 (deftest shm-pool-sends-its-descriptor
   "The descriptor is the whole point of wl_shm: it must arrive as ancillary data,
-with the size on the wire and no octets spent on the fd itself (D23)."
+with the size on the wire and no octets spent on the fd itself."
   (with-display (display peer)
     (let* ((registry (wc:wl-display.get-registry display))
            (shm (wc:wl-registry.bind registry 1 "wl_shm" 1))
@@ -456,7 +486,7 @@ with the size on the wire and no octets spent on the fd itself (D23)."
            (pool (wc:make-client-pool shm size)))
       (ok (typep (wc:client-pool-proxy pool) 'wc:shm-pool))
       (wc:flush display)
-      ;; get_registry, bind, create_pool
+      ;; get_registry, bind and create_pool.
       (multiple-value-bind (octets fds) (receive-message-with-fds peer)
         (unwind-protect
              (progn
@@ -482,8 +512,8 @@ with the size on the wire and no octets spent on the fd itself (D23)."
                               (wire:read-uint reader)))
                    (ok (equal size (wire:read-int reader)) "the size, and nothing for the fd")
                    (ok (wire:reader-done-p reader))))
-               ;; The descriptor the compositor received names the same file as our
-               ;; mapping: write through one, read through the other.
+               ;; The descriptor that arrived is a real, mappable file of the pool's
+               ;; size, so it names the memory the client writes its pixels into.
                (let ((pointer (ffi:map-file (first fds) size
                                             :protection ffi:+prot-read+)))
                  (unwind-protect
@@ -590,7 +620,7 @@ with the size on the wire and no octets spent on the fd itself (D23)."
       (wc:xdg-surface.set-window-geometry shell 0 0 100 50)
       (wc:flush display)
       (let ((messages (read-messages peer)))
-        ;; get_registry, bind compositor, bind wm_base, create_surface, then the
+        ;; get_registry, bind compositor, bind wm_base and create_surface, then the
         ;; handshake.
         (ok (equal 10 (length messages)))
         (destructuring-bind (object-id opcode reader) (nth 4 messages)
@@ -635,7 +665,7 @@ as unresponsive, so the answer is not policy and lives in the library."
         (dolist (fd fds) (ffi:close-fd fd)))
       (emit peer (wc:proxy-id wm-base) 0 :uint 4242)   ; ping(serial)
       ;; One dispatch handles the ping; the pong is queued in the out buffer and
-      ;; needs the flush a real client does every cycle (D27).
+      ;; reaches the socket only on the flush a real client does every cycle.
       (wc:dispatch display :timeout 2)
       (wc:flush display)
       (let ((messages (read-messages peer)))

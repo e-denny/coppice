@@ -10,10 +10,10 @@
 ;;;; purpose is to say yes; the refusing cases leave the default in place.
 ;;;;
 ;;;; The policy tests use a headless compositor and two real connections: a window
-;;;; client and a lock client.  What they check is what the protocol cannot say --
-;;;; that locking hides the window, that the lock surface is drawn above everything
-;;;; at the output's origin, that the lock client has the keyboard, and that
-;;;; unlocking gives the session back.
+;;;; client and a lock client.  They check what the protocol cannot say: that locking
+;;;; hides the window, that the lock surface is drawn above everything at the output's
+;;;; origin, that the lock client has the keyboard, and that unlocking gives the
+;;;; session back.
 
 (in-package #:cl-user)
 
@@ -58,12 +58,19 @@ server asks the display's compositor for its decision, and this object's method
 answers yes."))
 
 (defmethod srv:session-lock-requested ((policy accepting-lock-policy) lock)
-  "Accept LOCK; no frame is drawn because a bare display has no output pixels."
+  "Accept LOCK on behalf of POLICY, which is ignored.
+
+A bare display has no output pixels, so no frame is drawn before the locked event."
   (declare (ignore policy lock))
   t)
 
 (defmacro with-lock-display ((display &key accept) &body body)
-  "A display offering wl_shm (1), wl_compositor (2), wl_output (3) and the lock (4)."
+  "Run BODY against a raw display that offers wl_shm (1), wl_compositor (2), wl_output
+(3) and ext_session_lock_manager_v1 (4).
+
+DISPLAY is bound to the display.  When ACCEPT is true the display's compositor is an
+accepting-lock-policy instance, so a lock request reaches the locked path; otherwise the
+default policy refuses.  A raw display has no compositor behind it, hence the stand-in."
   `(with-display (,display)
      (srv:add-global ,display
                      :interface "wl_shm"
@@ -88,12 +95,15 @@ answers yes."))
      (locally ,@body)))
 
 (defun bind-lock (display socket)
-  "get_registry, then bind wl_shm, wl_compositor, wl_output and the lock manager.
+  "Bind the fixture's globals on SOCKET and return SOCKET.
 
-Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
+Sends get_registry and the four binds at fixed ids: wl_shm 33, wl_compositor 30,
+wl_output 34 and ext_session_lock_manager_v1 5, then creates one wl_surface at 31.
+The ids are fixed so that later requests can name these objects without a registry
+lookup."
   (send-get-registry socket 2)
   (run-server display)
-  (read-events socket)                          ; four global announcements
+  (read-events socket)                          ; the four global announcements
   (send-bind socket 2 1 "wl_shm" 1 33)
   (send-bind socket 2 2 "wl_compositor" 1 30)
   (send-bind socket 2 3 "wl_output" 4 34)
@@ -101,24 +111,29 @@ Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
   (send-message socket 30 0
                 (lambda (buffer) (wire:put-new-id buffer 31)))
   (run-server display)
-  (read-events socket)                          ; formats and output events
+  (read-events socket)                          ; the shm formats and the output events
   socket)
 
 (defun create-raw-surface (display socket &key (surface-id 35))
-  "An extra wl_surface on the fixture's compositor."
+  "Create an extra wl_surface at SURFACE-ID on the fixture's compositor.
+
+Returns NIL once the server has handled the request; the caller refers to the surface
+by its id."
   (send-message socket 30 0
                 (lambda (buffer) (wire:put-new-id buffer surface-id)))
   (run-server display)
   nil)
 
 (defun send-lock (display socket &key (manager-id 5) (lock-id 6))
-  "ext_session_lock_manager_v1.lock (opcode 1)."
+  "Send ext_session_lock_manager_v1.lock (opcode 1) on MANAGER-ID, creating LOCK-ID."
   (send-message socket manager-id 1
                 (lambda (buffer) (wire:put-new-id buffer lock-id)))
   (run-server display))
 
 (defun read-lock-answer (socket &key (lock-id 6))
-  "Read events until LOCK-ID answers; returns :LOCKED or :FINISHED."
+  "Read events until LOCK-ID answers, and return :LOCKED or :FINISHED.
+
+Signals an error when the answer carries an opcode the tests do not know."
   (let ((event (find-if (lambda (event) (= lock-id (first event)))
                         (read-events socket))))
     (ok event "the lock was answered with locked or finished")
@@ -129,7 +144,9 @@ Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
 
 (defun get-lock-surface (display socket &key (lock-id 6) (surface-id 31)
                                              (lock-surface-id 32) (output-id 34))
-  "ext_session_lock_v1.get_lock_surface (opcode 1)."
+  "Send ext_session_lock_v1.get_lock_surface (opcode 1) on LOCK-ID.
+
+Creates LOCK-SURFACE-ID for the wl_surface SURFACE-ID and OUTPUT-ID."
   (send-message socket lock-id 1
                 (lambda (buffer)
                   (wire:put-new-id buffer lock-surface-id)
@@ -138,7 +155,9 @@ Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
   (run-server display))
 
 (defun read-lock-surface-configure (socket &key (lock-surface-id 32))
-  "One ext_session_lock_surface_v1.configure, as (values SERIAL WIDTH HEIGHT)."
+  "Read one ext_session_lock_surface_v1.configure for LOCK-SURFACE-ID.
+
+Returns three values: the serial, and the width and height the compositor asks for."
   (let ((event (find-if (lambda (event) (= lock-surface-id (first event)))
                         (read-events socket))))
     (ok event "the lock surface was configured")
@@ -150,34 +169,37 @@ Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
               (wire:read-uint reader)))))
 
 (defun ack-lock-configure (display socket serial &key (lock-surface-id 32))
-  "ext_session_lock_surface_v1.ack_configure (opcode 1)."
+  "Send ext_session_lock_surface_v1.ack_configure (opcode 1) for SERIAL."
   (send-message socket lock-surface-id 1
                 (lambda (buffer) (wire:put-uint buffer serial)))
   (run-server display))
 
 (defun commit-surface (display socket &key (surface-id 31))
-  "wl_surface.commit."
+  "Send wl_surface.commit (opcode 6) on SURFACE-ID."
   (send-message socket surface-id 6 nil)
   (run-server display))
 
 (defun destroy-lock (display socket &key (lock-id 6))
-  "ext_session_lock_v1.destroy (opcode 0)."
+  "Send ext_session_lock_v1.destroy (opcode 0) on LOCK-ID."
   (send-message socket lock-id 0 nil)
   (run-server display))
 
 (defun unlock-lock (display socket &key (lock-id 6))
-  "ext_session_lock_v1.unlock_and_destroy (opcode 2)."
+  "Send ext_session_lock_v1.unlock_and_destroy (opcode 2) on LOCK-ID."
   (send-message socket lock-id 2 nil)
   (run-server display))
 
 (defun destroy-lock-surface (display socket &key (lock-surface-id 32))
-  "ext_session_lock_surface_v1.destroy (opcode 0)."
+  "Send ext_session_lock_surface_v1.destroy (opcode 0) on LOCK-SURFACE-ID."
   (send-message socket lock-surface-id 0 nil)
   (run-server display))
 
 (defun make-test-buffer (display socket &key (shm-id 33) (pool-id 20)
                                           (buffer-id 21) (width 8) (height 4))
-  "A real WIDTH x HEIGHT ARGB8888 buffer on the fixture's wl_shm."
+  "Create a real WIDTH x HEIGHT ARGB8888 buffer on the fixture's wl_shm.
+
+The pixels are opaque green.  The file descriptor is closed after the pool and the
+buffer have been sent."
   (multiple-value-bind (fd size) (make-client-pool width height #xFF00FF00)
     (unwind-protect
          (progn
@@ -189,9 +211,9 @@ Ids: shm 33, compositor 30, output 34, manager 5, and one wl_surface at 31."
       (ffi:close-fd fd))))
 
 (defun expect-error (socket &key object-id code)
-  "Read one wl_display.error and check its object and code.
+  "Read one wl_display.error and check that it names OBJECT-ID with CODE.
 
-Returns the message string."
+Returns the message string, after asserting the object id and the code."
   (destructuring-bind (error-object error-code message)
       (error-reply (read-events socket))
     (ok (= object-id error-object)
@@ -536,7 +558,9 @@ Returns the message string."
 (defvar *globals* nil "Registry proxy -> the globals it announced.")
 
 (defun make-test-directory ()
-  "A private runtime directory for a compositor fixture."
+  "Create a private runtime directory for a compositor fixture and return its path.
+
+The directory is mode 0700, so that the socket created in it belongs to the test alone."
   (let ((path (format nil "/tmp/cl-wayland-lock-test-~D-~D/"
                       (get-universal-time) (incf *directory-counter*))))
     (ensure-directories-exist path)
@@ -544,7 +568,11 @@ Returns the message string."
     path))
 
 (defmacro with-lock-compositor ((compositor &key (width 160) (height 120)) &body body)
-  "A headless compositor on a private socket, and a quiet server."
+  "Run BODY with COMPOSITOR bound to a headless compositor on a private socket.
+
+WIDTH and HEIGHT are the output's logical size.  The server logs only warnings, so a
+test's output is its assertions.  Before the directory is removed, the clients are
+disconnected and the display is closed."
   (let ((directory (gensym "DIRECTORY")))
     `(let ((,directory (make-test-directory))
            (srv:*log-level* :warn)
@@ -567,7 +595,10 @@ Returns the message string."
                                                     :validate t))))))
 
 (defun pump ()
-  "One server cycle and one client cycle, flushing what the clients queued."
+  "Run one server cycle and one client cycle, flushing what the clients queued.
+
+Each client is flushed first, so the server sees its requests; the server then runs
+once, and each client dispatches what the server sent back."
   (dolist (client *clients*)
     (ignore-errors (wc:flush client)))
   (srv:run-once *display* :timeout 0)
@@ -575,7 +606,9 @@ Returns the message string."
     (ignore-errors (wc:dispatch client :timeout 0))))
 
 (defun pump-until (predicate &key (seconds 5))
-  "Pump until PREDICATE is true; true when it became true in time."
+  "Pump until PREDICATE returns true, or SECONDS have passed.
+
+Returns true when PREDICATE became true in time, and NIL when the deadline passed."
   (let ((deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
     (loop
@@ -585,13 +618,19 @@ Returns the message string."
       (sleep 0.001))))
 
 (defun connect-client ()
-  "A client on the fixture's socket, registered for the pump."
+  "Connect a client to the fixture's socket and register it for the pump.
+
+Returns the client, which is pushed onto *CLIENTS* so that PUMP flushes and dispatches
+it."
   (let ((client (wc:connect :path (srv:display-socket-path *display*))))
     (push client *clients*)
     client))
 
 (defun settle (client)
-  "A roundtrip the pump drives, because the server is our job here."
+  "Drive a roundtrip on CLIENT through the pump and wait for its callback.
+
+The test drives the server itself, so a plain sync would never be answered without
+pumping.  Returns T once the roundtrip completed."
   (let ((callback (wc:wl-display.sync client))
         (done nil))
     (push (lambda (event &rest arguments)
@@ -604,7 +643,10 @@ Returns the message string."
     t))
 
 (defun make-registry (client)
-  "CLIENT's registry, with a hook collecting the globals it announces."
+  "Return CLIENT's registry proxy, with a hook collecting the globals it announces.
+
+The hook stores each global's raw (NAME INTERFACE VERSION) arguments in *GLOBALS*,
+keyed by the registry proxy."
   (let ((registry (wc:wl-display.get-registry client)))
     (setf (gethash registry *globals*) '())
     (push (lambda (event &rest arguments)
@@ -614,11 +656,14 @@ Returns the message string."
     registry))
 
 (defun announced-global (registry interface)
-  "The (NAME INTERFACE VERSION) entry REGISTRY announced for INTERFACE, or NIL."
+  "Return the (NAME INTERFACE VERSION) entry REGISTRY announced for INTERFACE, or NIL."
   (find interface (gethash registry *globals*) :key #'second :test #'string=))
 
 (defun bind-global (client registry interface version)
-  "Bind INTERFACE at VERSION from CLIENT's registry, waiting until it is offered."
+  "Bind INTERFACE at VERSION from REGISTRY, waiting until it is offered.
+
+Returns the new proxy.  VERSION is capped at what the compositor announced.  CLIENT is
+unused, because the bind goes through REGISTRY, which knows its client."
   (declare (ignore client))
   (ok (pump-until (lambda () (announced-global registry interface)))
       (format nil "~A was announced" interface))
@@ -629,10 +674,13 @@ Returns the message string."
                          (min version (third global)))))
 
 (defun make-window (client title &key (width 40) (height 30))
-  "Create, configure and map an xdg toplevel on CLIENT.
+  "Create, configure and map an xdg toplevel titled TITLE on CLIENT.
 
-Returns a plist with the client's proxies and the server's own wl_surface for the
-window, which is what a visibility or focus assertion compares against."
+WIDTH and HEIGHT are the buffer size in pixels, and the buffer is filled with opaque
+white.  Returns a plist with the client's proxies (:SURFACE, :SHELL, :TOPLEVEL and
+:POOL) and :SERVER, the server's own wl_surface for the window, which is what a
+visibility or focus assertion compares against.  The window is found again by its
+title, so titles must be unique within a test."
   (let* ((registry (make-registry client))
          (compositor (bind-global client registry "wl_compositor" 1))
          (shm (bind-global client registry "wl_shm" 1))
@@ -681,13 +729,14 @@ window, which is what a visibility or focus assertion compares against."
         (list :surface surface :shell shell :toplevel toplevel :pool pool :server server)))))
 
 (defun lock-manager-client ()
-  "A client that binds the lock manager, a seat and the globals a lock surface needs.
+  "Connect a lock client that binds the lock manager, a seat and the globals a lock
+surface needs.
 
-Returns a plist: the client, its wl_compositor, wl_shm, wl_output, wl_seat and manager,
-plus :KEY-EVENTS and :BUTTON-EVENTS, two functions returning what the seat has delivered.
-The output is the compositor's own, which is the one a lock surface covers.  The seat is
-bound so that a test can ask whether a key or a click reached the lock client rather than
-the compositor or a hidden window."
+Returns a plist: :CLIENT, :COMPOSITOR, :SHM, :OUTPUT, :SEAT, :MANAGER, :KEYBOARD,
+:POINTER, and :KEY-EVENTS and :BUTTON-EVENTS, two functions returning copies of what the
+seat has delivered so far.  The output is the compositor's own, which is the one a lock
+surface covers.  The seat is bound so that a test can ask whether a key or a click reached
+the lock client rather than the compositor or a hidden window."
   (let* ((client (connect-client))
          (registry (make-registry client))
          (compositor (bind-global client registry "wl_compositor" 1))
@@ -716,7 +765,7 @@ the compositor or a hidden window."
 (defun request-lock (lock-client)
   "Ask LOCK-CLIENT for the session and wait for :locked or :finished.
 
-Returns (values LOCK-PROXY ANSWER)."
+Returns two values: the lock proxy and the answer event."
   (let* ((client (getf lock-client :client))
          (lock (wc:ext-session-lock-manager-v1.lock
                 (getf lock-client :manager)))
@@ -733,9 +782,9 @@ Returns (values LOCK-PROXY ANSWER)."
 (defun make-lock-surface (lock-client lock)
   "Create a wl_surface, make it LOCK's lock surface, and wait for the configure.
 
-Returns a plist: the proxies, the configure the client saw, and the server's own
-lock surface and wl_surface.  Nothing is committed yet, so the caller decides
-whether to ack and attach."
+Returns a plist: :SURFACE, :LOCK-SURFACE, :CONFIGURE, :SERVER, and :SERVER-LOCK-SURFACE,
+the server's own lock surface.  Nothing is committed yet, so the caller decides whether to
+acknowledge and attach."
   (let* ((client (getf lock-client :client))
          (surface (wc:wl-compositor.create-surface
                    (getf lock-client :compositor)))
@@ -757,10 +806,11 @@ whether to ack and attach."
             :server-lock-surface (and server (srv:surface-shell-surface server))))))
 
 (defun map-lock-surface (lock-client lock-surface-info &key (colour #xFF00FF00))
-  "Ack the configure, attach a buffer of the configured size, and commit.
+  "Acknowledge the configure, attach a buffer of the configured size, and commit.
 
 COLOUR is written into the buffer so a frame test can tell the lock surface's pixels
-from the background's; the default is opaque green."
+from the background's; the default is opaque green.  Returns LOCK-SURFACE-INFO, updated
+with the server's own surface and lock surface."
   (let* ((client (getf lock-client :client))
          (surface (getf lock-surface-info :surface))
          (configure (getf lock-surface-info :configure))
@@ -790,14 +840,16 @@ from the background's; the default is opaque green."
     lock-surface-info))
 
 (defun server-lock-surface-of (compositor)
-  "The server's lock surface, or NIL while none has mapped."
+  "Return the server's lock surface, or NIL while none has mapped."
   (find-if (lambda (surface)
              (typep (srv:surface-shell-surface surface)
                     'srv:ext-session-lock-surface-v1))
            (cf:compositor-surfaces compositor)))
 
 (defun window-node (compositor title)
-  "The scene node of the window titled TITLE, or NIL."
+  "Return the scene node of the window titled TITLE, or NIL when no such window is mapped.
+
+The node is the server's surface node, which is what the scene draws and hides."
   (let ((server (find-if
                  (lambda (candidate)
                    (let* ((shell (srv:surface-shell-surface candidate))
@@ -863,8 +915,9 @@ from the background's; the default is opaque green."
         (let ((info (make-lock-surface lock-client lock)))
           (map-lock-surface lock-client info)
           (cf:render-frame compositor)
-          ;; The window's buffer is white; the lock surface's is transparent-ish
-          ;; green (ARGB #xFF00FF00), and the background is black while locked.
+          ;; The window's buffer is white; the lock surface's is opaque green (ARGB
+          ;; #xFF00FF00), and the locked background is opaque black, so a green pixel
+          ;; can only be the lock surface.
           (ok (= #xFF00FF00 (cf:frame-pixel compositor 8 8))
               "the lock surface covers the window")
           (ok (= #xFF00FF00 (cf:frame-pixel compositor 100 60))
@@ -930,7 +983,8 @@ from the background's; the default is opaque green."
             (ok (scene:node-visible-p node) "the window is visible again")
             (ok (null (cf:surface-scene-node server))
                 "the lock surface's picture is gone")
-            ;; The client's own ending after an unlock is to destroy the surface.
+            ;; After an unlock the client destroys its lock surface, and the wl_surface
+            ;; loses the role with it.
             (wc:ext-session-lock-surface-v1.destroy
              (getf info :lock-surface))
             (wc:flush (getf lock-client :client))
@@ -947,8 +1001,8 @@ from the background's; the default is opaque green."
            (window (make-window window-client "hides-pointer"))
            (lock-client (lock-manager-client)))
       (declare (ignore window))
-      ;; The fixture hides the pointer so that pixel tests do not sample the arrow; this
-      ;; test is about the lock's own hiding, so it starts with a visible one.
+      ;; The fixture hides the pointer so that pixel tests do not sample the arrow.  This
+      ;; test is about the lock's own hiding, so it starts with a visible pointer.
       (setf (cf:compositor-cursor-visible-p compositor) t)
       (ok (cf:compositor-cursor-visible-p compositor)
           "the pointer is visible before the lock")

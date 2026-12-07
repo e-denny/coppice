@@ -1,5 +1,13 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
+;;;;
+;;;; The decoder fuzzer: random octets through the header decoder, random bodies
+;;;; through real message schemas, and random byte streams through a real socket
+;;;; pair.
+;;;;
+;;;; A case either produces values or signals a WAYLAND.WIRE condition.  Any
+;;;; other error, a hang, or a descriptor left open at the end of the run sets
+;;;; the verdict to NIL, and the printed seed reproduces it.
 
 (in-package #:cl-user)
 
@@ -16,7 +24,7 @@
                 #:message-args
                 #:arg-type)
   ;; The random source is shared with the client fuzzer (wayland.fuzz.rng): one
-  ;; seeded generator, so a seed means the same thing in both harnesses.
+  ;; seeded generator, so a seed selects the same stream in both harnesses.
   (:import-from #:wayland.fuzz.rng
                 #:make-seeded-rng
                 #:rng-below
@@ -26,8 +34,8 @@
   (:documentation
    "The decoder fuzzer (docs/testing.md §4): random octets through the header
 decoder, random bodies through real message schemas, and random byte streams
-through a real socket pair.  A case either produces values or a WAYLAND.WIRE
-condition; anything else is a bug worth stopping for.")
+through a real socket pair.  A case either produces values or signals a
+WAYLAND.WIRE condition; any other condition is a finding.")
   (:export #:run #:main #:+default-iterations+))
 
 (in-package #:wayland.fuzz)
@@ -37,6 +45,10 @@ condition; anything else is a bug worth stopping for.")
 ;;; ---------------------------------------------------------------------------
 ;;; The failure report
 ;;; ---------------------------------------------------------------------------
+;;; A finding carries the case that produced it, the iteration, a sentence of
+;;; detail and, when there are bytes to blame, the octets that provoked it.  It
+;;; is a condition and not a return value, because an invariant can break deep
+;;; inside a helper and still has to end the run.
 
 (define-condition fuzz-failure (error)
   ((case :initarg :case :reader fuzz-failure-case)
@@ -54,6 +66,10 @@ condition; anything else is a bug worth stopping for.")
 ;;; ---------------------------------------------------------------------------
 ;;; Case 1: the header decoder
 ;;; ---------------------------------------------------------------------------
+;;; Every octet from a peer meets DECODE-HEADER first, so it is where a length
+;;; field would turn into an allocation or an overrun.  The case feeds it lengths
+;;; and fields no real client would send and checks what comes back; a
+;;; WAYLAND.WIRE condition is a rejection and is allowed.
 
 (defun check-header-invariants (object-id opcode size)
   (unless (plusp object-id)
@@ -66,7 +82,14 @@ condition; anything else is a bug worth stopping for.")
     (error "size ~S passed the header checks" size)))
 
 (defun fuzz-header (rng iteration)
-  "Random octets through DECODE-HEADER; half the time with a plausible header."
+  "Decode random octets with DECODE-HEADER, half the time with a plausible header.
+
+RNG supplies the length, the header fields and the coin tosses; ITERATION labels
+any finding.  When the length leaves room for a header and a coin says so, the
+first eight octets are overwritten with a mostly sane header, so the checks past
+the length run: the size is sometimes aligned and in range and sometimes not, and
+the object id is sometimes 0.  A WAYLAND.WIRE condition here is the decoder
+rejecting the octets, which is the other correct outcome."
   (let* ((length (rng-below rng 41))
          (octets (rng-octets rng length)))
     (when (and (>= length wire:+header-size+) (zerop (rng-below rng 2)))
@@ -92,9 +115,15 @@ condition; anything else is a bug worth stopping for.")
 ;;; ---------------------------------------------------------------------------
 ;;; Case 2: argument decoding against real schemas
 ;;; ---------------------------------------------------------------------------
+;;; A schema says how long each argument is and whether it may be repeated, so
+;;; walking real request and event schemas over random bodies puts every argument
+;;; reader at every position the protocol can place it in.
 
 (defun all-messages ()
-  "Every request and event of every registered interface, as a flat list."
+  "Every request and event of every registered interface, as a flat list.
+
+Requests come before events.  The list is built once per run, so a case only has
+to pick from it."
   (loop for interface in (wp:registered-interfaces)
         append (remove nil (interface-requests interface))
         append (remove nil (interface-events interface))))
@@ -111,11 +140,12 @@ condition; anything else is a bug worth stopping for.")
     (:fd (wire:read-fd reader))))
 
 (defun fuzz-message-decode (rng messages fds)
-  "Random octets decoded as the arguments of a random message.
+  "Decode random octets as the arguments of a random message.
 
-The body is nonsense on purpose: what is being tested is that a schema-driven
-decoder either produces a value or signals a WAYLAND.WIRE condition, never
-overruns the buffer and never loops."
+RNG picks the message from MESSAGES and produces the body; FDS is a vector of
+open descriptors offered to the reader.  The body is nonsense on purpose: what is
+being tested is that a schema-driven decoder either produces a value or signals a
+WAYLAND.WIRE condition, never overruns the buffer and never loops."
   (let* ((message (random-choice rng messages))
          (octets (rng-octets rng (rng-below rng 65)))
          (reader (wire:make-reader octets :fds fds)))
@@ -127,9 +157,17 @@ overruns the buffer and never loops."
 ;;; ---------------------------------------------------------------------------
 ;;; Case 3: the transport, over a real socket pair
 ;;; ---------------------------------------------------------------------------
+;;; Framing, partial messages and descriptor passing are properties of a stream,
+;;; so the case keeps a real socket pair in the path and the kernel in the loop.
+;;; Garbage may be rejected; the input buffer must not grow without bound, and
+;;; descriptors nobody claims must not survive the case.
 
 (defun encode-valid-message (rng)
-  "A well-formed message with a random object, opcode and payload."
+  "Return a message buffer holding a well-formed message.
+
+RNG picks the object id, the opcode and a payload of up to seven unsigned
+arguments.  The contents are complete, so a caller can send them whole or cut
+them short deliberately."
   (let* ((buffer (wire:make-message-buffer))
          (payload (rng-below rng 8))
          (start (wire:begin-message buffer (1+ (rng-below rng 16))
@@ -145,11 +183,19 @@ overruns the buffer and never loops."
 WAYLAND.IO queues descriptors in arrival order and hands them to arguments; a
 fuzzer feeding descriptors with bodies that never mention them is exactly the
 surplus case the protocol layer is supposed to catch, and a harness must not leak
-what it provoked.  RESET-INPUT-BUFFER closes them and returns how many."
+what it provoked.  INPUT is the input buffer.  RESET-INPUT-BUFFER closes the
+queue and returns how many were closed."
   (io:reset-input-buffer input))
 
 (defun fuzz-transport (rng iteration socket writer input state fds)
-  "One random write to WRITER, then PUMP SOCKET.  STATE tracks what has been seen."
+  "Write random bytes to WRITER, then let PUMP read SOCKET.
+
+RNG chooses between garbage, one truncated message and one whole message, and how
+many queued FDS to attach.  INPUT is the input buffer and
+WRITER the peer socket; STATE is a plist updated in place with the :MESSAGES,
+:REJECTED and :FDS-CLOSED counts.  Signals a FUZZ-FAILURE when the pending octets
+or the buffer capacity pass their bounds; a WAYLAND.WIRE condition from the pump
+is a rejection and is only counted."
   (let* ((buffer
            (case (rng-below rng 5)
              (0 (rng-octets rng (1+ (rng-below rng 64))))   ; garbage
@@ -171,13 +217,15 @@ what it provoked.  RESET-INPUT-BUFFER closes them and returns how many."
                    (incf (getf state :messages))))
       (wire:wire-error ()
         ;; Garbage in the stream: the transport has rejected it.  Drop what is
-        ;; left so the next iteration starts from a known place -- and close the
+        ;; left so the next iteration starts from a known place, and close the
         ;; descriptors it had queued, which nobody else will.
         (incf (getf state :rejected))
         (incf (getf state :fds-closed) (close-pending-fds input))))
     (incf (getf state :fds-closed) (close-pending-fds input))
-    ;; Invariants: a partial message is bounded by the maximum message size, and
-    ;; the buffer only ever doubles from its 64 KiB start.
+    ;; Invariants: pending octets stay under twice the maximum message size, and
+    ;; the buffer, which only ever doubles from its 64 KiB start, stays under four
+    ;; times that start.  Both checks are at twice and four times the protocol's
+    ;; own sizes, so they catch runaway growth rather than one large message.
     (let ((pending (io:input-buffer-pending-octets input))
           (capacity (io:input-buffer-capacity input)))
       (when (> pending (* 2 wire:*max-message-size*))
@@ -190,13 +238,17 @@ what it provoked.  RESET-INPUT-BUFFER closes them and returns how many."
 ;;; ---------------------------------------------------------------------------
 ;;; Running it
 ;;; ---------------------------------------------------------------------------
+;;; A run is bounded, reproducible and leak-checked: a watchdog turns a hang into
+;;; a finding, the seed is printed before the first case, and the descriptor count
+;;; before the run is compared with the count after it.
 
 (defun call-with-deadline (seconds function)
-  "Call FUNCTION; return true when it finished within SECONDS.
+  "Call FUNCTION with no arguments; return true when it finished within SECONDS.
 
-A decoder that loops forever is a fuzz finding, not a reason to wait.  SBCL is
-the only supported implementation, so the watchdog is SB-EXT:WITH-TIMEOUT; a
-portable build would only report the hang after the fact."
+Returns NIL when the timeout fired.  A decoder that loops forever is a fuzz
+finding, not a reason to wait.  SBCL is the only supported implementation, so the
+watchdog is SB-EXT:WITH-TIMEOUT; a portable build would only report the hang after
+the fact."
   #+sbcl
   (handler-case (progn (sb-ext:with-timeout seconds (funcall function)) t)
     (sb-ext:timeout () nil))
@@ -209,9 +261,14 @@ portable build would only report the hang after the fact."
 (defun run (&key (iterations +default-iterations+) (seed 1)
                  (timeout (max 60 (ceiling iterations 10000)))
                  (stream *standard-output*) (error-stream *error-output*))
-  "Run ITERATIONS fuzz cases.  Returns true when every case behaved.
+  "Run ITERATIONS fuzz cases and return true when every case behaved.
 
-The seed is printed first, always: it is the whole reproduction recipe."
+SEED is printed before the first case and is the whole reproduction recipe: the
+same seed replays the same sequence, so the failing case reappears at the same
+iteration.  TIMEOUT bounds the run in seconds.  STREAM takes the progress and
+summary lines; ERROR-STREAM takes the diagnosis of a hang, a failing case or a
+descriptor leak.  Returns NIL when the run overran TIMEOUT, hit a FUZZ-FAILURE,
+left a descriptor open, or found no protocol schemas to decode against."
   (let* ((rng (make-seeded-rng seed))
          (messages (all-messages))
          (cases 0)
@@ -266,9 +323,11 @@ The seed is printed first, always: it is the whole reproduction recipe."
     ok))
 
 (defun main ()
-  "Entry point for scripts/fuzz.sh: run and quit with the verdict.
+  "Entry point for scripts/fuzz.sh: run, then quit with the verdict.
 
-Arguments are read from the command line: ITERATIONS [SEED]."
+Arguments are read from the command line as ITERATIONS [SEED], both integers;
+missing ITERATIONS means +DEFAULT-ITERATIONS+ and missing SEED means 1.  Exits
+with status 0 when the run passed and 1 when it failed."
   (let* ((arguments (uiop:command-line-arguments))
          (iterations (if arguments
                          (parse-integer (first arguments))

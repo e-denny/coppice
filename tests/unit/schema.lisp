@@ -1,23 +1,30 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; Schema tests: the XML reader on hand-written inputs, and then the real
-;;;; gate -- every vendored protocol compared against what wayland-scanner
-;;;; derives from the same XML.  The scanner is the oracle because it is the
-;;;; implementation every client and compositor on the machine agrees with.
+;;;; Schema tests: the XML reader on hand-written input, then the real gate --
+;;;; every vendored protocol compared against what wayland-scanner derives from
+;;;; the same XML.  The scanner is the oracle because it is the implementation
+;;;; every client and compositor on the machine agrees with.
 
 (in-package #:cl-user)
 
 (defpackage #:wayland.test.schema
   (:use #:cl #:rove)
   (:local-nicknames (#:wp #:wayland.protocol))
-  (:documentation "Tests for wayland.protocol: XML reader, schema, registry, oracle."))
+  (:documentation "Tests for wayland.protocol: reader, schema, registry and the scanner oracle."))
 
 (in-package #:wayland.test.schema)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hand-written XML
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; One protocol document exercises every construct the reader has to handle:
+;;; comments, character references, a self-closing element, SINCE attributes,
+;;; string, array and file-descriptor arguments, and enums with decimal,
+;;; hexadecimal and versioned entries.  Hand-written input fixes what the reader
+;;; must accept; the vendored corpus further down only proves agreement with the
+;;; scanner.
 
 (defparameter *sample*
   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
@@ -82,7 +89,8 @@
          (copyright (wp::trim-text (wp::xml-text (wp::xml-first-element root "copyright"))))
          (surface (first (wp::xml-elements root "interface"))))
     (ok (search "© 2026 Nobody & Friends" copyright))
-    ;; The commented-out argument must not become an argument.
+    ;; A comment is markup, not content: the argument written inside one must
+    ;; not turn up in the request.
     (let ((move (find "move" (wp::xml-elements surface "request")
                       :key (lambda (e) (wp::xml-attribute e "name"))
                       :test #'string=)))
@@ -169,6 +177,12 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Reader failures
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; Unbalanced markup, an unknown entity, an unquoted attribute and text before
+;;; the root all signal XML-ERROR; a well-formed document that breaks the schema
+;;; signals INVALID-SCHEMA.  A reader that returned a half-built object instead
+;;; would turn a bad protocol file into a wire error much later, far from the
+;;; file that caused it.
 
 (deftest xml-rejects-malformed-input
   (ok (signals (wp:parse-xml "<a><b></a>") 'wp:xml-error))
@@ -197,10 +211,18 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Registry
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; The section runs one round trip: register a parsed protocol, find its
+;;; interfaces by wire name, unregister, and find nothing left.  Registration
+;;; replaces an interface under its wire name and unregistration removes only the
+;;; interfaces the protocol itself installed.
 
 (deftest registry-roundtrip
-  ;; A dynamic rebinding, not CLear: other tests depend on the registry that
-  ;; cl-wayland-protocols populated at load time.
+  ;; Fresh tables through special bindings, not a cleared global registry:
+  ;; other tests read the registry cl-wayland-protocols populated at load time.
+  ;; The cleanup below runs while the bindings are still in force, so the tables
+  ;; it empties are these throwaway ones; the *PROTOCOLS* list it also resets is
+  ;; shared with every other test.
   (let ((wayland.protocol::*interfaces* (make-hash-table :test #'equal))
         (wayland.protocol::*interface-symbols* (make-hash-table :test #'equal)))
     (unwind-protect
@@ -219,15 +241,24 @@
 ;;; ---------------------------------------------------------------------------
 ;;; The oracle: wayland-scanner private-code
 ;;; ---------------------------------------------------------------------------
+;;;
+;;; The scanner's private-code output is the reference for names, version
+;;; numbers, opcodes, signatures and object-argument types.  The helpers below
+;;; scrape that C rather than re-deriving it, so a disagreement is between two
+;;; independent readings of the same XML and not between a reader and itself.
 
 (defun tests-directory ()
   (uiop:pathname-directory-pathname
    (asdf:component-pathname (asdf:find-system "cl-wayland-tests"))))
 
+;; The protocol XML sits beside the tests rather than inside the system, in a
+;; sibling protocols/ directory.
 (defun protocol-root ()
   (uiop:subpathname (uiop:pathname-parent-directory-pathname (tests-directory))
                     "protocols/"))
 
+;; Every XML file at or below DIRECTORY, in whatever order the directory listing
+;; returns; callers that compare or print the result sort it first.
 (defun collect-xml-files (directory)
   (append (remove-if-not (lambda (file)
                            (string-equal "xml" (or (pathname-type file) "")))
@@ -236,9 +267,11 @@
                 append (collect-xml-files subdirectory))))
 
 (defun scanner-source (xml-path)
-  "Run wayland-scanner's private-code generator on XML-PATH and return its text.
-private-code, not the header: the header has no message tables, and the tables
-are where opcodes and signatures live."
+  "Return wayland-scanner's private-code output for the XML file at XML-PATH.
+
+The generator writes to a temporary C file, which is read back as a string.
+Private-code, not the header: the header carries no message tables, and the
+tables are where opcodes and signatures live."
   (uiop:with-temporary-file (:pathname output :type "c")
     (uiop:run-program (list "wayland-scanner" "private-code"
                             (uiop:native-namestring xml-path)
@@ -315,7 +348,11 @@ are where opcodes and signatures live."
         (t (error "unexpected wl_message array name ~S" full-name))))
 
 (defun parse-types-reference (field)
-  "Parse `proto_types + 4` into (NAME . 4), or NIL for NULL."
+  "Return the types-array reference in FIELD as (NAME . OFFSET), or NIL.
+
+FIELD is the third element of a scanner message entry, such as
+\"wl_foo_types + 4\"; \"NULL\" and NIL both mean the message has no object
+arguments and therefore no slice of the types array."
   (cond ((null field) nil)
         ((string= (string-upcase field) "NULL") nil)
         (t (let* ((plus (position #\+ field))
@@ -325,7 +362,12 @@ are where opcodes and signatures live."
              (cons name offset)))))
 
 (defun parse-message-entries (body)
-  "Parse `{ \"name\", \"signature\", array + N },` groups."
+  "Return the message entries in BODY as a list of (NAME SIGNATURE REFERENCE).
+
+BODY is the initialiser of a static struct wl_message array.  Each braced group
+in it has the form { \"name\", \"signature\", array + N }; REFERENCE is the
+(NAME . OFFSET) pair PARSE-TYPES-REFERENCE returns, or NIL when the third
+element is NULL."
   (let ((entries '())
         (index 0))
     (loop
@@ -342,10 +384,12 @@ are where opcodes and signatures live."
     (nreverse entries)))
 
 (defun scrape-scanner-output (text)
-  "Scrape a private-code file into (values interfaces types-table).
+  "Scrape wayland-scanner private-code output into (values INTERFACES TYPES).
 
-INTERFACES maps name -> plist with :name :version :requests :events; TYPES maps
-the per-protocol types array name to a vector of C expressions."
+TEXT is the whole C output of one wayland-scanner private-code run.  INTERFACES
+maps an interface's wire name to a plist holding :NAME, :VERSION, :REQUESTS and
+:EVENTS; TYPES maps the per-protocol types array name to a vector of C
+expressions."
   (let ((types (make-hash-table :test #'equal))
         (messages (make-hash-table :test #'equal))
         (interfaces (make-hash-table :test #'equal)))
@@ -399,7 +443,13 @@ the per-protocol types array name to a vector of C expressions."
     (values interfaces types)))
 
 (defun oracle-message-types (entry types count)
-  "The scanner's types slice for a message with COUNT object arguments."
+  "Return the scanner's types slice for ENTRY, a message with COUNT arguments.
+
+ENTRY is a (NAME SIGNATURE REFERENCE) list from PARSE-MESSAGE-ENTRIES and TYPES
+the table SCRAPE-SCANNER-OUTPUT returned.  The slice is a list of C expressions,
+one per argument.  A missing array or a short one yields a diagnostic string in
+place of the expressions, so the fault surfaces as a reported difference rather
+than as a type error inside the comparison."
   (let ((reference (third entry)))
     (cond ((null reference)
            (when (plusp count) (list "<scanner has no types array>")))
@@ -413,10 +463,11 @@ the per-protocol types array name to a vector of C expressions."
                                  "<types array too short>")))))))
 
 (defun expected-message-types (message)
-  "wayland-scanner's types slice for MESSAGE: one entry per argument, NULL
-unless the argument is an object or new_id with a declared interface.  A
-message with no object arguments gets no slice at all (the scanner points it at
-types + 0)."
+  "Return the types slice expected for MESSAGE, one entry per argument.
+
+The scanner emits &NAME_interface for an object or new_id argument with a
+declared interface and NULL otherwise.  A message with no object arguments gets
+no slice at all, because the scanner points its entry at types + 0."
   (when (some (lambda (arg) (member (wp:arg-type arg) '(:object :new-id)))
               (wp:message-args message))
     (mapcar (lambda (arg)
@@ -426,6 +477,10 @@ types + 0)."
                   "NULL"))
             (wp:message-args message))))
 
+;; Compares INTERFACE with one ORACLE plist and the TYPES table beside it: name,
+;; version and, for every message in opcode order, name, signature and object
+;; types.  Every difference is collected into the returned list of strings, so a
+;; failing protocol reports all its faults rather than the first one.
 (defun compare-interface (interface oracle types)
   (let ((problems '())
         (name (wp:interface-name interface)))
@@ -465,6 +520,9 @@ types + 0)."
                              expected actual)))))))
     (nreverse problems)))
 
+;; The interface sets are compared as well as the interfaces themselves: an
+;; interface the scanner emits and the reader drops would otherwise go unnoticed.
+;; The returned list of strings is empty when the two readings agree.
 (defun oracle-problems (xml-path protocol)
   (multiple-value-bind (oracle types)
       (scrape-scanner-output (scanner-source xml-path))

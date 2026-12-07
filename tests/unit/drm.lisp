@@ -2,21 +2,22 @@
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
 ;;;; DRM tests: mode arithmetic, mode choice, connector naming, dumb-buffer
-;;;; geometry, the release order, and the kernel's own view through sysfs (D54).
+;;;; geometry, the release order, a seat's descriptor, the kernel's own view
+;;;; through sysfs, the atomic path's arithmetic, and the device numbers
+;;;; linux-dmabuf feedback names.
 ;;;;
 ;;;; No card is opened here.  The contract -- the functions a compositor calls --
-;;;; is plain functions over a six-function protocol, so a recording device stands
-;;;; in for the kernel and these tests assert the arguments and the order a real
-;;;; card would have been given.  What only a real card can answer -- what is
+;;;; consists of plain functions over a six-function protocol, so a recording device
+;;;; stands in for the kernel and these tests assert the arguments and the order a
+;;;; real card would have been given.  What only a real card can answer -- what is
 ;;;; plugged in, what the driver's pitch is, whether ADDFB is allowed without
-;;;; master -- is scripts/drm-gate.lisp's business, and that is where it is
-;;;; checked.
+;;;; master -- belongs to scripts/drm-gate.lisp, and that is where it is checked.
 ;;;;
-;;;; Three levels, because three things go wrong independently:
+;;;; Three levels of that contract, because three things go wrong independently:
 ;;;;
-;;;;   * arithmetic: a refresh rate from a clock and two totals, a pixel from a
-;;;;     padded pitch, a buffer's size from its pitch -- numbers a card cannot
-;;;;     tell you are wrong;
+;;;;   * arithmetic: a refresh rate from a clock and two totals, a pixel's offset
+;;;;     from a padded pitch, a buffer's size from its pitch -- numbers a card
+;;;;     cannot report as wrong;
 ;;;;   * policy: which mode a connector should be programmed with;
 ;;;;   * the syscall contract: what is asked for, and what is released first.
 
@@ -26,14 +27,19 @@
   (:use #:cl #:rove)
   (:local-nicknames (#:drm #:cf.backend.drm)
                     (#:ffi #:wayland.ffi))
-  (:documentation "Tests for cf.backend.drm: pure arithmetic, policy and the
-kernel-call contract (D54)."))
+  (:documentation "Tests for cf.backend.drm: arithmetic, mode choice, the
+kernel-call contract, a seat's descriptor, sysfs and the atomic path's numbers."))
 
 (in-package #:wayland.test.drm)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fixtures
 ;;; ---------------------------------------------------------------------------
+;;
+;; Constructors for the records the tests compare, so each test names only the field
+;; it is about.  The defaults describe a 3840x2160 mode at a 594 MHz clock with
+;; 4400x2250 totals and an HDMI-A-1 connector at id 138, so a test that leaves a slot
+;; out still builds something a card could have reported.
 
 (defvar *directory-counter* 0)
 
@@ -60,7 +66,13 @@ kernel-call contract (D54)."))
 
 (defun make-mode (&key (name "3840x2160") (clock 594000) (width 3840) (height 2160)
                         (htotal 4400) (vtotal 2250) (type 0))
-  "A mode with the fields the arithmetic uses; the sync fields are left at zero."
+  "Return a mode with the fields the arithmetic reads.
+
+NAME is the mode's own name string, CLOCK the pixel clock in kHz, and WIDTH and
+HEIGHT the visible size.  HTOTAL and VTOTAL are the totals the clock is divided by,
+so the default clock and totals give 60 Hz.  TYPE is the DRM mode type flags, zero
+unless a test needs the preferred bit.  The sync fields are left at zero, since
+nothing here reads them."
   (drm::%make-drm-mode :name name :clock clock
                        :hdisplay width :vdisplay height
                        :htotal htotal :vtotal vtotal :type type))
@@ -76,6 +88,10 @@ kernel-call contract (D54)."))
 ;;; ---------------------------------------------------------------------------
 ;;; A device that records what it was asked, and answers like a card
 ;;; ---------------------------------------------------------------------------
+;;
+;; The seam is the six kernel calls, so the device records each call's arguments and
+;; answers with numbers the test chose.  What is under test above it is the contract:
+;; the argument checks, the handle a buffer remembers, and the order of release.
 
 (defclass recording-drm-device (drm:drm-device)
   ((calls :initform '() :accessor recording-calls)
@@ -87,11 +103,15 @@ kernel-call contract (D54)."))
    (framebuffer :initarg :framebuffer :initform 42 :accessor recording-framebuffer)
    (mapping :initarg :mapping :initform nil :accessor recording-mapping))
   (:documentation
-   "A DRM-DEVICE whose six kernel calls are recorded instead of made.
+   "A DRM-DEVICE whose kernel calls are recorded instead of made.
 
-The pitch and size are the driver's answers, and they are the caller's to
-choose: that is the point of the seam -- a padded pitch is a real case and a
-unit test can create it."))
+Every buffer call is pushed onto RECORDING-CALLS in the order it was made, and the
+answer comes from a slot: HANDLE, PITCH and SIZE from DRM-CLAIM-DUMB, FRAMEBUFFER from
+DRM-ALLOCATE-FRAMEBUFFER and MAPPING from DRM-MAP-DUMB-MEMORY.  The answers a
+driver would give are the constructor's arguments, which is the point of the seam:
+a padded pitch is a real case, and only a test that picks the answer can create
+it.  INVENTORY is returned as it stands, and RECORDING-INVENTORY-PROBE remembers
+the PROBE argument DRM-INVENTORY was asked with."))
 
 (defmethod drm:drm-inventory ((device recording-drm-device) &key (probe t))
   (setf (recording-inventory-probe device) probe)
@@ -126,11 +146,20 @@ unit test can create it."))
   (push (list :release-dumb handle) (recording-calls device)))
 
 (defun memory-device (&rest initargs)
-  "A recording device: no descriptor, every kernel call recorded."
+  "Return a recording device that opens nothing and records every kernel call.
+
+INITARGS go to the RECORDING-DRM-DEVICE constructor.  The path slot holds a name
+that is not a node and the descriptor is NIL, so DRM-DEVICE-OPEN-P answers false.
+PITCH, SIZE, HANDLE, FRAMEBUFFER and MAPPING set the answers the device gives, and
+INVENTORY what DRM-INVENTORY returns."
   (apply #'make-instance 'recording-drm-device :path "memory" :fd nil initargs))
 
 (defun mapped-memory (&key (size 256))
-  "A real memfd mapping of SIZE octets: (values MAPPING FD)."
+  "Return a real memfd mapping of SIZE octets: (values MAPPING FD).
+
+MEMFD-CREATE makes the descriptor and SET-FILE-SIZE grows it to SIZE; MAPPING is
+readable and writable.  FD is left open, so the caller unmaps and closes it when
+the test is finished."
   (let ((fd (ffi:memfd-create "cl-wayland-drm-test")))
     (ffi:set-file-size fd size)
     (values (ffi:map-file fd size
@@ -140,6 +169,11 @@ unit test can create it."))
 ;;; ---------------------------------------------------------------------------
 ;;; A mode's refresh is its clock and its totals
 ;;; ---------------------------------------------------------------------------
+;;
+;; Refresh stays an integer number of millihertz so that 59.94 Hz and 60 Hz compare
+;; unequal, and mode choice is a total order over modes: an exact size, then the
+;; monitor's preferred mode, then the largest area, then the fastest, then the cheaper
+;; clock, then the first by name.
 
 (deftest a-modes-refresh-comes-from-its-clock-and-its-totals
   (testing "a 3840x2160 mode at a 594 MHz clock and 4400x2250 totals is 60 Hz"
@@ -226,6 +260,11 @@ unit test can create it."))
 ;;; ---------------------------------------------------------------------------
 ;;; A dumb buffer is its pitch, not its width
 ;;; ---------------------------------------------------------------------------
+;;
+;; Pixels are addressed through the pitch the driver returned, because a width-based
+;; offset treats the padding at the end of each row as image data.  A driver may
+;; answer a pitch wider than the width requires but never narrower, and both cases are
+;; asserted against a real mapping.
 
 (deftest a-dumb-buffers-pixels-are-addressed-through-its-pitch
   (multiple-value-bind (mapping fd) (mapped-memory :size 120)
@@ -236,12 +275,12 @@ unit test can create it."))
            (ok (= 120 (drm:dumb-buffer-minimum-size buffer))
                "three rows of a 40-byte pitch, not of 8 x 4")
            (setf (drm:dumb-buffer-mapping buffer) mapping)
-           ;; Pixel (0,0) is 0x11223344 stored little-endian: 44 33 22 11.
+           ;; Pixel (0,0) holds 0x11223344 stored little-endian: octets 44 33 22 11.
            (loop for index below 4
                  do (setf (cffi:mem-aref mapping :uint8 index)
                           (aref #(#x44 #x33 #x22 #x11) index)))
-           ;; Pixel (1,2) starts at 2 x 40 + 4 = 84, and the padding of row 0
-           ;; (offsets 32..39) is NOT where row 1 starts.
+           ;; Pixel (1,2) starts at 2 x 40 + 4 = 84; the padding of row 0, offsets
+           ;; 32..39, is not where row 1 begins.
            (loop for index below 4
                  do (setf (cffi:mem-aref mapping :uint8 (+ 84 index))
                           (aref #(#xAA #xBB #xCC #xDD) index)))
@@ -271,6 +310,11 @@ unit test can create it."))
 ;;; ---------------------------------------------------------------------------
 ;;; The contract: what is asked for, and what is released first
 ;;; ---------------------------------------------------------------------------
+;;
+;; The recording device stands where the kernel would, so these tests are about
+;; arguments and order rather than results: the release order is part of the
+;; contract, because a framebuffer left behind keeps the memory alive after the
+;; handle is gone and a mapping left behind is a SIGBUS waiting for the next frame.
 
 (deftest creating-a-dumb-buffer-asks-for-32-bit-pixels
   (let ((device (memory-device :pitch 64 :size 256)))
@@ -376,10 +420,11 @@ unit test can create it."))
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; Once a seat owns the session, a compositor never opens the card itself: libseat
-;; opens the node and hands over the descriptor (D56's TakeDevice route, which is
-;; what 4d-3 needs).  No card is involved in either test below -- one adopts a
-;; description a test supplies, the other adopts a descriptor that is not a card --
-;; because the claim being made is about the handover and not about the driver.
+;; opens the node and hands over the descriptor, which is the route a multi-seat
+;; compositor needs.  No card is involved in any of the three tests below -- one
+;; adopts the description a test supplies, one a descriptor that is not a card, one a
+;; value that is not a descriptor at all -- because the claim is about the handover
+;; and not about the driver.
 
 (deftest a-seats-descriptor-becomes-a-device-without-a-path-being-opened
   (let* ((fd (ffi:memfd-create "cl-wayland-adopt-test"))
@@ -432,6 +477,11 @@ over ownership, not a loan")))
 ;;; ---------------------------------------------------------------------------
 ;;; The kernel's view: sysfs
 ;;; ---------------------------------------------------------------------------
+;;
+;; The files under /sys/class/drm say what is plugged in, what each connector's status
+;; and enabled state are, and which driver owns the card, all without opening a node.
+;; The tests lay the same tree out in a temporary directory and read it back, so the
+;; parsing is pinned without a card.
 
 (deftest sysfs-cards-are-only-the-cards
   (with-test-directory (directory)
@@ -488,7 +538,7 @@ over ownership, not a loan")))
       (ok (uiop:string-suffix-p (second paths) "/card1") "then card1"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The atomic path's arithmetic, without a card (D83)
+;;; The atomic path's arithmetic, without a card
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; Atomic KMS is an interface of names and numbers: property names the driver has,
@@ -496,12 +546,12 @@ over ownership, not a loan")))
 ;; way no frame would show is the conversion -- 16.16 fixed point, a negative
 ;; position two's-complemented in a uint64, a plane type read as the wrong kind --
 ;; so those are functions and they are tested here.  What only a card can answer
-;; (does this driver have the properties, does the kernel accept the request) is
-;; clause 21's and clause 22's business.
+;; (does this driver have the properties, does the kernel accept the request) belongs
+;; to scripts/drm-gate.lisp and scripts/drm-modeset-gate.lisp.
 
 (deftest a-modifier-is-a-request-the-kernel-must-be-told-about
-  ;; D120: DRM_MODE_FB_MODIFIERS is what makes the modifier array mean anything.  Measured
-  ;; on card1: the same tiled framebuffer is EINVAL without the flag and accepted with it.
+  ;; DRM_MODE_FB_MODIFIERS is what makes the modifier array mean anything.  Measured on
+  ;; card1: the same tiled framebuffer is EINVAL without the flag and accepted with it.
   (ok (= 0 (drm:drm-fb2-flags nil)) "a buffer with no modifier asks for nothing")
   (ok (= 2 (drm:drm-fb2-flags 0)) "a modifier -- even LINEAR -- asks for the modifiers flag")
   (ok (= 2 (drm:drm-fb2-flags #x200000000401901)))
@@ -527,9 +577,9 @@ carries a signed position"))
 not silently the cursor"))
 
 (deftest a-cursor-plane-rectangle-subtracts-its-hotspot-before-scaling
-  ;; The software cursor's arithmetic, in the one place the hardware path can
-  ;; disagree with it: a pointer that jumps by its hotspot when a scale-2 output
-  ;; picks up the plane is a bug a person reports as "the cursor is offset".
+  ;; The software cursor's arithmetic, tested where the hardware path could disagree
+  ;; with it: a pointer that jumps by its hotspot when a scale-2 output picks up the
+  ;; plane is the bug a person reports as a cursor that is offset.
   (flet ((rect (x y hotspot-x hotspot-y width height &key (scale 1) (buffer-scale 1))
            (multiple-value-list
             (drm:drm-cursor-plane-rect x y hotspot-x hotspot-y width height
@@ -548,13 +598,13 @@ not silently the cursor"))
         "a pointer hanging off the top-left corner is a negative position, not a wrap")))
 
 ;;; ---------------------------------------------------------------------------
-;;; The device numbers linux-dmabuf feedback names (D134)
+;;; The device numbers linux-dmabuf feedback names
 ;;; ---------------------------------------------------------------------------
 ;;
 ;; A client compares the dev_t in a tranche with the DRM nodes it can open, so the number
 ;; has to be the kernel's own st_rdev and the render node has to belong to the card that was
-;; opened.  Both are environment questions; a machine without card1 asserts what can be
-;; asserted without one (a path that is not a device has no number) and skips the rest.
+;; opened.  Both are environment questions; a machine without card1 checks only the
+;; cases that need no card (a path that is not a device has no number) and skips the rest.
 
 (deftest a-device-number-is-the-kernel-s-own
   (ok (null (ffi:device-number "/tmp"))

@@ -1,8 +1,8 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-2a gate: a libwayland shm client draws through our headless
-;;;; compositor, and the frame it produced is checked pixel by pixel.
+;;;; A libwayland shm client draws through the headless compositor, and the
+;;;; frame it produced is checked pixel by pixel.
 ;;;;
 ;;;; Run by scripts/headless-frame.sh, which compiles the client first.  The
 ;;;; environment carries HEADLESS_CLIENT (the binary), FRAME_PNG (where the
@@ -22,10 +22,12 @@
 (defparameter *blue* #xFF0000FF "Premultiplied, opaque blue.")
 
 (defun wait-for-client (compositor process timeout)
-  "Pump the compositor until PROCESS exits, or TIMEOUT seconds pass.
+  "Pump COMPOSITOR until PROCESS exits, or TIMEOUT seconds elapse.
 
 A frame callback is what lets the client exit, and it only arrives after a
-render, so this loop is the whole compositor lifecycle under test."
+render, so this loop is the whole compositor lifecycle under test.  Returns T
+when PROCESS exits on its own, and NIL at the deadline, after killing PROCESS
+with SIGTERM."
   (let ((display (cf:compositor-display compositor))
         (deadline (+ (get-internal-real-time)
                      (* timeout internal-time-units-per-second))))
@@ -39,7 +41,12 @@ render, so this loop is the whole compositor lifecycle under test."
       (wayland.server:run-once display :timeout 0.01))))
 
 (defun check (compositor pixels)
-  "PIXELS is a list of (x y expected description); return a failure count."
+  "Compare each expected pixel against the rendered frame.
+
+PIXELS is a list of (X Y EXPECTED DESCRIPTION) entries: EXPECTED is the packed
+ARGB value the frame should hold at (X, Y) and DESCRIPTION names that pixel in
+the report.  Prints one line per entry and returns the number of pixels that
+differ from EXPECTED."
   (let ((failures 0))
     (dolist (entry pixels)
       (destructuring-bind (x y expected description) entry
@@ -63,10 +70,10 @@ render, so this loop is the whole compositor lifecycle under test."
          (format t "compositor: 256x256 headless, socket ~A~%"
                  (wayland.server:display-socket-path (cf:compositor-display compositor)))
          (setf process (sb-ext:run-program client nil :wait nil :output t :error t))
-         ;; There is a softwar cursor now (D31) and it is drawn at the pointer.
-         ;; Park it away from every pixel asserted below -- the cursor's own
-         ;; pixels are what the scene gate checks; this clause is about the
-         ;; buffer's position and must not accidentally measure an arrow.
+         ;; The cursor is drawn at the pointer position, so park the pointer
+         ;; away from every pixel asserted below: the cursor's own pixels are
+         ;; what the scene gate checks, while this clause is about the buffer's
+         ;; position and must not accidentally measure an arrow.
          (cf:inject-pointer-motion compositor 128 128)
          (unless (wait-for-client compositor process 10)
            (format t "FAIL: the client did not finish within 10 s~%")
@@ -79,7 +86,7 @@ render, so this loop is the whole compositor lifecycle under test."
          ;; The frame that matters was rendered while the client was alive: its
          ;; commit marked the output dirty and an idle drew it.  Re-rendering now
          ;; would clear the target, because the client is gone and its surface
-         ;; with it -- which is exactly the trap this comment exists to prevent.
+         ;; with it, so the checks below must not force another render.
          (unless (plusp (cf:compositor-frame-count compositor))
            (format t "FAIL: no frame was ever rendered~%")
            (setf ok nil))

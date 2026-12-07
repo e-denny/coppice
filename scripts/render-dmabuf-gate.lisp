@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; The phase-5 gate, fourth half (clause 29): a client hands us a dma-buf (D72).
+;;;; The dma-buf gate: a client hands the compositor a dma-buf.
 ;;;;
 ;;;; Run by scripts/render-dmabuf-gate.sh.  A Lisp client (scripts/dmabuf-client.lisp)
 ;;;; allocates a libdrm dumb buffer, writes four coloured quadrants into it, exports it
@@ -9,16 +9,21 @@
 ;;;; This compositor imports it as an EGLImage and draws it with the texture program.
 ;;;; The frame is then compared, byte for byte, with the same quadrants filled by the
 ;;;; reference renderer -- and every quadrant's colour is counted, because a frame with
-;;;; no client in it compares equal to another frame with no client in it (D76).
+;;;; no client in it compares equal to another frame with no client in it, and two such
+;;;; frames agree about nothing.
 ;;;;
 ;;;; What is checked, in order:
 ;;;;
-;;;;   1. a pixman compositor does not advertise the global at all (D72's first rule);
+;;;;   1. a pixman compositor does not advertise the global at all;
 ;;;;   2. a GPU compositor does, at version 3, and offers XRGB8888 with LINEAR;
 ;;;;   3. create_immed's buffer arrives and is drawn exactly where pixman would draw it;
 ;;;;   4. create's buffer, whose id the *server* chose and delivered in `created', too;
 ;;;;   5. an unadvertised format is INVALID_FORMAT (code 4), not a crash;
-;;;;   6. two planes for a one-plane format is INCOMPLETE (code 3), not a crash.
+;;;;   6. a gap in the plane indices is INCOMPLETE (code 3), not a crash.
+;;;;
+;;;; Four further cases drive real clients: weston's dma-buf client, a weston client that
+;;;; allocates by the feedback it is given, vkcube, and a fullscreen window with a menu
+;;;; over it.  Each is skipped, not failed, when its binary or its fixture is missing.
 ;;;;
 ;;;; No master, no mode, no screen: a dumb buffer can be made on a card another
 ;;;; compositor owns, which is why this runs while the machine is in use.  No GPU or no
@@ -40,22 +45,30 @@
 (defparameter *client* nil)
 (defparameter *frame* nil)
 (defparameter *captured* nil)
+;; The gate's tally, printed at the end: RECORD-CHECK counts each check and each failure,
+;; and MAIN counts a failure for a case that raised instead of recording a check.
 (defparameter *checks* 0)
 (defparameter *failures* 0)
 
+;; The output every case renders at, and the opaque black a frame starts from.  The
+;; compositor and the reference frame are built with the same pair, so a comparison is
+;; of content and not of size, and anything but black in a frame is something drawn.
 (defparameter *width* 200)
 (defparameter *height* 150)
 (defparameter *background* #xFF000000)
 
 (defun find-global (display interface)
-  "The global named INTERFACE on DISPLAY, comparing the wire names.
+  "Return the global named INTERFACE on DISPLAY, comparing the wire names.
 
 FIND-GLOBAL in the server compares with EQL, which is right for a symbol and wrong for
 a string -- two equal strings are two objects.  A gate that asked it by name would
-conclude, wrongly, that nothing was advertised."
+conclude, wrongly, that nothing was advertised.  Returns NIL when DISPLAY advertises no
+such global."
   (find interface (wayland.server:display-globals display)
         :key #'wayland.server:global-interface :test #'string=))
 
+;; Every check in this file goes through here, so the printed line and the tally cannot
+;; disagree about what passed.
 (defun record-check (ok description &optional detail)
   (incf *checks*)
   (if ok
@@ -68,6 +81,8 @@ conclude, wrongly, that nothing was advertised."
 ;;; Pumping both ends
 ;;; ---------------------------------------------------------------------------
 
+;; Whether any surface is mapped with a buffer: the moment the client is on screen, and
+;; the moment CAPTURE-FRAME can photograph it.
 (defun surface-mapped ()
   (some (lambda (surface)
           (and (wayland.server:surface-mapped-p surface)
@@ -75,21 +90,23 @@ conclude, wrongly, that nothing was advertised."
         (cf:compositor-surfaces *compositor*)))
 
 (defun capture-frame ()
-  "Render the frame while the client's buffer is on screen, and keep its pixels.
+  "Render the frame while the client's buffer is on screen, and keep its octets in *FRAME*.
 
-Rendering here, once, at the moment the surface is first mapped, is the whole point:
-a frame captured after the client has gone is a frame with no client in it (D76)."
+Sets *CAPTURED* true, which keeps PUMP from photographing the same moment again.
+Rendering here, once, at the moment the surface is first mapped, is the whole point: a
+frame captured after the client has gone is a frame with no client in it."
   (cf:invalidate-output *compositor*)
   (cf:render-frame *compositor*)
   (setf *frame* (cf:frame-octets *compositor*)
         *captured* t))
 
 (defun pump (predicate &key (seconds 30))
-  "One reactor step for the compositor and one for the client, until PREDICATE.
+  "Pump both ends until PREDICATE holds, giving up after SECONDS.
 
-Both ends live in this process, so neither can be allowed to block: the compositor's
-run-once and the client's dispatch each get a turn, and a mapped client is photographed
-the first time it is seen."
+Returns T when PREDICATE held, NIL at the deadline.  Both ends are live in this process,
+so neither may block: the compositor's run-once and the client's dispatch each get a
+turn, and a mapped client is photographed the first time it is seen, unless the caller
+has already set *CAPTURED* by hand."
   (let ((display (cf:compositor-display *compositor*))
         (deadline (+ (get-internal-real-time)
                      (* seconds internal-time-units-per-second))))
@@ -99,8 +116,9 @@ the first time it is seen."
       (when (> (get-internal-real-time) deadline)
         (return nil))
       (wayland.server:run-once display :timeout 0)
-      ;; The third-party case has no in-process client: it is a child process, and the
-      ;; compositor's own socket is what it talks to.
+      ;; A third-party client is a child process, not an object in this process: it
+      ;; talks to the compositor's own socket, so *CLIENT* is NIL and only the
+      ;; compositor gets a turn.
       (when *client*
         (wc:dispatch *client* :timeout 0))
       (when (and (not *captured*) (surface-mapped))
@@ -112,7 +130,10 @@ the first time it is seen."
 ;;; ---------------------------------------------------------------------------
 
 (defun reference-frame ()
-  "The client's four quadrants at its attach offset, drawn by the reference renderer."
+  "Return the client's four quadrants at its attach offset, drawn by the reference renderer.
+
+The frame is *WIDTH* by *HEIGHT* pixels of premultiplied ARGB, filled with *BACKGROUND*
+first, which is what the compositor's own frame also starts from."
   (let ((target (cf.render:make-target *width* *height*
                                        :renderer (cf.render:reference-renderer))))
     (unwind-protect
@@ -128,13 +149,19 @@ the first time it is seen."
       (cf.render:destroy-target target))))
 
 (defun word-at (octets x y)
-  "The premultiplied ARGB word at X, Y of a frame of *WIDTH*."
+  "Return the premultiplied ARGB word at X, Y of a frame *WIDTH* pixels wide.
+
+OCTETS holds a frame as four-byte pixels, each read as a little-endian 0xAARRGGBB word,
+which is the convention every counter in this file shares."
   (let ((index (+ (* y *width* 4) (* x 4))))
     (logior (aref octets index)
             (ash (aref octets (1+ index)) 8)
             (ash (aref octets (+ index 2)) 16)
             (ash (aref octets (+ index 3)) 24))))
 
+;; A frame is four bytes per pixel.  COUNT-WORD counts the pixels of one colour, and the
+;; two difference reporters say where two frames part company; all three rebuild each
+;; pixel's word from its bytes the way WORD-AT does.
 (defun count-word (octets word)
   (loop for index below (length octets) by 4
         count (= word (logior (aref octets index)
@@ -167,12 +194,14 @@ the first time it is seen."
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *compositor-arguments* nil
-  "Extra keyword arguments for WITH-COMPOSITOR's session.
+  "Extra keyword arguments for the session WITH-COMPOSITOR builds.
 
-Only the feedback case uses any: naming the card's dev_t and its render node's is what
-lets the dma-buf global be version 5 instead of 3 (D134), and a headless session has no
-card of its own to ask.")
+A list of keyword arguments, passed on verbatim.  Only the feedback case supplies any:
+naming the card's dev_t and its render node's is what lets the dma-buf global be version
+5 instead of 3, because a headless session has no card of its own to ask.")
 
+;; Bind a fresh headless compositor as *COMPOSITOR*, with clean *FRAME*, *CAPTURED* and
+;; *CLIENT*, for BODY; its display is closed however BODY leaves.
 (defmacro with-compositor (&body body)
   `(let ((*compositor* (apply #'cf:make-headless-compositor
                               :width *width* :height *height* :scale 1
@@ -184,25 +213,35 @@ card of its own to ask.")
          (*frame* nil)
          (*captured* nil)
          (*client* nil))
-     ;; The arrow would be a bitmap item over the client's buffer; this clause is
-     ;; about the client's pixels, so the pointer is taken out of the picture.
+     ;; The pointer is a bitmap item drawn over the client's buffer, and this case is
+     ;; about the client's pixels, so the cursor is taken out of the picture.
      (setf (cf:compositor-cursor-visible-p *compositor*) nil)
      (unwind-protect (locally ,@body)
        (when *client*
          (ignore-errors (wc:disconnect *client*)))
-       ;; A protocol error closed the connection from the other side; one more turn
-       ;; lets the compositor finish tearing that client down cleanly.
+       ;; A protocol error may have closed the connection from the other side; one more
+       ;; turn lets the compositor finish tearing that client down cleanly.
        (ignore-errors (wayland.server:run-once (cf:compositor-display *compositor*)
                                                :timeout 0.01))
        (wayland.server:close-display (cf:compositor-display *compositor*)))))
 
 (defun run-client (mode)
-  "Connect, run one dmabuf-client session, and answer its (format modifier ...) values."
+  "Connect, run one DMABUF-CLIENT session in MODE, and return what it drew.
+
+MODE is a session mode of DMABUF-CLIENT.  The values are the ones DMABUF-CLIENT:RUN
+answers: the format, the modifier, the width, the height, the pitch, and the wl_buffer
+the compositor was handed."
   (setf *client* (wc:connect))
   (dmabuf-client:run *client* :mode mode :pump #'pump))
 
 (defun check-frame (name)
-  "The captured frame against the reference, plus every quadrant's colour."
+  "Record the frame checks that NAME's case has to pass.
+
+NAME prefixes each check's description.  The captured frame must exist and be the size of
+the output, must equal the same pattern filled by the reference renderer byte for byte,
+and must hold exactly 768 pixels of each quadrant's colour; the last three checks place
+red, blue and white where the client drew them, so a frame with a quadrant swapped or
+upside down cannot pass."
   (record-check (and *frame* (= (length *frame*) (* *width* *height* 4)))
                 (format nil "~A: a frame was captured while the client was mapped" name)
                 (format nil "~D octets" (if *frame* (length *frame*) 0)))
@@ -263,7 +302,10 @@ card of its own to ask.")
 ;;; ---------------------------------------------------------------------------
 
 (defun expect-protocol-error (name mode code)
-  "Run MODE and insist the compositor answers with protocol error CODE."
+  "Run the client in MODE and insist the compositor answers with protocol error CODE.
+
+Records one check.  The client's display error is caught and its code must be EQL to
+CODE; a condition of another kind, or none at all, is reported in the check's detail."
   (let ((seen :nothing))
     (with-compositor
       (handler-case
@@ -279,7 +321,10 @@ card of its own to ask.")
                   (format nil "error code ~A (expected ~D)" seen code))))
 
 (defun frame-nonblack (frame)
-  "How many pixels of FRAME are not (nearly) black: is the client drawn at all?"
+  "Return how many pixels of FRAME have red, green or blue above 40.
+
+The alpha byte is ignored, so the count tells a client's window from the black
+background it is drawn on."
   (loop for index below (length frame) by 4
         for word = (logior (aref frame index)
                            (ash (aref frame (1+ index)) 8)
@@ -290,7 +335,10 @@ card of its own to ask.")
                   (> (ldb (byte 8 0) word) 40))))
 
 (defun find-executable (name)
-  "NAME on PATH, as a namestring, or NIL.  The gate may not run it."
+  "Return NAME as found on PATH, as a namestring, or NIL when it is not there.
+
+Directories are skipped, so only a file answers.  The caller decides what to do with it,
+and a NIL answer means the gate cannot run that client."
   (let ((path (uiop:getenv "PATH")))
     (when path
       (loop for directory in (uiop:split-string path :separator '(#\:))
@@ -303,13 +351,15 @@ card of its own to ask.")
 (defvar *client-commits* 0
   "How many commits that named damage any client has made: a client's own beat.
 
-The animation check below has to catch the client *changing something*, and this is the
-only statement that says it did.  Counting commits and waiting for the count to move is
-what makes that check evidence: the earlier version photographed the next pump iteration,
-which is a millisecond later, and two captures of a client that renders at 60 Hz are the
-same picture unless a commit happened to land in between (measured: two frames of
+The animation checks have to catch the client *changing something*, and this is the only
+statement that says it did.  Counting commits and waiting for the count to move is what
+makes those checks evidence: photographing the next pump iteration instead is a
+millisecond later, and two captures of a client that renders at 60 Hz are the same
+picture unless a commit happens to land in between (measured: two frames of
 weston-simple-dmabuf-egl, 12305 non-black pixels each, while the cube was turning).")
 
+;; A commit that names no damage changes nothing on screen, so only the damaged ones move
+;; the count.
 (defmethod wayland.server:surface-committed :after ((surface wayland.server:surface) damage)
   (declare (ignore surface))
   (when damage
@@ -321,9 +371,9 @@ weston-simple-dmabuf-egl, 12305 non-black pixels each, while the cube was turnin
 The gate's own client is in this repository and allocates with a dumb buffer, so it
 would not notice a client that describes an *allocator's* buffer: weston's client adds
 one plane per plane GBM reports, and on this driver an AMD tiled buffer has two (colour
-and compression metadata).  Requiring two planes for a one-plane format disconnected it
--- the defect this case exists for (D78).  Skipped, not failed, when the client is not
-installed: it is weston's, not ours."
+and compression metadata).  Requiring two planes for a one-plane format disconnects it,
+which is the defect this case exists for.  Skipped, not failed, when the client is not
+installed: the binary is weston's, not this repository's."
   (format t "~%5. a real client: weston-simple-dmabuf-egl~%")
   (let ((binary (find-executable "weston-simple-dmabuf-egl")))
     (unless binary
@@ -360,8 +410,8 @@ installed: it is weston's, not ours."
                    ;; picture waits for the commit that says something changed, which is
                    ;; what makes "the next frame differs" evidence rather than a coin
                    ;; toss on whether the client redrew in the millisecond between two
-                   ;; captures (found by the D81 gate run: two captures, 12305 non-black
-                   ;; pixels each, of a cube that was turning).
+                   ;; captures (measured: two captures, 12305 non-black pixels each, of a
+                   ;; cube that was turning).
                    (setf *captured* :manual
                          *frame* nil)
                    (unless (pump (lambda () (> *client-commits* commits)) :seconds 10)
@@ -376,10 +426,13 @@ installed: it is weston's, not ours."
             (sb-ext:process-kill process 15)))))))
 
 (defun third-party-frame-checks (name process &key expected-buffer-type (animated t))
-  "The checks every real client's frame has to pass, whatever allocated its buffer.
+  "Record the checks every real client's frame has to pass, whatever allocated its buffer.
 
-ANIMATED is NIL for a client whose picture is deliberately static: weston's feedback
-client exists to exercise the parameters, and one commit is the whole of what it promises."
+NAME names the client and prefixes each check, PROCESS is the running child, and
+EXPECTED-BUFFER-TYPE is the class the surface's current buffer must have.  ANIMATED is
+NIL for a client whose picture is deliberately static: weston's feedback client exists to
+exercise the parameters, and one commit is the whole of what it promises.  Signals an
+error when the client never presents, stops presenting, or exits early."
   (unless (pump (lambda () *captured*) :seconds 30)
     (error "~A never put a frame on screen" name))
   (let* ((surface (find-if (lambda (surface)
@@ -416,13 +469,14 @@ client exists to exercise the parameters, and one commit is the whole of what it
       (error "~A exited before the gate finished with it" name))))
 
 (defun the-vulkan-case ()
-  "A Vulkan client's swapchain, which is the half of the exit gate a toolkit does not test.
+  "A Vulkan client's swapchain: a present path that a toolkit does not exercise.
 
 Mesa's Wayland WSI can present through `wl_shm`, so a Vulkan client that draws is not by
 itself evidence of the linux-dmabuf path -- the buffer's type is.  vkcube is started with
 its Wayland WSI named explicitly because the XCB one is its default when X is around, and
-it is skipped, not failed, when the binary is not installed (it is the Vulkan SDK's, not
-ours).  The cube spins for as long as the gate needs it and is killed afterwards."
+it is skipped, not failed, when the binary is not installed (the binary is the Vulkan
+SDK's, not this repository's).  The cube spins for as long as the gate needs it and is
+killed afterwards."
   (format t "~%6. a Vulkan client: vkcube --wsi wayland~%")
   (let ((binary (or (find-executable "vkcube")
                     (find-executable "vkcube-wayland"))))
@@ -442,25 +496,29 @@ ours).  The cube spins for as long as the gate needs it and is killed afterwards
             (sb-ext:process-kill process 15)))))))
 
 (defun mapped-window-count ()
-  "How many surfaces are on screen with pixels: a window, or a window and its menu."
+  "Return how many surfaces are on screen with pixels.
+
+One is a window, two a window and its menu; a surface that is mapped but has no buffer,
+or has one but is not mapped, counts for nothing."
   (count-if (lambda (surface)
               (and (wayland.server:surface-mapped-p surface)
                    (wayland.server:surface-current-buffer surface)))
             (cf:compositor-surfaces *compositor*)))
 
 (defun the-menu-case ()
-  "A fullscreen dma-buf window with an xdg_popup over it (phase 5's last sentence).
+  "A fullscreen dma-buf window with an xdg_popup over it.
 
-The gate sentence is `direct scanout engages for a fullscreen 1080p client and disengages
-on popup'; the card measures the engage/disengage transition, and this measures the client
-and the compositor that have to make it possible without a card in the way.  No plane
-here, so no frame is direct -- what the popup can add is the *second item* the decision
-refuses on, and that is a fact about the scene, not about the card (the unit suite pins
-the refusal itself).  What this case proves is that the client holds both roles at once
-and that the menu's pixels arrive over the window's and leave when it is destroyed.
+The requirement it stands in for is `direct scanout engages for a fullscreen 1080p client
+and disengages on popup': the card measures the engage/disengage transition, and this
+measures the client and the compositor that have to make it possible without a card in
+the way.  No plane is allocated here, so no frame is direct -- what the popup can add is
+the *second item* the direct-scanout decision refuses on, and that is a fact about the
+scene, not about the card (the unit suite pins the refusal itself).  What this case
+proves is that the client holds both roles at once, and that the menu's pixels arrive
+over the window's and leave when it is destroyed.
 
 Skipped, not failed, when the fixture was not built: the shell builds it when a compiler
-and libdrm are there, and a machine without them can still run the rest of clause 29."
+and libdrm are there, and a machine without them can still run every other case."
   (format t "~%8. a fullscreen dma-buf window with a menu over it: the popup half~%")
   (let ((binary (uiop:getenv "DMABUF_POPUP_CLIENT")))
     (unless (and binary (plusp (length binary)))
@@ -468,8 +526,8 @@ and libdrm are there, and a machine without them can still run the rest of claus
       (return-from the-menu-case nil))
     (let ((card (or (uiop:getenv "CL_DMABUF_CARD") "/dev/dri/card1")))
       (with-compositor
-        ;; Nothing is photographed on the way to a predicate: the window-only frame,
-        ;; the menu frame and the frame after the menu are three different claims.
+        ;; Nothing is photographed on the way to a predicate: the window-only frame, the
+        ;; menu frame and the frame after the menu are three different claims.
         (setf *captured* :manual)
         (let ((process (sb-ext:run-program binary
                                            (list "--hold" "2" "--popup-hold" "2"
@@ -491,7 +549,8 @@ and libdrm are there, and a machine without them can still run the rest of claus
                                  "the fullscreen window's buffer is a dma-buf"
                                  (format nil "~A" (type-of (wayland.server:surface-current-buffer
                                                             window)))))
-                 ;; Then the menu: two things to draw is what the direct decision refuses on.
+                 ;; Then the menu: two things to draw is what the direct-scanout decision
+                 ;; refuses on.
                  (record-check (pump (lambda () (>= (mapped-window-count) 2)) :seconds 30)
                                "the menu mapped over the window")
                  (capture-frame)
@@ -522,13 +581,13 @@ and libdrm are there, and a machine without them can still run the rest of claus
             (ignore-errors (sb-ext:process-close process))))))))
 
 (defun the-feedback-case ()
-  "A client that allocates by the feedback it is given (D134).
+  "A client that allocates by the feedback it is given.
 
 weston-simple-dmabuf-feedback reads the format table, the sampling device and the tranches,
 allocates a buffer with GBM that the first tranche says this plane will scan, and draws it.
 Its buffer arriving at all is the answer: a client that never heard the parameters, or heard
-a table it could not resolve, has no dma-buf to hand us.  Skipped, not failed, when the
-client is not installed -- it is weston's, not ours."
+a table it could not resolve, has no dma-buf to hand to the compositor.  Skipped, not
+failed, when the client is not installed -- the binary is weston's, not this repository's."
   (format t "~%7. a client that allocates by feedback: weston-simple-dmabuf-feedback~%")
   (let ((binary (find-executable "weston-simple-dmabuf-feedback")))
     (unless binary
@@ -642,8 +701,8 @@ client is not installed -- it is weston's, not ours."
     (format t "  FAIL no XDG_RUNTIME_DIR; the driver script provides one~%")
     (uiop:quit 1))
   (format t "render-dmabuf-gate: a client's dma-buf, imported and drawn (phase 5, D72)~%")
-  ;; A card is needed by the *client* half, so its absence is a skip and not a
-  ;; failure of the compositor.
+  ;; A card is needed by the *client* half, so its absence is a skip and not a failure of
+  ;; the compositor.
   (handler-case
       (let ((device (cf.backend.drm:open-drm-device
                      (or (uiop:getenv "CL_DMABUF_CARD") "/dev/dri/card1"))))
