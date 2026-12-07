@@ -1333,6 +1333,34 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:+accel-profile-flat+
    #:+accel-profile-adaptive+))
 
+(defpackage #:cf.backend.xcursor
+  (:use #:cl)
+  (:documentation
+   "Reading X cursor theme files, and resizing a cursor picture (docs/framework.md §2).
+
+An Xcursor file is a container of one picture at several sizes.  This package turns the
+one size a caller asks for into the premultiplied ARGB8888 octets the scene's cursor
+wants, and finds the file for a name in a theme on disk.  Nothing here touches the
+display: a cursor picture is data, so the whole of it is unit-tested against files the
+tests write.")
+  (:export
+   #:xcursor-error
+   #:xcursor-error-path
+   #:xcursor-error-detail
+   #:cursor-image
+   #:cursor-image-nominal
+   #:cursor-image-width
+   #:cursor-image-height
+   #:cursor-image-hotspot-x
+   #:cursor-image-hotspot-y
+   #:cursor-image-octets
+   #:read-xcursor-file
+   #:choose-cursor-image
+   #:xcursor-file-image
+   #:scale-cursor-image
+   #:cursor-theme-directories
+   #:cursor-theme-file))
+
 (defpackage #:cf.dbus
   (:use #:cl)
   (:local-nicknames (#:ffi #:wayland.ffi)
@@ -1540,6 +1568,7 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-cursor-y
    #:seat-pointer-cursor-image
    #:cursor-shape-image
+   #:cursor-shape-image-for
    #:sync-cursor-image
    #:sync-hardware-cursor
    #:compositor-cursor-visible-p
@@ -1976,6 +2005,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:compositor-cursor-y
                 #:seat-pointer-cursor-image
                 #:cursor-shape-image
+                #:cursor-shape-image-for
                 #:sync-cursor-image
                 #:compositor-cursor-visible-p
                 #:compositor-cursor-mover
@@ -2252,6 +2282,7 @@ defines it.")
    #:compositor-cursor-y
    #:seat-pointer-cursor-image
    #:cursor-shape-image
+   #:cursor-shape-image-for
    #:sync-cursor-image
    #:sync-hardware-cursor
    #:compositor-cursor-visible-p

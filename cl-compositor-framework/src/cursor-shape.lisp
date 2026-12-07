@@ -283,6 +283,22 @@ with its corner (0,0).")
                                 (aref octets (+ offset 3))  (ldb (byte 8 24) argb)))))
     octets))
 
+(defgeneric cursor-shape-image-for (compositor shape)
+  (:documentation
+   "The picture COMPOSITOR draws for the cursor-shape name SHAPE.
+
+SHAPE is a keyword from the cursor-shape protocol, such as :TEXT or :EW-RESIZE.  The
+default answers the framework's own 16-pixel table (CURSOR-SHAPE-IMAGE), which is what a
+session with no cursor theme and no size draws; a compositor that loads a theme or draws
+bigger gives its own answers here, and the scene is told whichever picture comes back.
+
+The seam exists because the protocol names a shape while the *art* is the session's: two
+sessions on one machine may want their own theme, and a compositor that themed its arrow
+and not its I-beam would be half a cursor.")
+  (:method (compositor shape)
+    (declare (ignore compositor))
+    (cursor-shape-image shape)))
+
 (defun cursor-shape-image (shape)
   "The picture for SHAPE as five values: octets, width, height, hotspot X and Y.
 

@@ -321,6 +321,10 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:options . xkb-options)
             (:repeat-rate . positive-integer)
             (:repeat-delay . non-negative-integer)))
+    (:cursor
+     :positional ()
+     :keys ((:size . cursor-size)
+            (:theme . cursor-theme)))
     (:pointer
      :positional ()
      :keys ((:accel-speed . accel-speed)
@@ -759,6 +763,24 @@ was found, and FILE and LINE locate it for the report."
           (format nil "~{~A~^,~}" value))
          (t
           (wrong "a string such as \"compose:ralt,caps:escape\" or a list of options"))))
+      (cursor-size
+       (unless (and (integerp value) (<= 8 value 256))
+         (config-fail (format nil "~A ~A must be a whole number of pixels from 8 to 256, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a size in pixels, such as 24" :got value
+                      :hint "the built-in picture is 16 pixels; a 2x screen is why 24 and 32 exist"))
+       value)
+      (cursor-theme
+       (let ((name (name-string value)))
+         (unless (and name (plusp (length name))
+                      (not (find #\/ name)) (not (find #\\ name)))
+           (config-fail (format nil "~A ~A must be a theme name, not ~S"
+                                key section value)
+                        :file file :line line
+                        :expected "a name such as \"Adwaita\"" :got value
+                        :hint "a directory under ~/.icons or /usr/share/icons, with no path in it"))
+         (string-trim " " name)))
       (accel-speed
        (unless (and (realp value) (<= -1 value 1))
          (config-fail (format nil "~A ~A must be a number from -1 to 1, not ~S"
@@ -1329,6 +1351,8 @@ for anything the schema does not allow."
            (list :kind :keyboard :line line :keys options))
           (:pointer
            (list :kind :pointer :line line :keys options))
+          (:cursor
+           (list :kind :cursor :line line :cursor options))
           (:rule
            (let ((app-id (getf options :app-id))
                  (title (getf options :title))
@@ -1574,6 +1598,9 @@ named a layout."
    ;; The (pointer ...) section's checked plist, or NIL: how the mice accelerate, whether
    ;; they scroll naturally, and whether the keyboard follows the pointer.
    (pointer :initarg :pointer :initform nil :reader config-pointer)
+   ;; The (cursor ...) section's checked plist, or NIL: the cursor's size in layout pixels
+   ;; and the X cursor theme it is drawn from.
+   (cursor :initarg :cursor :initform nil :reader config-cursor)
    (bindings :initarg :bindings :initform nil :reader config-bindings)
    (section-count :initarg :section-count :initform 0 :reader config-section-count))
   (:documentation
@@ -1600,6 +1627,8 @@ honoured or ignored, and it is hidden while a fullscreen window is on its output
 KEYBOARD is the (keyboard ...) section's checked plist, or NIL for the session's own
 layout: :RULES, :MODEL, :LAYOUT, :VARIANT and :OPTIONS are XKB names, and
 :REPEAT-RATE and :REPEAT-DELAY are the keyboard's repeat settings.
+CURSOR is the (cursor ...) section's checked plist, or NIL for the built-in pointer
+picture: :SIZE is its side in layout pixels and :THEME an X cursor theme name.
 POINTER is the (pointer ...) section's checked plist, or NIL for the built-in pointer
 behaviour: :ACCEL-SPEED and :ACCEL-PROFILE are libinput's acceleration, :NATURAL-SCROLL is
 whether every pointer scrolls with the content, and :FOCUS-FOLLOWS-MOUSE and :FOCUS-DELAY
@@ -1825,6 +1854,8 @@ and the referential checks are therefore the same code in both cases."
            (keyboard-seen nil)
            (pointer nil)
            (pointer-seen nil)
+           (cursor nil)
+           (cursor-seen nil)
            (region-references '())
            (bindings '())
            (count 0))
@@ -1887,6 +1918,12 @@ and the referential checks are therefore the same code in both cases."
                                    :file file :line line :form form))
                     (setf pointer-seen t
                           pointer (getf section :keys)))
+                   (:cursor
+                    (when cursor-seen
+                      (config-fail "the cursor is configured more than once"
+                                   :file file :line line :form form))
+                    (setf cursor-seen t
+                          cursor (getf section :cursor)))
                    (:layer-rule
                     (when (find-if (lambda (rule)
                                      (equal (getf section :namespace)
@@ -1998,6 +2035,7 @@ and the referential checks are therefore the same code in both cases."
                            :idle idle
                            :keyboard keyboard
                            :pointer pointer
+                           :cursor cursor
                            :bindings (nreverse bindings)
                            :section-count count))))))
 
@@ -2359,6 +2397,23 @@ applied."
                                  :delay (getf options :focus-delay)))
       t)))
 
+(defun apply-cursor (compositor config)
+  "Give COMPOSITOR the cursor CONFIG names, and return true when it did.
+
+A (cursor ...) section says how big the pointer is (:SIZE, in layout pixels) and which X
+cursor theme its pictures come from (:THEME).  Both are the session's, so the picture is
+built again: the compositor's own gesture shape and the named shape a client asked for are
+both re-drawn at the new size, and a theme that has no file for a shape falls back to the
+built-in table without failing the configuration.  A section that is absent leaves the
+cursor alone, which is the rule every session-wide section follows.  Returns true when a
+section was applied."
+  (let ((options (and config (config-cursor config))))
+    (when options
+      (setf (compositor-cursor-size compositor) (or (getf options :size) +cursor-size+)
+            (compositor-cursor-theme compositor) (getf options :theme))
+      (refresh-cursor compositor)
+      t)))
+
 (defun config-tree-signature (config)
   "CONFIG's region-tree inputs: the regions, the tree and each output's block."
   (and config (list (config-regions config) (config-region-tree config)
@@ -2466,7 +2521,10 @@ them."
         (decorations-changed
           (not (and config previous
                     (equal (config-client-side-decorations config)
-                           (config-client-side-decorations previous))))))
+                           (config-client-side-decorations previous)))))
+        (cursor-changed
+          (not (and config previous
+                    (equal (config-cursor config) (config-cursor previous))))))
     ;; A decoration's font may have changed, and the shaped-text cache is keyed by
     ;; font, so this is memory rather than correctness: the old font's rasters are
     ;; no longer reachable by any title.
@@ -2491,6 +2549,8 @@ them."
       (apply-keyboard compositor config))
     (when (or (null previous) pointer-changed)
       (apply-pointer compositor config))
+    (when (or (null previous) cursor-changed)
+      (apply-cursor compositor config))
     (when bindings-changed
       (dolist (binding (compositor-config-bindings compositor))
         (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))

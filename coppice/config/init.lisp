@@ -9,8 +9,8 @@
 ;;;; example to copy: cp it to ~/.config/coppice/init.lisp and edit.
 ;;;;
 ;;;; It is Lisp (D141, D183): the section forms -- bind, layout, decoration, rule,
-;;;; layer-rule, idle, keyboard, pointer, gaps and output -- are macros that record the
-;;;; form they were written as and hand it to the checker, and everything else is ordinary
+;;;; layer-rule, idle, keyboard, pointer, cursor, gaps and output -- are macros that record
+;;;; the form they were written as and hand it to the checker, and everything else is ordinary
 ;;;; code.  The commands below show the ways a file adds one -- LAUNCH takes any number of
 ;;;; words, VOLUME one step, and SHOW-GROUP and MOVE-TO-GROUP call the compositor's own
 ;;;; commands -- and each is checked when a binding names it.
@@ -26,6 +26,13 @@
 ;;
 ;; (output "eDP-1" :mode "1920x1200" :scale 1)
 ;; (keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
+
+;;; The pointer's picture.  The built-in shapes are 16 pixels; a bigger size is crisper on
+;;; a large screen, and a theme draws the names X toolkits ask for from the files under
+;;; ~/.icons or /usr/share/icons.  A shape the theme does not have falls back to the
+;;; built-in one, so a half-installed theme is not a session without a pointer.
+;;
+;; (cursor :size 24 :theme "Adwaita")
 
 ;;; The mouse.  Also commented out, because each device knows its own speed and direction:
 ;;; a touchpad scrolls with the content and a wheel keeps the wheel's direction unless this

@@ -9,7 +9,8 @@
            ;; the sections, as macros, for a file evaluated in COPPICE-USER (D141)
            #:section
            #:layout #:workspace-layout #:region #:split #:group #:output
-           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer #:gaps)
+           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer #:gaps
+           #:cursor)
   (:documentation
    "The package configuration forms are read into.
 
@@ -139,6 +140,13 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-cursor-shape
    #:set-cursor-shape
    #:cursor-image
+   #:cursor-size
+   #:cursor-theme
+   #:cursor-theme-directories
+   #:*cursor-theme-directories*
+   #:refresh-cursor
+   #:compositor-cursor-size
+   #:compositor-cursor-theme
    #:cursor-shape-for-edges
    #:default-config-file
    #:system-config-file
@@ -293,6 +301,8 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-pointer
    #:config-gaps
    #:config-client-side-decorations
+   #:apply-cursor
+   #:config-cursor
    #:compositor-client-side-decorations
    #:compositor-gaps
    #:compositor-margin
@@ -624,3 +634,5 @@ package prefix; a function it defines stays here, where the next load can call i
   `(coppice.init:record-section ',(cons 'pointer arguments)))
 (defmacro gaps (&rest arguments)
   `(coppice.init:record-section ',(cons 'gaps arguments)))
+(defmacro cursor (&rest arguments)
+  `(coppice.init:record-section ',(cons 'cursor arguments)))

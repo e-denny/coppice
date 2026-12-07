@@ -2964,6 +2964,157 @@ Returns the node."
       (ok (equal '(0 0) (node-position surface))
           "the mode the compositor configured decides, even with no request from the client"))))
 
+;;; ---------------------------------------------------------------------------
+;;; The pointer's picture: its size, and a theme's files
+;;;
+;;; The art is data, so what is checked is the size a session asked for, which file a
+;;; theme answered with, and that a theme which does not have a shape -- or has a broken
+;;; file -- falls back to the built-in picture instead of failing the session.
+
+(defun write-test-xcursor (path size hotspot-x hotspot-y &key (pixel #xFF112233))
+  "Write a one-picture Xcursor file at PATH, SIZE pixels square, and return PATH.
+
+The picture is one solid colour, so a test can tell it from the built-in tables by its
+pixels as well as by its size.  HOTSPOT-X and HOTSPOT-Y are in pixels."
+  (let ((bytes (make-array (+ 16 12 36 (* 4 size size))
+                           :element-type '(unsigned-byte 8))))
+    (flet ((put (offset value)
+             (setf (aref bytes offset) (ldb (byte 8 0) value)
+                   (aref bytes (+ offset 1)) (ldb (byte 8 8) value)
+                   (aref bytes (+ offset 2)) (ldb (byte 8 16) value)
+                   (aref bytes (+ offset 3)) (ldb (byte 8 24) value))))
+      (put 0 #x72756358)
+      (put 4 16)
+      (put 8 #x00010000)
+      (put 12 1)
+      (put 16 #xfffd0002)
+      (put 20 size)
+      (put 24 28)
+      (put 28 36)
+      (put 32 #xfffd0002)
+      (put 36 size)
+      (put 40 1)
+      (put 44 size)
+      (put 48 size)
+      (put 52 hotspot-x)
+      (put 56 hotspot-y)
+      (put 60 0)
+      (loop for offset from 64 below (length bytes) by 4
+            do (put offset pixel)))
+    (with-open-file (stream path :direction :output :if-exists :supersede
+                                 :if-does-not-exist :create
+                                 :element-type '(unsigned-byte 8))
+      (write-sequence bytes stream))
+    path))
+
+(defun test-theme-directory (directory theme &rest names)
+  "Make DIRECTORY/THEME/cursors with one file per entry of NAMES, each 24 pixels.
+
+NAMES is a list of (NAME SIZE HOTSPOT-X HOTSPOT-Y).  Returns the directory to hand to
+COPPICE:*CURSOR-THEME-DIRECTORIES*."
+  (let ((cursors (merge-pathnames (format nil "~A/cursors/" theme) directory)))
+    (ensure-directories-exist cursors)
+    (dolist (entry names)
+      (destructuring-bind (name size hotspot-x hotspot-y) entry
+        (write-test-xcursor (merge-pathnames name cursors) size hotspot-x hotspot-y)))
+    (list (namestring directory))))
+
+(deftest a-cursor-size-is-the-session-s
+  (with-coppice (compositor :width 400 :height 300)
+    (ok (= 16 (coppice:cursor-size compositor))
+        "a session with no cursor section draws the built-in 16-pixel pictures")
+    (apply-rule-config compositor "(cursor :size 32)")
+    (ok (= 32 (coppice:compositor-cursor-size compositor))
+        "and one that names a size draws at it")
+    (multiple-value-bind (octets width height hotspot-x hotspot-y)
+        (coppice:cursor-image :ew compositor)
+      (ok (= (* 4 32 32) (length octets)) "the shape is 32 by 32 pixels")
+      (ok (and (= 32 width) (= 32 height)))
+      (ok (and (= 16 hotspot-x) (= 16 hotspot-y))
+          "and still centred on the pointer"))
+    (multiple-value-bind (octets width height hotspot-x hotspot-y)
+        (coppice:cursor-image :arrow compositor)
+      (ok (= (* 4 32 32) (length octets)) "the arrow is resized too")
+      (ok (and (= 32 width) (= 32 height)))
+      (ok (and (= 0 hotspot-x) (= 0 hotspot-y))
+          "and still points with its corner"))))
+
+(deftest a-theme-supplies-the-pictures-when-it-has-the-name
+  (with-coppice (compositor :width 400 :height 300)
+    (let* ((directory (make-test-directory))
+           (coppice:*cursor-theme-directories*
+             (test-theme-directory directory "Test" '("sb_h_double_arrow" 24 3 4))))
+      (unwind-protect
+           (progn
+             (apply-rule-config compositor "(cursor :size 24 :theme \"Test\")")
+             (multiple-value-bind (octets width height hotspot-x hotspot-y)
+                 (coppice:cursor-image :ew compositor)
+               (ok (and (= 24 width) (= 24 height))
+                   "the theme's picture is presented at the size the session asked for")
+               (ok (= #x11 (aref octets 2))
+                   "and its pixels are the file's, premultiplied")
+               (ok (and (= 3 hotspot-x) (= 4 hotspot-y))
+                   "with the hotspot the file states"))
+             (multiple-value-bind (octets width height)
+                 (coppice:cursor-image :ns compositor)
+               (ok (and (= 24 width) (= 24 height))
+                   "a shape the theme does not have comes from the built-in table")
+               (ok (not (= #x11 (aref octets 2)))
+                   "and is not the theme's picture"))
+             (ok (= 24 (nth-value 1 (coppice:cursor-image :ew compositor)))
+                 "a picture is built once per shape, size and theme"))
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+
+(deftest a-theme-with-a-broken-file-is-a-fallback
+  (with-coppice (compositor :width 400 :height 300)
+    (let* ((directory (make-test-directory))
+           (cursors (merge-pathnames "Broken/cursors/" directory)))
+      (unwind-protect
+           (progn
+             (ensure-directories-exist cursors)
+             (with-open-file (stream (merge-pathnames "sb_h_double_arrow" cursors)
+                                     :direction :output :if-exists :supersede
+                                     :if-does-not-exist :create)
+               (write-string "not a cursor at all" stream))
+             (let ((coppice:*cursor-theme-directories* (list (namestring directory))))
+               (apply-rule-config compositor "(cursor :size 24 :theme \"Broken\")")
+               (multiple-value-bind (octets width height)
+                   (coppice:cursor-image :ew compositor)
+                 (declare (ignore octets))
+                 (ok (and (= 24 width) (= 24 height))
+                     "a file that cannot be read leaves the built-in picture, at the size asked for"))))
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+
+(deftest a-named-client-shape-comes-from-the-theme-too
+  (with-coppice (compositor :width 400 :height 300)
+    (let* ((directory (make-test-directory))
+           (coppice:*cursor-theme-directories*
+             (test-theme-directory directory "Test" '("sb_h_double_arrow" 24 2 2))))
+      (unwind-protect
+           (progn
+             (apply-rule-config compositor "(cursor :size 24 :theme \"Test\")")
+             (ok (= 24 (nth-value 1 (cf:cursor-shape-image-for compositor :ew-resize)))
+                 "cursor-shape-v1's name is answered by the theme's file")
+             (ok (= 24 (nth-value 1 (cf:cursor-shape-image-for compositor :text)))
+                 "and a name the theme lacks by the framework's table, at the session's size"))
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+
+(deftest a-cursor-section-reaches-the-scene
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((scene (cf:compositor-scene compositor))
+          (split-again "(region left :groups (\"1\"))
+(region right :groups (\"1\"))
+(split :row 1/2 left right)"))
+      (apply-rule-config compositor split-again)
+      (apply-rule-config compositor (format nil "(cursor :size 32)~%~A" split-again))
+      (cf:inject-key compositor "Super_L" :pressed)
+      (cf:inject-pointer-motion compositor 400 300)
+      (ok (eq :ew (coppice:compositor-cursor-shape compositor))
+          "the pointer is over a boundary, so the resize arrow is the picture")
+      (ok (= 32 (scene:node-width (scene:scene-cursor scene)))
+          "and the scene's cursor is the size the file asked for")
+      (cf:inject-key compositor "Super_L" :released))))
+
 (deftest a-plugged-in-output-gets-the-tree-the-file-describes-for-it
   (with-coppice (compositor :width 800 :height 600)
     (let ((config (apply-rule-config

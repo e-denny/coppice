@@ -23,6 +23,7 @@ decomposition is the part worth copying.
 | `cf.backend.vt` | `wlr_backend_session` + the DRM half of `BACKEND_DRM` | 4 | the card a seat hands out: a `vt-output` that enables itself from the seat's callbacks, programs the screen on every enable and gives it back on every disable, plus the two frame hooks a compositor renders through (D59); one card drives every connector, each screen with its own buffers, flip and signal switch (D192) |
 | `cf.backend.libinput` | `wlr_backend_libinput` | 4 | device enumeration and hotplug (udev), one flat event stream decoded into seat calls, pointer accumulation and clamping, key naming (D56) |
 | `cf.backend.multi` | `wlr_backend_multi` | 4 | several backends in one session (DRM + nested for debugging) |
+| `cf.backend.xcursor` | `wlr_util`'s xcursor reader | 2 | X cursor theme files read without a library: the little-endian container, premultiplied pixels, the picture nearest the size asked for, and the theme's directories (D197) |
 | `cf.session` | `wlr_session` (libseat) | 4 | seat availability, device open and close, acknowledging a disable, switching VT (D56), and a hook *list* so more than one module can want the same enable (D59) |
 | `cf.render` | `wlr_renderer` | 2, 5a | the renderer interface: renderer and target objects, the drawing generics, the shared transform geometry, and the regions every renderer clips with (D69) |
 | `cf.render.pixman` | `wlr_renderer_pixman` | 2 | CPU reference renderer: pixman images over foreign memory, the definition of correct |
@@ -533,6 +534,10 @@ node has a position in its parent's space, a visibility flag and a parent.
   the session's own arrow. A client's image is never a scene node (D40) but is drawn from the
   recording the seat keeps, and a nested session owns the picture inside its own window: it blanks
   its parent and draws the client's image, or its own arrow when there is none (D41).
+- **A named shape's picture is the session's** (`cursor-shape-image-for`): `cursor-shape-v1`
+  names a shape, and a compositor that draws a themed or larger pointer answers from its own
+  art; the default is the framework's 16-pixel table, so a session with no cursor settings
+  draws exactly what it always drew (D197).
 - **The compositor's own image can be replaced, and can outrank a client's** (D159).
   `scene:set-scene-cursor-image` swaps the pixels of the scene's cursor node and sets the image's
   own hotspot, which is what a compositor does when it draws a resize arrow chosen from what is

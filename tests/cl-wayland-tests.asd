@@ -73,6 +73,7 @@
                              (:file "logind")
                              (:file "presentation-time")
                              (:file "cursor-shape")
+                             (:file "xcursor")
                              (:file "output-protocols")
                              (:file "viewporter")
                              (:file "subsurface")

@@ -1200,7 +1200,7 @@ on the surface, and the pruning when the surface goes away.")
 The link is the one WL_COMPOSITOR.CREATE_SURFACE makes: a surface's owner is the
 client, and the client's headless slot is the compositor it connected to.  A surface
 made without a session -- a test's -- answers NIL, which is why every caller treats the
-answer as "no policy to ask"."
+answer as \"no policy to ask\"."
   (let ((owner (srv:surface-owner surface)))
     (and owner (cf-compositor-headless owner))))
 
@@ -1823,7 +1823,7 @@ owns may still override it."
       (unless (eq shape (scene:scene-cursor-shape scene))
         (if shape
             (multiple-value-bind (octets width height shape-x shape-y)
-                (cursor-shape-image shape)
+                (cursor-shape-image-for compositor shape)
               (scene:set-scene-cursor-shape-image scene shape octets width height
                                                   :hotspot-x shape-x
                                                   :hotspot-y shape-y))

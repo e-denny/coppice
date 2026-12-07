@@ -254,6 +254,7 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
          :focus-follows-mouse t :focus-delay 0.15)
 
+(cursor :size 24 :theme "Adwaita")               ; the pointer's picture
 (output "eDP-1" :mode "1920x1200" :scale 1)      ; a panel's size, if not its preferred
 (output "HDMI-A-1" :mode "1920x1080" :scale 1 (region main :groups ("1" "2")))
 
@@ -290,8 +291,8 @@ the same code path.
 **Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
 macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
 on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
-`keyboard`, `pointer`, `gaps`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and
-`record-section`, with
+`keyboard`, `pointer`, `cursor`, `gaps`, `decoration`, `rule`, `layer-rule`, `idle`,
+`bind` and `record-section`, with
 suggestions for
 unknown sections and keys and referential checks against the session's workspace names and
 the regions and groups the file itself declares; binding actions are checked command forms,
@@ -544,6 +545,22 @@ layout coordinates and `:scale` is how many device pixels each of them is, so `:
 a laptop panel's mode without also writing its tree.  The mode is programmed when the file
 is applied, which for a panel means one more modeset after the session's first; a mode the
 monitor does not offer is logged and the screen keeps the one it has.
+
+**A `(cursor ...)` section names the pointer's picture.**  `:size` is the picture's side in
+layout pixels and `:theme` an X cursor theme -- a directory under `$XCURSOR_PATH`,
+`~/.icons`, `$XDG_DATA_HOME/icons` or a directory in `$XDG_DATA_DIRS/icons`.  The files are
+the Xcursor ones a toolkit asks for (`left_ptr`, `sb_h_double_arrow`, `xterm`), read by
+`cf.backend.xcursor` without a library, and the picture is chosen for the output's scale: a
+24-pixel cursor on a 2x screen uses the theme's 48-pixel art, so the renderer is never asked
+to enlarge a cursor.  A name the theme does not carry, or a file that cannot be read, falls
+back to the compositor's own 16-pixel tables, scaled to `:size` -- a missing cursor file is
+a preference not met, not an error the session has to survive.  The size applies to every
+picture the compositor draws: the arrow, the resize arrows, and the shapes `cursor-shape-v1`
+lets a client name.
+
+```lisp
+(cursor :size 24 :theme "Adwaita")   ; 16 pixels and the built-in art without a section
+```
 
 With no `(output ...)` block the top-level regions are one tree that describes every output,
 as before; a file may not describe trees both ways, because this dialect has one answer per

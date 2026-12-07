@@ -278,9 +278,10 @@ What exists:
   names its own, a `(pointer ...)` section may name the mouse's acceleration, its scrolling
   direction and whether the keyboard follows the pointer, `(decoration ... :client-side t)`
   makes the session expect its clients to draw their own decorations, a scrolling layout
-  takes `:extent-presets` and `:default-extent` for its column widths, and a binding may
-  name `ScrollUp`, `ScrollDown`, `ScrollLeft` or `ScrollRight` so a modifier and the wheel
-  run a command --
+  takes `:extent-presets` and `:default-extent` for its column widths, a binding may name
+  `ScrollUp`, `ScrollDown`, `ScrollLeft` or `ScrollRight` so a modifier and the wheel run a
+  command, and `(cursor :size 24 :theme "Adwaita")` draws the pointer at a size and from an
+  X cursor theme's files --
   a region describes a leaf, a split joins two of them into the screen's tree and a group
   gives one group its own layout, with the tree checked as a whole (D149), an `(output ...)`
   block gives one output its own tree -- named after the connector a VT session programmed --

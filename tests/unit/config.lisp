@@ -1045,6 +1045,27 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
 (deftest the-pointer-section-appears-once
   (check-fails "(pointer :accel-speed 0.1) (pointer :accel-speed 0.2)"))
 
+(deftest a-cursor-section-is-checked-and-kept
+  (let ((config (parse-text "(cursor :size 32 :theme \"Adwaita\")")))
+    (ok (= 32 (getf (coppice:config-cursor config) :size))
+        "the size is kept in pixels")
+    (ok (equal "Adwaita" (getf (coppice:config-cursor config) :theme))
+        "and the theme by name")
+    (ok (= 1 (coppice:config-section-count config))))
+  (let ((config (parse-text "(cursor :theme test)")))
+    (ok (string-equal "test" (getf (coppice:config-cursor config) :theme))
+        "a theme may be written as a symbol, like every other name"))
+  (ok (null (coppice:config-cursor (parse-text "(layout :default :master)")))
+      "a file with no cursor section leaves the pointer's picture alone"))
+
+(deftest a-cursor-value-must-have-its-type
+  (check-fails "(cursor :size 2)")
+  (check-fails "(cursor :size \"big\")")
+  (check-fails "(cursor :theme \"a/b\")")
+  (check-fails "(cursor :theme 5)")
+  (check-fails "(cursor :colour \"red\")")
+  (check-fails "(cursor :size 24) (cursor :size 32)"))
+
 (deftest an-output-block-holds-sections-and-not-session-options
   (check-fails "(output \"eDP-1\" (rule :app-id \"mpv\"))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (layout :default :master-count 2))" :hint "session-wide")

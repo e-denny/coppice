@@ -611,7 +611,10 @@ Layouts
 - [x] a resize cursor over a boundary or a floating window's edge: the shape is chosen from
       the same hit test the press uses, shown while the modifier is held, and kept by a drag
       in flight; the scene's cursor image is replaceable and can outrank a client's (D159)
-- [ ] a themed cursor and `cursor-shape-v1`, so a client can ask for its own arrow shape
+- [x] `cursor-shape-v1`, so a client can ask for its own arrow shape (D169)
+- [x] a themed cursor: a `(cursor :size 24 :theme "Adwaita")` section, Xcursor files read
+      without a library, the picture chosen for the output's scale, and the built-in tables
+      as the fallback for a name a theme does not carry (D197)
 - [x] keyboard move and resize of a floating window: `move-floating` and `resize-floating`
       take a direction, a pixel step and whether to snap, and act on the focused window when
       it is floating; an edge that comes within the pointer's own tolerance of the region's

@@ -57,6 +57,7 @@
     wayland.test.logind
     wayland.test.presentation-time
     wayland.test.cursor-shape
+    wayland.test.xcursor
     wayland.test.output-protocols
     wayland.test.viewporter
     wayland.test.subsurface

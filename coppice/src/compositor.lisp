@@ -131,6 +131,11 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; says "8 everywhere" once instead of in every region.
    (gaps :initform 0 :accessor compositor-gaps)
    (margin :initform 0 :accessor compositor-margin)
+   ;; What the session asked of its pointer's picture: its side in layout pixels (16 when
+   ;; it says nothing) and an X cursor theme name, or NIL for the built-in shapes
+   ;; (CURSOR.lisp).
+   (cursor-size :initform 16 :initarg :cursor-size :accessor compositor-cursor-size)
+   (cursor-theme :initform nil :initarg :cursor-theme :accessor compositor-cursor-theme)
    ;; The pointer picture this compositor is drawing, as a shape keyword: :ARROW when it
    ;; leaves the pointer to the client's image or to the scene's own arrow (CURSOR.lisp).
    (cursor-shape :initform :arrow :accessor compositor-cursor-shape)
