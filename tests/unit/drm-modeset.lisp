@@ -1693,6 +1693,25 @@ descriptor back."
         "and the remembered mode is the new one")
     (ok (eq :set-crtc (car (last (call-kinds device)))) "by a modeset, last")))
 
+(deftest a-mode-can-be-named-by-its-size
+  (let* ((session (make-seat))
+         (output (vt:open-vt-output session :path "/dev/dri/card0"))
+         (device (vt:vt-output-device output))
+         (smaller (make-mode :name "1280x720" :clock 74250
+                             :width 1280 :height 720 :htotal 1650 :vtotal 750)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector
+                                      :modes (list (make-mode) smaller))))
+    (ok (vt:set-vt-output-mode output 1280 720)
+        "the mode the connector offers at that size is programmed")
+    (ok (= 1280 (vt:vt-output-width output)))
+    (ok (= 720 (vt:vt-output-height output)))
+    (ok (string= "1280x720" (drm:drm-mode-name (vt:vt-output-mode output))))
+    (ok (not (vt:set-vt-output-mode output 800 600))
+        "a size the monitor does not offer is refused")
+    (ok (= 1280 (vt:vt-output-width output))
+        "and the screen keeps the mode it had")))
+
 (deftest an-automatic-connector-follows-the-card
   ;; Opened with no connector named, so the card chose; when that socket goes and
   ;; another is connected, the output goes where the picture is.
