@@ -12222,6 +12222,9 @@ the compositor seam installed; the background pixel `#FF204060` before any clien
 `#FF000000` (no longer the background); four seconds of the connector poll with the screens still
 one and the hotplug count still one -- the one event is the kernel's re-probe after our own
 modeset, D92's known first-poll answer, not a change; a clean stop with the screen back.
+The harness's first attempt died on the pixel read: `drm-scanout-front` is the *index* of the
+buffer the CRTC is scanning in the scanout's own vector, not the buffer, so a check that reads a
+scanned-out pixel maps that index through `drm-scanout-buffers` first.
 
 **Evidence.**  Eleven new tests: four framework (a second output's own preparer/presenter is
 asked and its target used; a blank switches every output's signal; a one-output backend's
