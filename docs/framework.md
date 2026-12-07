@@ -543,6 +543,14 @@ node has a position in its parent's space, a visibility flag and a parent.
 - **A motion without a grab is a policy hook**: `(defmethod cf:on-pointer-motion ((c my-compositor))
   ...)`, the motion counterpart of `on-pointer-button`, called before the seat learns who is under
   the pointer. A grab owns its own motions, so a drag keeps saying what it is doing.
+- **A scroll is a policy hook too**: `(defmethod cf:on-pointer-axis ((c my-compositor) axis value))`
+  is asked before the focused client hears the event, with `:vertical` or `:horizontal` and the
+  amount (positive down or right, as `wl_pointer` means the sign). A true answer consumes it, and
+  `cf:inject-pointer-axis` answers true for a scroll the compositor took; the default answer is
+  NIL, so the client scrolls its content. The policy is a method rather than a table because what
+  a scroll *means* is the compositor's: coppice reads it as one of the binding names `ScrollUp`,
+  `ScrollDown`, `ScrollLeft` and `ScrollRight` in the same table the keys use, so a scroll binding
+  is checked and reloaded like any other.
 - **A resize moves the edge it grabbed, and the dragged edge leads**: `cf.grab` records the edge
   opposite the dragged one and puts the node back so that edge stays still. The placement happens
   twice, on purpose: on every motion at *the size the drag asked for* (`place-anchored`), so the

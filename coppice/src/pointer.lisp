@@ -19,6 +19,15 @@
 ;;;; A delay is a timer, not a poll: the motion arms one, the next motion replaces it,
 ;;;; and the frame the timer fires in focuses whatever the pointer has settled on.  The
 ;;;; clock is the reactor's, which is the same clock the idle policy uses.
+;;;;
+;;;; Scrolling is the pointer's other half.  A scroll with a modifier held may name a
+;;;; command -- wheel down for the next group, wheel up for the last -- and is then the
+;;;; compositor's, while an ordinary scroll is the client's.  The binding lives in the
+;;;; same table a key does, under the names ScrollUp, ScrollDown, ScrollLeft and
+;;;; ScrollRight, so a file writes (bind "Super+ScrollDown" (switch-workspace :next)) and
+;;;; a reload diffs it like any other binding; what this file adds is the reading of an
+;;;; axis event as one of those names, and the cooldown that turns a stream of them into
+;;;; one command per gesture.
 
 (in-package #:cl-user)
 
@@ -100,6 +109,61 @@ is negative or not a number, which is a configuration mistake rather than a poli
   (unless follows-p
     (cancel-focus-follow-timer compositor))
   compositor)
+
+;;; ---------------------------------------------------------------------------
+;;; Scrolls that are commands
+;;; ---------------------------------------------------------------------------
+
+(defparameter +scroll-binding-names+
+  '(((:vertical . 1) . "ScrollDown")
+    ((:vertical . -1) . "ScrollUp")
+    ((:horizontal . 1) . "ScrollRight")
+    ((:horizontal . -1) . "ScrollLeft"))
+  "The binding name a scroll of one axis in one direction is found under.
+
+Positive vertical is down and positive horizontal is right, which is what wl_pointer
+means by the sign of an axis value.  A scroll of zero is no direction at all and names
+nothing.")
+
+(defun scroll-binding-name (axis value)
+  "The binding name a scroll of AXIS by VALUE asks for, or NIL for no movement."
+  (and (plusp (abs value))
+       (cdr (assoc (cons axis (if (plusp value) 1 -1)) +scroll-binding-names+
+                   :test #'equal))))
+
+(defun scroll-binding-cooling-down-p (compositor)
+  "Whether COMPOSITOR ran a scroll command too recently to run another.
+
+A wheel reports one event per notch, but a touchpad reports a hundred events for one
+flick, and a command run per event would cross the whole group list before the fingers
+stopped.  The cooldown makes one gesture one command: an event inside the window is
+consumed -- the client must not scroll a window the modifier took the scroll for -- and
+changes nothing."
+  (< (ffi:monotonic-seconds) (compositor-scroll-binding-until compositor)))
+
+(defun note-scroll-binding (compositor)
+  "Start COMPOSITOR's cooldown for the scroll command that just ran."
+  (setf (compositor-scroll-binding-until compositor)
+        (+ (ffi:monotonic-seconds) (compositor-scroll-binding-interval compositor)))
+  compositor)
+
+(defmethod cf:on-pointer-axis ((compositor coppice-compositor) axis value)
+  "A scroll with a modifier held is a command; anything else is the client's.
+
+The name is looked up in the same table the keys use, with the modifier mask depressed
+at that moment, so an unbound modifier+scroll is still ordinary scrolling.  A matched
+binding consumes the event whether or not the cooldown lets it run, because the picture
+and the command belong to the compositor once the modifier says so.  Returns true when
+the event was the compositor's."
+  (let* ((name (scroll-binding-name axis value))
+         (mask (input:modifiers-depressed (cf:compositor-modifiers compositor)))
+         (binding (and name (cf.keybindings:binding-for
+                             (cf:compositor-keybindings compositor) name mask))))
+    (when binding
+      (unless (scroll-binding-cooling-down-p compositor)
+        (funcall (cf.keybindings:keybinding-function binding))
+        (note-scroll-binding compositor))
+      t)))
 
 (defmethod cf:on-pointer-motion :after ((compositor coppice-compositor))
   "The pointer moved: the window under it takes the keys, at once or after the delay.

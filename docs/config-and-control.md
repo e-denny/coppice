@@ -233,6 +233,8 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (workspace-layout "3" :scrolling)
 
 (gaps :width 8 :margin 12)                       ; the session's spacing, once
+(workspace-layout "3" :scrolling                  ; a strip: a new column is half
+                  :extent-presets (1/3 1/2 2/3 1) :default-extent 1/2)
 
 (idle :timeout 300 :blank 600 :lock-command ("swaylock" "-c" "101010"))
                               ; any ext-session-lock client: your tool, your flags
@@ -241,6 +243,9 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (bind "Super+Return"  (spawn ("kitty")))
 (bind "Super+j"       (focus-window :direction :next))
 (bind "Super+s"       (split-region :direction :row :ratio 1/2))
+(bind "Super+r"       (cycle-extent))            ; a column: a third, a half, all of it
+(bind "Super+ScrollDown" (switch-workspace :next))
+(bind "Super+ScrollUp"   (switch-workspace :previous))
 (bind "Super+Shift+1" (move-window-to-workspace "1"))
 (bind "XF86AudioRaiseVolume" (spawn ("wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%+")))
 
@@ -801,12 +806,23 @@ half of one.
 | `Super+Shift+bracketleft` / `bracketright` | `(move-window-to-workspace :previous)` / `:next` | take the focused window a group back or forward |
 | `Super+Shift+n` / `Super+Shift+c` | `create-workspace` / `delete-workspace` | a group in / an empty group out |
 | `Super+t` / `Super+Shift+t` / `Super+Shift+f` | `cycle-layout` / `(set-layout :master)` / `(set-layout :floating)` | the group's layout |
+| `Super+r` / `Super+Shift+r` | `cycle-extent` / `(cycle-extent :direction :previous)` | a scrolling column's width, one preset forward or back |
 | `Super+Ctrl+h` / `Super+Ctrl+l` | `(adjust-master-ratio -0.05)` / `0.05` | move the divider |
 | `Super+m` / `Super+n` / `Super+Shift+m` | `toggle-maximized` / `minimize` / `unminimize` | a frame fills the area / a window leaves it / comes back |
 | `Super+minus` / `Super+Shift+minus` | `scratchpad-toggle` / `move-to-scratchpad` | the scratchpad |
 | `Super+o` | `overview-toggle` | the grid of groups |
 | `Super+Escape` | `lock` | start the lock client now |
 | `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | the file's `volume` command | `wpctl` by one step |
+| `Super+ScrollDown` / `Super+ScrollUp` (and `ScrollLeft`/`ScrollRight`) | `(switch-workspace :next)` / `:previous` | the wheel with a modifier is a key |
+
+**A scroll is a binding too.**  A wheel notch or a touchpad flick is named `ScrollUp`,
+`ScrollDown`, `ScrollLeft` or `ScrollRight`, and `(bind "Super+ScrollDown" ...)` puts a
+command under it in the same table the keys use -- so it is checked, reloaded and replaced
+like any other binding.  One gesture is one command: the first event runs it and the ones
+that follow inside 150 ms are consumed without running it again, which is what makes one
+flick one step through the groups instead of thirty.  A scroll with no modifier held, or
+one whose modifiers match no binding, is the focused client's, so ordinary scrolling is
+untouched.
 
 The digits are tolerant on purpose: the number of groups is a command-line choice
 (`--workspaces`), so the file's `show-group` and `move-to-group` look the group up and do
@@ -882,7 +898,13 @@ arrangement is divided by, and a policy with nothing to divide returns nothing, 
 line it would ignore is not a control worth offering.  `:dwindle` returns its frame
 splits, `:master` returns the column divider while a stack exists (`:master-count` and
 `:master-ratio` are the group's own settings), and `:scrolling` returns the focused
-column's right edge, which writes the group's `:column-width` in pixels (D151, D152).  The group is handed to the geometry function, not
+column's right edge, which writes the group's `:column-width` in pixels (D151, D152).  A
+scrolling column's width is, most specific first: the group's `:column-width` in pixels, the
+column's own **extent** (a fraction of the region the column carries with it), the layout's
+`:column-width`, the layout's `:default-extent`, and then the share of the region a strip
+uses when a column has said nothing.  `:extent-presets` are the fractions `(cycle-extent)`
+steps a column through and `(set-extent 2/3)` picks one outright, so a strip can hold a
+window worth a third of the screen and another worth all of it.  The group is handed to the geometry function, not
 just its frame tree, so a policy can read the focused client and the group's own
 settings -- `(workspace-layout-setting group :column-width)`, which is where per-group
 state goes, because a region's layout object is shared by its groups.

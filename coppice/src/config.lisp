@@ -217,6 +217,8 @@ DEFINE-LAYOUT is therefore nameable in a configuration with no change here."
     (:gaps . non-negative-integer)
     (:margin . non-negative-integer)
     (:column-width . positive-integer)
+    (:extent-presets . extent-presets)
+    (:default-extent . extent)
     (:step . non-negative-integer))
   "The options a layout section accepts, and the type each value must have.
 
@@ -411,6 +413,10 @@ does not matter; the last name in a key specification is the key itself.")
      :arguments (delta) :keys ((:group . group-name)))
     ("ADJUST-MASTER-RATIO" :function coppice:adjust-master-ratio
      :arguments (delta) :keys ((:group . group-name)))
+    ("CYCLE-EXTENT" :function coppice:cycle-extent
+     :arguments () :keys ((:direction . step-direction) (:group . group-name)))
+    ("SET-EXTENT" :function coppice:set-extent
+     :arguments (extent) :keys ((:group . group-name)))
     ("CONSUME-FRAME" :function coppice:consume-frame
      :arguments () :keys ((:group . group-name)))
     ("EXPEL-FRAME" :function coppice:expel-frame
@@ -671,6 +677,24 @@ was found, and FILE and LINE locate it for the report."
        (unless (and (integerp value) (not (minusp value)))
          (wrong "a non-negative integer"))
        value)
+      (extent
+       (unless (and (realp value) (< 0 value 1.001))
+         (config-fail (format nil "~A ~A must be a fraction of the region's width, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a fraction greater than 0 and at most 1" :got value
+                      :hint "1/3, 0.5 or 1 are the presets; 1 is the whole region"))
+       (coerce (min 1 value) 'single-float))
+      (extent-presets
+       (unless (and (config:proper-list-p value) value
+                    (every (lambda (extent) (and (realp extent) (< 0 extent 1.001)))
+                           value))
+         (config-fail (format nil "~A ~A must be a list of fractions, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a list such as (1/3 1/2 2/3 1)" :got value
+                      :hint "each one greater than 0 and at most 1, in the order a key steps"))
+       (loop for extent in value collect (coerce (min 1 extent) 'single-float)))
       (ratio
        (unless (and (realp value) (<= 0.1 value 0.9))
          (config-fail (format nil "~A ~A must be a number from 0.1 to 0.9, not ~S"

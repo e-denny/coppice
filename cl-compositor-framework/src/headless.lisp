@@ -2359,6 +2359,23 @@ the pointer's picture says so itself.")
     (declare (ignore compositor))
     nil))
 
+(defgeneric on-pointer-axis (compositor axis value)
+  (:documentation
+   "The pointer scrolled over COMPOSITOR while no grab is active.
+
+AXIS is :VERTICAL or :HORIZONTAL and VALUE is the amount, positive being down or right.
+A true answer means the compositor used the event -- a scroll with a modifier held is a
+command in a compositor that binds one -- and the focused client must not hear it; NIL
+means the client's, which is what ordinary scrolling is.  The default answer is NIL, so a
+compositor with no scroll bindings pays one dispatch per event and changes nothing.
+
+This is the axis counterpart of ON-POINTER-BUTTON: the framework decides who a scroll
+belongs to, and the policy is a method rather than a table here because the meaning of a
+scroll is the compositor's.")
+  (:method ((compositor headless-compositor) axis value)
+    (declare (ignore compositor axis value))
+    nil))
+
 (defgeneric on-pointer-button (compositor button state)
   (:documentation
    "Handle BUTTON pressed or released over COMPOSITOR while no grab is active.
@@ -2526,8 +2543,19 @@ window would be acting on pixels the lock is hiding."
               (on-pointer-button compositor button state))))))
 
 (defun inject-pointer-axis (compositor axis value)
+  "Inject a scroll of AXIS by VALUE, as a device would report it.
+
+AXIS is :VERTICAL or :HORIZONTAL and VALUE is the amount in surface units, positive
+being down or right.  The compositor's own policy is asked first (ON-POINTER-AXIS), and
+a true answer means the scroll was the compositor's and the focused client must not hear
+it; otherwise the client gets it.  A locked session has no policy: the scroll is the lock
+client's, like every other input event.  Returns true when the client did not hear it,
+which is what a test of a scroll binding reads."
   (note-input-activity compositor)
-  (srv:send-pointer-axis (compositor-seat compositor) axis value))
+  (if (or (compositor-locked-p compositor)
+          (not (on-pointer-axis compositor axis value)))
+      (srv:send-pointer-axis (compositor-seat compositor) axis value)
+      t))
 
 (defun client-output (compositor client)
   "The primary output's wl_output resource that CLIENT bound, or NIL.

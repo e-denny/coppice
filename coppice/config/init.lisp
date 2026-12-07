@@ -137,9 +137,17 @@
 (bind "Super+Shift+c" (delete-workspace))
 (bind "Super+t"       (cycle-layout))
 (bind "Super+Shift+t" (set-layout :master))
+(bind "Super+r"       (cycle-extent))
+(bind "Super+Shift+r" (cycle-extent :direction :previous))
 (bind "Super+Shift+f" (set-layout :floating))
 (bind "Super+Ctrl+h" (adjust-master-ratio -0.05))
 (bind "Super+Ctrl+l" (adjust-master-ratio 0.05))
+
+;;; A modifier and the wheel are keys too: one gesture moves one group, whether it is a
+;;; notch of a wheel or a flick on a touchpad, and an ordinary scroll still goes to the
+;;; window under the pointer.  ScrollLeft and ScrollRight are the horizontal axis.
+(bind "Super+ScrollDown" (switch-workspace :next))
+(bind "Super+ScrollUp" (switch-workspace :previous))
 
 ;;; Windows, the session and the chrome.  These restate the built-in defaults so the
 ;;; file shows one map rather than half a one; the unminimize key moves, because Shift
@@ -163,7 +171,10 @@
 ;;; or a group that wants its own says :gaps and :margin on its layout instead.
 (gaps :width 8 :margin 8)
 (layout :default :master :master-count 1 :master-ratio 0.6)
-(workspace-layout "4" :scrolling :column-width 1200)
+;;; Group 4 is a strip: a new column takes half the screen, and Super+r steps the
+;;; focused one through a third, a half, two thirds and the whole of it.  A fixed
+;;; :column-width in pixels is the other way to say how wide a column is.
+(workspace-layout "4" :scrolling :extent-presets (1/3 1/2 2/3 1) :default-extent 1/2)
 (workspace-layout "5" :monocle)
 
 ;;; Chrome: two-pixel rounded borders, a title bar that asks the client whether it draws

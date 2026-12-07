@@ -1380,6 +1380,156 @@ RATIO is the share of the width the first region takes."
       (cf:inject-pointer-button compositor :left :released)
       (cf:inject-key compositor "Super_L" :released))))
 
+;;; ---------------------------------------------------------------------------
+;;; Column extents: a strip where a column is worth a third, or all of it
+;;;
+;;; The fractions are the configuration's (EXTENT-PRESETS, DEFAULT-EXTENT) and the choice
+;;; is the columns', stored on its frames so it stays with the window the focus leaves.
+
+(defun two-scrolling-columns (compositor &rest layout-options)
+  "Give the current group a scrolling layout and map two windows as two columns.
+
+COMPOSITOR is a headless session, and LAYOUT-OPTIONS are the layout's options.  Returns
+the group and the frame of each column."
+  (let ((group (coppice:current-workspace compositor)))
+    (setf (coppice:workspace-layout group)
+          (coppice:make-layout :scrolling layout-options))
+    (fake-window compositor)
+    (fake-window compositor)
+    (let ((frames (coppice:container-frames (coppice:workspace-frames group))))
+      (values group (first frames) (second frames)))))
+
+(deftest a-column-takes-the-extent-the-layout-names
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group) (two-scrolling-columns compositor :default-extent 1/3)
+      (let ((rects (coppice:workspace-frame-rects group 0 0 900 600)))
+        (ok (= 2 (length rects)) "two windows are two columns")
+        (ok (= 300 (fourth (first rects)))
+            "a new column takes the default extent, a third of the region")
+        (ok (= 300 (fourth (second rects))) "for every column that names none")
+        (ok (and (= 0 (second (second rects)))
+                 (= -300 (second (first rects))))
+            "and the strip is scrolled so the focused column starts at the edge")))))
+
+(deftest a-column-s-own-extent-outranks-the-layout-s-default
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group first) (two-scrolling-columns compositor :default-extent 1/3)
+      (setf (coppice:frame-extent first) 2/3)
+      (let ((rects (coppice:workspace-frame-rects group 0 0 900 600)))
+        (ok (= 600 (fourth (first rects)))
+            "the column that chose two thirds keeps them")
+        (ok (= 300 (fourth (second rects)))
+            "while its neighbour still takes the default")
+        (ok (= 0 (second (second rects)))
+            "and the focused column still starts at the region's edge")))))
+
+(deftest cycling-the-extent-steps-through-the-presets
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group first second)
+        (two-scrolling-columns compositor :default-extent 1/3)
+      (declare (ignore first))
+      (ok (eq second (coppice:scrolling-focused-frame group))
+          "the second column has the focus, so it is the one that changes")
+      (ok (= 0.5 (coppice:cycle-extent :compositor compositor))
+          "the next preset after the default third")
+      (ok (= 450 (fourth (second (coppice:workspace-frame-rects group 0 0 900 600))))
+          "the column is half the region now")
+      (ok (= (float 2/3) (coppice:cycle-extent :compositor compositor)))
+      (ok (= 1.0 (coppice:cycle-extent :compositor compositor))
+          "the whole region is the last preset")
+      (ok (= 900 (fourth (second (coppice:workspace-frame-rects group 0 0 900 600))))
+          "and the column is as wide as the region")
+      (ok (= (float 1/3) (coppice:cycle-extent :compositor compositor))
+          "and the next press wraps to the first")
+      (ok (= (float 1) (coppice:cycle-extent :direction :previous :compositor compositor))
+          "stepping back from the first preset wraps to the last"))))
+
+(deftest an-extent-can-be-chosen-outright
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group) (two-scrolling-columns compositor)
+      (ok (= 0.25 (coppice:set-extent 1/4 :compositor compositor)))
+      (ok (= 225 (fourth (second (coppice:workspace-frame-rects group 0 0 900 600))))
+          "the focused column is the fraction it was given")
+      (ok (handler-case (progn (coppice:set-extent 2 :compositor compositor) nil)
+            (error () t))
+          "a column wider than its region is refused")
+      (ok (handler-case (progn (coppice:set-extent 0 :compositor compositor) nil)
+            (error () t))
+          "and so is a column with no width at all"))))
+
+(deftest a-layout-that-does-not-scroll-has-no-extent-to-cycle
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (let ((group (coppice:current-workspace compositor)))
+      (setf (coppice:workspace-layout group) (coppice:make-layout :master))
+      (fake-window compositor)
+      (ok (null (coppice:cycle-extent :compositor compositor))
+          "a master layout answers nothing rather than failing a key"))))
+
+;;; ---------------------------------------------------------------------------
+;;; A modifier and the wheel
+;;;
+;;; The binding is a key binding under a scroll's name, so the table, the reload diff and
+;;; the command checker are the ones the key map already uses; what is new is that one
+;;; gesture is one command, and that an ordinary scroll is still the client's.
+
+(deftest a-modifier-and-the-wheel-is-a-command
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
+    (let ((calls 0))
+      (cf:add-keybinding compositor "ScrollDown" (lambda () (incf calls))
+                         :modifiers input:+modifier-mod4+)
+      (ok (null (cf:inject-pointer-axis compositor :vertical 120))
+          "with no modifier the scroll belongs to the window")
+      (ok (zerop calls))
+      (cf:inject-key compositor "Super_L" :pressed)
+      (ok (eq t (cf:inject-pointer-axis compositor :vertical 120))
+          "with the modifier it is the compositor's")
+      (ok (= 1 calls) "and the command ran")
+      (ok (eq t (cf:inject-pointer-axis compositor :vertical 120))
+          "a second event in the same gesture is still consumed")
+      (ok (= 1 calls) "but the command runs once per gesture")
+      (setf (coppice:compositor-scroll-binding-until compositor) 0d0)
+      (ok (eq t (cf:inject-pointer-axis compositor :vertical 120)))
+      (ok (= 2 calls) "once the cooldown is over, the next event is another step")
+      (cf:inject-key compositor "Super_L" :released)
+      (ok (null (cf:inject-pointer-axis compositor :horizontal 120))
+          "a direction nothing is bound to is the client's"))))
+
+(deftest the-wheel-s-direction-picks-the-binding
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
+    (let ((seen '()))
+      (setf (coppice:compositor-scroll-binding-interval compositor) 0d0)
+      (dolist (name '("ScrollUp" "ScrollDown" "ScrollLeft" "ScrollRight"))
+        (cf:add-keybinding compositor name (lambda () (push name seen))
+                           :modifiers input:+modifier-mod4+))
+      (cf:inject-key compositor "Super_L" :pressed)
+      (cf:inject-pointer-axis compositor :vertical -120)
+      (cf:inject-pointer-axis compositor :vertical 120)
+      (cf:inject-pointer-axis compositor :horizontal -120)
+      (cf:inject-pointer-axis compositor :horizontal 120)
+      (cf:inject-key compositor "Super_L" :released)
+      (ok (equal '("ScrollRight" "ScrollLeft" "ScrollDown" "ScrollUp")
+                 seen)
+          "down and right are the positive axis values, as wl_pointer means them"))))
+
+(deftest a-scroll-binding-can-switch-the-groups
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
+    (apply-rule-config compositor
+                       "(bind \"Super+ScrollDown\" (switch-workspace :next))
+(bind \"Super+ScrollUp\" (switch-workspace :previous))")
+    (setf (coppice:compositor-scroll-binding-interval compositor) 0d0)
+    (ok (string= "1" (current-group-name compositor)))
+    (cf:inject-key compositor "Super_L" :pressed)
+    (cf:inject-pointer-axis compositor :vertical 120)
+    (ok (string= "2" (current-group-name compositor))
+        "a notch down shows the next group")
+    (cf:inject-pointer-axis compositor :vertical -120)
+    (ok (string= "1" (current-group-name compositor))
+        "and a notch up the one before it")
+    (cf:inject-key compositor "Super_L" :released)
+    (cf:inject-pointer-axis compositor :vertical 120)
+    (ok (string= "1" (current-group-name compositor))
+        "while an ordinary scroll leaves the groups alone")))
+
 (deftest a-config-binding-can-walk-the-windows
   (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
     (let* ((directory (make-test-directory))

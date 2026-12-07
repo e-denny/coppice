@@ -100,6 +100,73 @@ shown leaves the screen alone."
     removed))
 
 ;;; ---------------------------------------------------------------------------
+;;; Choosing a column's extent
+;;; ---------------------------------------------------------------------------
+;;
+;; A strip of equal columns is the default; these two commands are what makes one column
+;; wider than another.  The extent is written on the frames of the focused column, so it
+;; travels with the column and not with the keyboard, and the presets are the file's.
+
+(defun scrolling-group (group compositor)
+  "GROUP, or the group the session is showing, or NIL; and its layout when it scrolls.
+
+Returns two values: the group and its layout, or NIL for both when the group's layout is
+not a scrolling one, because widening a column is a question only a strip answers."
+  (let* ((group (or (group-designator group compositor)
+                    (current-workspace compositor)))
+         (layout (and group (workspace-effective-layout group))))
+    (values group (and (typep layout 'scrolling) layout))))
+
+(defun cycle-extent (&key (direction :next) group (compositor *compositor*))
+  "Step the focused column's extent through the layout's presets; return the new extent.
+
+DIRECTION is :NEXT or :PREVIOUS and wraps, so repeated presses visit every preset once.
+GROUP defaults to the shown group of the focused region, and a group whose layout is not
+a scrolling one does nothing and answers NIL -- a key that widens a column must be
+harmless in a layout that has none.  The presets and the starting point are the
+configuration's: a column that has never been given an extent steps from the layout's
+default, or from the first preset when it has none either."
+  (multiple-value-bind (group layout) (scrolling-group group compositor)
+    (let* ((columns (and group (scrolling-columns (workspace-frames group))))
+           (frame (and group (scrolling-focused-frame group)))
+           (index (and frame (scrolling-column-of columns frame))))
+      (when (and layout index)
+        (let* ((presets (mapcar (lambda (extent) (coerce extent 'single-float))
+                                (scrolling-extent-presets layout)))
+               (current (coerce (or (scrolling-column-extent (nth index columns))
+                                    (scrolling-default-extent layout)
+                                    (first presets))
+                                'single-float))
+               (extent (ecase direction
+                         (:next (or (find-if (lambda (preset) (> preset current)) presets)
+                                    (first presets)))
+                         (:previous (or (find-if (lambda (preset) (< preset current))
+                                                 presets :from-end t)
+                                        (car (last presets)))))))
+          (setf (scrolling-column-extent (nth index columns)) extent)
+          (apply-layout compositor)
+          extent)))))
+
+(defun set-extent (extent &key group (compositor *compositor*))
+  "Give the focused column EXTENT, a fraction of the region's width, and return it.
+
+EXTENT is a number greater than zero and at most one; anything else is an error, because
+a column wider than its region is a window the person cannot see the edge of.  GROUP
+defaults to the shown group of the focused region, and a group whose layout is not a
+scrolling one answers NIL and changes nothing."
+  (unless (and (realp extent) (< 0 extent 1.001))
+    (error "an extent must be a fraction of the region's width, not ~S" extent))
+  (multiple-value-bind (group layout) (scrolling-group group compositor)
+    (let* ((columns (and group (scrolling-columns (workspace-frames group))))
+           (frame (and group (scrolling-focused-frame group)))
+           (index (and frame (scrolling-column-of columns frame))))
+      (when (and layout index)
+        (let ((extent (coerce (min 1 extent) 'single-float)))
+          (setf (scrolling-column-extent (nth index columns)) extent)
+          (apply-layout compositor)
+          extent)))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Choosing the layout
 ;;; ---------------------------------------------------------------------------
 

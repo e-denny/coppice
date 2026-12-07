@@ -161,6 +161,12 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    (focus-follows-mouse :initform nil :accessor compositor-focus-follows-mouse)
    (focus-follow-delay :initform nil :accessor compositor-focus-follow-delay)
    (focus-follow-timer :initform nil :accessor compositor-focus-follow-timer)
+   ;; When the last scroll command ran and how long one gesture lasts.  A scroll binding
+   ;; is fired once per gesture rather than once per axis event, because a touchpad sends
+   ;; a stream of them for one flick (POINTER.lisp).
+   (scroll-binding-until :initform 0d0 :accessor compositor-scroll-binding-until)
+   (scroll-binding-interval :initform 0.15d0
+                            :accessor compositor-scroll-binding-interval)
    ;; The configuration watcher: the write date the last look saw, and the timer that
    ;; looks.  Both NIL for a session with no configuration file.
    (config-watch-date :initform nil :accessor compositor-config-watch-date)

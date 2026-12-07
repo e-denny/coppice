@@ -702,6 +702,12 @@ Window management
       every negotiation `client-side` and the frames follow the answer, so a desktop of
       header-bar toolkits gets no compositor bar; a reload re-answers the windows on screen
       (D195)
+- [x] a scrolling column's width as a fraction: `:extent-presets` and `:default-extent` on the
+      layout, the column's own extent on its frames, and `cycle-extent`/`set-extent` bound to
+      keys, so one column can be a third of the screen and the next all of it (D196)
+- [x] a modifier and the wheel: a scroll is named `ScrollUp`, `ScrollDown`, `ScrollLeft` or
+      `ScrollRight` in the binding table, one gesture runs one command, and an unmodified
+      scroll stays the client's (D196)
 - [x] one card driving every connected connector (D192): with no `--connector` a VT
       session programs each connected connector as a screen of its own, borrowing the one
       descriptor DRM master belongs to; each screen has its own frame seam -- preparer,

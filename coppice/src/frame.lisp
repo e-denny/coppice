@@ -37,6 +37,7 @@ order and never needs to know the shape of the tree above them."))
    (rect :initarg :rect :initform nil :accessor frame-rect)
    (decoration :initarg :decoration :initform nil :accessor frame-decoration)
    (decoration-nodes :initform nil :accessor frame-decoration-nodes)
+   (extent :initarg :extent :initform nil :accessor frame-extent)
    (maximized-p :initform nil :accessor frame-maximized-p))
   (:documentation
    "One container of a group: a stack of clients with one of them shown.
@@ -50,7 +51,9 @@ floating frame keeps because no layout divides the space for it.
 
 DECORATION is the DECORATION the frame draws with, resolved from the configuration
 when a client joins it; DECORATION-NODES are the scene nodes that draw it, created on
-first use.  Both live with the frame, so hiding a group hides its chrome with its
+first use.  EXTENT is the fraction of its region's width a scrolling column asks for, or
+NIL for "whatever the layout says", which is what keeps the setting with the column when
+the focus moves off it.  Both live with the frame, so hiding a group hides its chrome with its
 clients and a frame that is thrown away takes its nodes with it.  MAXIMIZED-P is the
 frame's own: a maximized frame is given the group's whole area and the other frames are
 hidden behind it, so every tab of the frame is maximized together and a layout pass
@@ -70,18 +73,20 @@ existence.  The split remembers how the user divided the space; a layout that la
 frames out automatically (MASTER-STACK) ignores it, and one that follows the tree
 (DWINDLE) reads it."))
 
-(defun make-frame (&key stack shown rect)
+(defun make-frame (&key stack shown rect extent)
   "A frame holding STACK, showing the client at SHOWN, placed at RECT.
 
 STACK defaults to empty, which is an empty frame.  SHOWN defaults to the last client
 in the stack, because a client that arrives takes the focus.  RECT is (X Y WIDTH
-HEIGHT) or NIL; the automatic layouts ignore it and a floating one uses it.  Returns
-the frame."
+HEIGHT) or NIL; the automatic layouts ignore it and a floating one uses it.  EXTENT is
+the fraction of the region's width a scrolling layout gives this frame's column, or NIL
+to let the layout decide.  Returns the frame."
   (let ((stack (copy-list stack)))
     (make-instance 'frame
                    :stack stack
                    :shown (or shown (max 0 (1- (length stack))))
-                   :rect rect)))
+                   :rect rect
+                   :extent extent)))
 
 (defun make-frame-split (first second &key (direction :row) (ratio 1/2))
   "A split of FIRST and SECOND, split by DIRECTION at RATIO.

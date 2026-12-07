@@ -186,6 +186,8 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:adjust-master-ratio
    #:consume-frame
    #:expel-frame
+   #:cycle-extent
+   #:set-extent
    #:end-grab
    #:move-floating
    #:resize-floating
@@ -300,6 +302,8 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-focus-follows-mouse
    #:compositor-focus-follow-delay
    #:compositor-focus-follow-timer
+   #:compositor-scroll-binding-until
+   #:compositor-scroll-binding-interval
    #:assign-client
    #:move-client
    #:detach-client
@@ -391,6 +395,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:frame-rect
    #:frame-decoration
    #:frame-decoration-nodes
+   #:frame-extent
    #:frame-maximized-p
    #:frame-empty-p
    #:frame-client-count
@@ -497,6 +502,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:scrolling-column-of
    #:scrolling-focus-column
    #:scrolling-column-size
+   #:scrolling-column-extent
+   #:scrolling-focused-frame
+   #:scrolling-extent-presets
+   #:scrolling-default-extent
    #:adjust-column-width
    ;; layouts: monocle
    #:monocle

@@ -1613,6 +1613,7 @@ the INJECT-* calls stand in for an input device.")
    #:surface-under-cursor
    #:update-pointer
    #:on-pointer-button
+   #:on-pointer-axis
    #:on-pointer-motion
    #:window-node-p
    #:surface-scene-node
@@ -2043,9 +2044,10 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:popup-parent-geometry
                 #:popup-compositor
                 #:surface-compositor
-   #:surface-under-cursor
+                #:surface-under-cursor
                 #:update-pointer
                 #:on-pointer-button
+                #:on-pointer-axis
                 #:on-pointer-motion
                 #:window-node-p
                 #:surface-scene-node
@@ -2321,6 +2323,7 @@ defines it.")
    #:surface-under-cursor
    #:update-pointer
    #:on-pointer-button
+   #:on-pointer-axis
    #:on-pointer-motion
    ;; The modal-overlay seam, asked before a grab or a binding: a compositor's own
    ;; overlay answers it, as the framework's switcher does.

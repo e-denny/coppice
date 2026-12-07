@@ -20,31 +20,59 @@
 
 (in-package #:coppice)
 
+(defparameter +default-extent-presets+ '(1/3 1/2 2/3 1)
+  "The fractions a column steps through when a file names none.
+
+The four niri and Umbriel use, which is the vocabulary a person who has used either
+already knows: a third, a half, two thirds, the whole region.")
+
 (defclass scrolling (layout)
   ((column-width :initarg :column-width :initform nil :accessor scrolling-column-width)
-   (share :initarg :share :initform 1/2 :accessor scrolling-share))
+   (share :initarg :share :initform 1/2 :accessor scrolling-share)
+   (extent-presets :initarg :extent-presets :initform +default-extent-presets+
+                   :accessor scrolling-extent-presets)
+   (default-extent :initarg :default-extent :initform nil
+                   :accessor scrolling-default-extent))
   (:documentation
    "Columns laid left to right, scrolled so the focused column is at the left edge.
 
 COLUMN-WIDTH, when set, is every column's width in layout coordinates; when it is NIL a
-column takes SHARE of the region's width (one half by default), except that a group
-with a single column uses the whole width, because one window that is half a screen and
-scrolled to the edge looks like a bug.  The group's own :COLUMN-WIDTH setting overrides
-both (ADJUST-COLUMN-WIDTH writes it)."))
+column takes its own EXTENT (a fraction of the region's width), else DEFAULT-EXTENT,
+else SHARE of the region (one half by default), except that a group with a single column
+uses the whole width, because one window that is half a screen and scrolled to the edge
+looks like a bug.  The group's own :COLUMN-WIDTH setting overrides all of them
+(ADJUST-COLUMN-WIDTH writes it).
 
-(defun make-scrolling-layout (&key column-width (share 1/2) (gap 0) (margin 0))
-  "A scrolling layout with COLUMN-WIDTH (or SHARE of the region) and a gap.
+EXTENT-PRESETS are the fractions CYCLE-EXTENT steps a column through, and DEFAULT-EXTENT
+is the one a column with no extent of its own starts at.  Those two are the difference
+between a strip of equal columns and a strip where a window can be worth a third of the
+screen or all of it."))
+
+(defun make-scrolling-layout (&key column-width (share 1/2) (gap 0) (margin 0)
+                                   (extent-presets +default-extent-presets+)
+                                   default-extent)
+  "A scrolling layout with COLUMN-WIDTH (or an extent, or SHARE of the region) and a gap.
 
 COLUMN-WIDTH is a positive integer or NIL; SHARE is between 1/5 and 1, which keeps a
-column wide enough to use.  GAP is the space between columns and inside a column's
-stack; MARGIN is the space around the region.  Returns the layout."
+column wide enough to use.  EXTENT-PRESETS is a non-empty list of fractions between 1/5
+and 1, the values CYCLE-EXTENT steps through, and DEFAULT-EXTENT is the fraction a column
+with no extent of its own takes, or NIL for the share.  GAP is the space between columns
+and inside a column's stack; MARGIN is the space around the region.  Returns the layout."
   (unless (or (null column-width)
               (and (integerp column-width) (plusp column-width)))
     (error "COLUMN-WIDTH must be a positive integer or NIL, not ~S" column-width))
+  (unless (and (consp extent-presets)
+               (every (lambda (extent) (and (realp extent) (< 0 extent 1.001))) extent-presets))
+    (error "EXTENT-PRESETS must be a non-empty list of fractions, not ~S" extent-presets))
+  (unless (or (null default-extent)
+              (and (realp default-extent) (< 0 default-extent 1.001)))
+    (error "DEFAULT-EXTENT must be a fraction or NIL, not ~S" default-extent))
   (make-instance 'scrolling
                  :name :scrolling
                  :column-width column-width
                  :share (max 1/5 (min 1 share))
+                 :extent-presets (copy-list extent-presets)
+                 :default-extent default-extent
                  :gap gap :margin margin))
 
 (defmethod layout-insertion ((layout scrolling))
@@ -79,41 +107,71 @@ start somewhere and the leftmost column is where a user would look."
          (frame (and focus (workspace-frame-of group focus))))
     (or (and frame (scrolling-column-of columns frame)) 0)))
 
-(defun scrolling-column-size (layout group columns region-width)
-  "The width every column gets, from the group's setting, the layout's, or the share.
+(defun scrolling-column-extent (column)
+  "The fraction COLUMN asks for, or NIL when none of its frames has an extent.
 
-A group with one column takes the whole region width unless a width was asked for
-explicitly: a single window at half the screen, scrolled to the edge, is not what a
-person means by 'a scrolling layout'.  The answer never exceeds the region's width."
+A column is a list of frames, and its frames are kept with one extent between them
+(SETF SCROLLING-COLUMN-EXTENT writes all of them), so the first one that has an answer
+is the column's.  A disagreement -- which only a consume or an expel can make, by moving
+frames between columns -- is read as the first frame's answer rather than as an error."
+  (loop for frame in column
+        for extent = (frame-extent frame)
+        when extent return extent))
+
+(defun (setf scrolling-column-extent) (extent column)
+  "Give every frame of COLUMN EXTENT, so the column keeps its width as focus moves."
+  (dolist (frame column)
+    (setf (frame-extent frame) extent))
+  extent)
+
+(defun scrolling-column-size (layout group column region-width column-count)
+  "The width COLUMN gets in a strip of COLUMN-COUNT columns, in a region REGION-WIDTH wide.
+
+The most specific answer wins: the group's own pixel setting (a drag or a key wrote it),
+then the column's extent, then the layout's pixel width, then the layout's default
+extent, and finally the share of the region -- except that a lone column takes the whole
+width, because one window at half the screen scrolled to the edge looks like a bug.  The
+answer never exceeds the region's width and is never zero, because a client is asked for
+its size and zero is not one."
   (let* ((setting (workspace-layout-setting group :column-width))
-         (asked (or setting (scrolling-column-width layout)))
-         (natural (if (and (null asked) (<= (length columns) 1))
-                      region-width
-                      (floor (* region-width (scrolling-share layout))))))
-    (max 1 (min region-width (or asked natural)))))
+         (extent (scrolling-column-extent column))
+         (default (scrolling-default-extent layout))
+         (natural
+           (cond (setting setting)
+                 (extent (round (* region-width extent)))
+                 ((scrolling-column-width layout))
+                 (default (round (* region-width default)))
+                 ((<= column-count 1) region-width)
+                 (t (floor (* region-width (scrolling-share layout)))))))
+    (max 1 (min region-width natural))))
 
 (defmethod layout-frame-rects ((layout scrolling) group x y width height)
   "Lay GROUP's columns out as a strip, shifted so the focused column is at the edge.
 
-Frames inside a column share its height, top to bottom, with the layout's gap between
-them.  The strip starts at the region's left edge, so a column to the right of the
-focused one appears in the remaining space and a column to the left is off the edge;
-the offsets are the same arithmetic the overview uses, so an overview of a scrolling
-group is a picture of the strip, not of the visible part of it."
+Each column has its own width -- its extent, or the layout's answer for a column that
+asked for none -- and frames inside it share its height, top to bottom, with the layout's
+gap between them.  The strip starts at the region's left edge, so a column to the right
+of the focused one appears in the remaining space and a column to the left is off the
+edge; the offsets are the same arithmetic the overview uses, so an overview of a
+scrolling group is a picture of the strip, not of the visible part of it."
   (multiple-value-bind (x y width height)
       (inset-rect x y width height (layout-margin layout))
     (let* ((columns (scrolling-columns (workspace-frames group)))
            (gap (layout-gap layout))
-           (column-width (scrolling-column-size layout group columns width))
+           (count (length columns))
+           (widths (mapcar (lambda (column)
+                             (scrolling-column-size layout group column width count))
+                           columns))
            (focus (scrolling-focus-column group columns))
-           (offset (loop for index below focus
+           (offset (loop for column-width in widths
+                         for index below focus
                          sum (+ column-width gap))))
       (loop with column-x = (- x offset)
             for column in columns
-            for column-height = height
+            for column-width in widths
             append (pair-frames-with-rects
                     column
-                    (loop for tile-height in (tile-sizes column-height (length column) gap)
+                    (loop for tile-height in (tile-sizes height (length column) gap)
                           for index from 0
                           collect (list column-x (+ y (* index (+ tile-height gap)))
                                         column-width tile-height)))
@@ -131,7 +189,9 @@ which is the value ADJUST-COLUMN-WIDTH writes too."
       (inset-rect x y width height (layout-margin layout))
     (let* ((columns (scrolling-columns (workspace-frames group)))
            (gap (layout-gap layout))
-           (column-width (scrolling-column-size layout group columns width)))
+           (focus (scrolling-focus-column group columns))
+           (column-width (scrolling-column-size layout group (nth focus columns)
+                                                width (length columns))))
       (when (> (length columns) 1)
         (list (list :kind :column-width :target group :axis :x
                     :origin x :extent width
@@ -229,8 +289,10 @@ than a tenth of it is unusable, wider than it is pointless.  Returns the new wid
          (region (workspace-region group))
          (region-width (if region (region-width region) 1280))
          (columns (scrolling-columns (workspace-frames group)))
+         (focus (scrolling-focus-column group columns))
          (current (or (workspace-layout-setting group :column-width)
-                      (scrolling-column-size layout group columns region-width)))
+                      (scrolling-column-size layout group (nth focus columns)
+                                             region-width (length columns))))
          (new (max (floor region-width 10) (min region-width (+ current delta)))))
     (setf (workspace-layout-setting group :column-width) new)
     new))
@@ -238,5 +300,8 @@ than a tenth of it is unusable, wider than it is pointless.  Returns the new wid
 (define-layout :scrolling (options)
   "Columns left to right, scrolled so the focused column is at the left edge (niri)."
   (make-scrolling-layout :column-width (getf options :column-width nil)
+                         :extent-presets (getf options :extent-presets
+                                                +default-extent-presets+)
+                         :default-extent (getf options :default-extent nil)
                          :gap (getf options :gaps 0)
                          :margin (getf options :margin 0)))

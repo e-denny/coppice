@@ -456,6 +456,45 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
                (cdr (assoc "web" (rest entry) :test #'string=)))
         "the group keeps its own layout spec, with no spacing it did not ask for")))
 
+(deftest a-scrolling-layout-takes-extent-presets-and-a-default-extent
+  (let* ((config (parse-text "(region main :layout (:scrolling
+                                        :extent-presets (1/3 1/2 2/3 1)
+                                        :default-extent 1/2))"))
+         (spec (getf (first (coppice:config-regions config)) :spec)))
+    (ok (eq :scrolling (getf spec :type)))
+    (ok (= 4 (length (getf spec :extent-presets)))
+        "the presets are kept in the order the file wrote them")
+    (ok (= 1.0 (fourth (getf spec :extent-presets)))
+        "and the whole region is a preset like any other")
+    (ok (= 0.5 (getf spec :default-extent))
+        "the default extent is the fraction a new column takes"))
+  (check-fails "(region main :layout (:scrolling :extent-presets ()))")
+  (check-fails "(region main :layout (:scrolling :extent-presets (1/2 2)))")
+  (check-fails "(region main :layout (:scrolling :extent-presets 1/2))")
+  (check-fails "(region main :layout (:scrolling :default-extent 0))")
+  (check-fails "(region main :layout (:scrolling :default-extent 1.5))"))
+
+(deftest a-binding-may-name-a-scroll-direction
+  (let* ((config (parse-text "(bind \"Super+ScrollDown\" (switch-workspace :next))"))
+         (binding (first (coppice:config-bindings config))))
+    (ok (string= "ScrollDown" (coppice:config-binding-key binding))
+        "a scroll direction is a key name the binding table can hold")
+    (ok (= input:+modifier-mod4+ (coppice:config-binding-modifiers binding)))
+    (ok (functionp (coppice:config-binding-function binding))
+        "and it runs the command like any other binding"))
+  (ok (parse-text "(bind \"Super+Ctrl+Shift+ScrollLeft\" (switch-workspace :previous))")
+      "three modifiers and a horizontal scroll are a binding too")
+  (check-fails "(bind \"Super+ScrollDown\" (switch-workspace :next))
+(bind \"Super+ScrollDown\" (switch-workspace :previous))"))
+
+(deftest the-extent-commands-are-checked-like-any-other
+  (ok (parse-text "(bind \"Super+r\" (cycle-extent))"))
+  (ok (parse-text "(bind \"Super+Shift+r\" (cycle-extent :direction :previous))"))
+  (ok (parse-text "(bind \"Super+4\" (set-extent 2/3))"))
+  (check-fails "(bind \"Super+r\" (cycle-extent :direction :sideways))" :hint ":NEXT")
+  (check-fails "(bind \"Super+r\" (set-extent))")
+  (check-fails "(bind \"Super+r\" (set-extent 2))"))
+
 (deftest a-layout-key-on-a-section-wins-over-the-form-s
   (let* ((config (parse-text "(region main :layout (:dwindle :gaps 4) :gaps 8)"))
          (spec (getf (first (coppice:config-regions config)) :spec)))
