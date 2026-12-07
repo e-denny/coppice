@@ -272,9 +272,10 @@ What exists:
   reloads it, and an edit on disk is noticed by a one-second poll -- a reload reapplies
   only the sections that changed, while `--check-config` still reads the file as data with
   every `#` reader macro disabled and checks it without evaluating anything.  `layout`,
-  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `decoration`, `rule` and
-  `bind` sections are supported, and an `(output ...)` block may name its mode and scale
-  today --
+  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `pointer`, `decoration`,
+  `rule` and `bind` sections are supported, an `(output ...)` block may name its mode and
+  scale, and a `(pointer ...)` section may name the mouse's acceleration, its scrolling
+  direction and whether the keyboard follows the pointer --
   a region describes a leaf, a split joins two of them into the screen's tree and a group
   gives one group its own layout, with the tree checked as a whole (D149), an `(output ...)`
   block gives one output its own tree -- named after the connector a VT session programmed --

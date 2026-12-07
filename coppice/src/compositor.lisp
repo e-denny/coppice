@@ -144,6 +144,12 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; The list is the source of truth; whether a window is showing is whether it has a
    ;; frame, so there is no second state to forget.
    (scratchpad :initform nil :accessor compositor-scratchpad)
+   ;; Whether the keyboard follows the pointer, and how long the pointer must rest before
+   ;; it does: NIL delay means at once.  FOCUS-FOLLOW-TIMER is the pending delay, or NIL
+   ;; when the keyboard is already where the pointer is (POINTER.lisp).
+   (focus-follows-mouse :initform nil :accessor compositor-focus-follows-mouse)
+   (focus-follow-delay :initform nil :accessor compositor-focus-follow-delay)
+   (focus-follow-timer :initform nil :accessor compositor-focus-follow-timer)
    ;; The configuration watcher: the write date the last look saw, and the timer that
    ;; looks.  Both NIL for a session with no configuration file.
    (config-watch-date :initform nil :accessor compositor-config-watch-date)

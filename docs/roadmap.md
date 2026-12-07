@@ -358,6 +358,9 @@ explicitly authorized step (it maps a window on the user's desktop).
 - [x] keyboard and pointer decoding; per-device settings (tap-to-click, natural scrolling) (D56)
 - [x] natural scrolling only on devices with gestures, so a wheel keeps libinput's
       direction; `Print` writes a PNG of the frame (D76)
+- [x] a session's own acceleration speed and profile and its scrolling direction: the
+      settings are written to every pointer as it arrives and to the ones already open,
+      which is why the driver keeps a reference to each device (D194)
 - [ ] touch, tablet, pad, switch and gesture decoding
 - [x] xkb keymap compile, state, mods, keysyms, repeat (D57)
 - [x] keymap memfd to clients: the rules-compiled map, parsed back and by a real client (D57)
@@ -689,6 +692,9 @@ Window management
       in `coppice/config/init.lisp`, which is also what a session with no user file reads.
       Moving a window to another output, and a default key for nudging a floating window,
       are not in the map
+- [x] the keyboard follows the pointer when a file says so: a `(pointer ...)` section with
+      `:focus-follows-mouse` and `:focus-delay` focuses the window under the pointer without
+      raising it, and the delay restarts on every motion (D194)
 - [x] one card driving every connected connector (D192): with no `--connector` a VT
       session programs each connected connector as a screen of its own, borrowing the one
       descriptor DRM master belongs to; each screen has its own frame seam -- preparer,

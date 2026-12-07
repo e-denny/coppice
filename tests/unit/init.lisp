@@ -146,6 +146,23 @@ cleared, so one test cannot leak into another."
     ;; Definitions made by the file stay in COPPICE-USER, so the next load can call them.
     (ok (fboundp (find-symbol "PANEL-NAME" "COPPICE-USER"))))))
 
+(deftest the-session-settings-are-sections-a-lisp-file-can-write
+  ;; A file evaluated in COPPICE-USER writes (keyboard ...) and (pointer ...) the way it
+  ;; writes (layout ...), so the section is a macro as well as a form the data reader
+  ;; knows.  Without the macro the shipped file's commented examples would be the only
+  ;; copy of a section nobody could actually write.
+  (with-test-directory (directory)
+    (let* ((path (write-file (merge-pathnames "init.lisp" directory)
+                             "(keyboard :layout \"de\" :repeat-rate 30)
+(pointer :accel-speed 0.25 :focus-follows-mouse t :focus-delay 0.2)"))
+           (config (coppice.init:load-config path)))
+      (ok (equal "de" (getf (coppice:config-keyboard config) :layout))
+          "the keyboard section is recorded by the macro")
+      (ok (= 30 (getf (coppice:config-keyboard config) :repeat-rate)))
+      (ok (= 0.25 (getf (coppice:config-pointer config) :accel-speed)))
+      (ok (eq t (getf (coppice:config-pointer config) :focus-follows-mouse)))
+      (ok (= 0.2 (getf (coppice:config-pointer config) :focus-delay))))))
+
 (deftest an-evaluated-file-and-a-data-file-meet-the-same-checker
   (with-test-directory (directory)
     (let* ((path (write-file (merge-pathnames "init.lisp" directory)

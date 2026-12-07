@@ -9,7 +9,7 @@
            ;; the sections, as macros, for a file evaluated in COPPICE-USER (D141)
            #:section
            #:layout #:workspace-layout #:region #:split #:group #:output
-           #:decoration #:rule #:layer-rule #:bind #:idle)
+           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer)
   (:documentation
    "The package configuration forms are read into.
 
@@ -287,6 +287,14 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-output-settings
    #:apply-keyboard
    #:config-keyboard
+   #:apply-pointer
+   #:config-pointer
+   #:set-focus-follows-mouse
+   #:focus-under-pointer
+   #:focus-follow-fired
+   #:compositor-focus-follows-mouse
+   #:compositor-focus-follow-delay
+   #:compositor-focus-follow-timer
    #:assign-client
    #:move-client
    #:detach-client
@@ -596,3 +604,7 @@ package prefix; a function it defines stays here, where the next load can call i
 (defmacro layer-rule (&rest arguments) `(coppice.init:record-section ',(cons 'layer-rule arguments)))
 (defmacro bind (&rest arguments) `(coppice.init:record-section ',(cons 'bind arguments)))
 (defmacro idle (&rest arguments) `(coppice.init:record-section ',(cons 'idle arguments)))
+(defmacro keyboard (&rest arguments)
+  `(coppice.init:record-section ',(cons 'keyboard arguments)))
+(defmacro pointer (&rest arguments)
+  `(coppice.init:record-section ',(cons 'pointer arguments)))

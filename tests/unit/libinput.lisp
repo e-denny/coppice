@@ -155,6 +155,51 @@ so the recording is reversed to recover arrival order."
     (ok (= 0 (li:input-driver-pointer-y driver)))))
 
 ;;; ---------------------------------------------------------------------------
+;;; What a device is told to do
+;;;
+;; The two decisions below are the ones a session's settings change, and they are pure
+;; functions of what the session asked for and what the device can do.  The setters they
+;; feed are libinput's, below this file's test line like every other C call.
+;;; ---------------------------------------------------------------------------
+
+(deftest natural-scrolling-is-the-device-s-default-until-a-session-says-otherwise
+  (ok (li:natural-scroll-p nil t)
+      "with nothing said, a touchpad scrolls with the content")
+  (ok (not (li:natural-scroll-p nil nil))
+      "and a wheel keeps libinput's direction")
+  (ok (li:natural-scroll-p '(:natural-scroll t) nil)
+      "a session that asks for it gets it on a wheel too")
+  (ok (not (li:natural-scroll-p '(:natural-scroll nil) t))
+      "and one that refuses it takes it off a touchpad")
+  (ok (li:natural-scroll-p '(:accel-speed 0.2d0) t)
+      "a setting another key names does not decide this one"))
+
+(deftest every-call-the-pointer-settings-make-resolves-in-the-library
+  ;; A defcfun name is a string, so a misspelling fails at the first device rather than at
+  ;; load, and this is the one part of these settings a unit test cannot reach: there is
+  ;; no device to hand it.  The library's own symbols are the oracle here, as nm is the
+  ;; drm tests'.
+  (dolist (name '("libinput_device_config_accel_is_available"
+                  "libinput_device_config_accel_get_profiles"
+                  "libinput_device_config_accel_set_speed"
+                  "libinput_device_config_accel_set_profile"
+                  "libinput_device_config_scroll_has_natural_scroll"
+                  "libinput_device_config_scroll_set_natural_scroll_enabled"
+                  "libinput_device_ref"
+                  "libinput_device_unref"))
+    (ok (cffi:foreign-symbol-pointer name) name)))
+
+(deftest an-acceleration-profile-is-one-bit-of-what-a-device-offers
+  (ok (= li:+accel-profile-flat+ (li:accel-profile-mask :flat)))
+  (ok (= li:+accel-profile-adaptive+ (li:accel-profile-mask :adaptive)))
+  (ok (null (li:accel-profile-mask nil)) "nothing said, no profile written")
+  (ok (null (li:accel-profile-mask :none))
+      "and NONE is libinput's placeholder, not a profile to apply")
+  (ok (plusp (logand (li:accel-profile-mask :adaptive)
+                     (logior li:+accel-profile-flat+ li:+accel-profile-adaptive+)))
+      "the bit a setter takes is the bit the device reports"))
+
+;;; ---------------------------------------------------------------------------
 ;;; What the sink is told
 ;;; ---------------------------------------------------------------------------
 

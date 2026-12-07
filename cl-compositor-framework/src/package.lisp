@@ -1310,6 +1310,15 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:axis-keyword
    #:clamp-coordinate
    #:accumulate-pointer
+   #:natural-scroll-p
+   #:accel-profile-mask
+   #:driver-pointer-settings
+   #:device-pointer-caps
+   #:apply-device-pointer-settings
+   #:apply-pointer-settings
+   #:refresh-pointer-settings
+   #:set-pointer-settings
+   #:input-driver-device-pointers
    #:+event-device-added+
    #:+event-device-removed+
    #:+event-keyboard-key+
@@ -1320,7 +1329,9 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:+event-pointer-scroll-continuous+
    #:+cap-keyboard+
    #:+cap-pointer+
-   #:+cap-touch+))
+   #:+cap-touch+
+   #:+accel-profile-flat+
+   #:+accel-profile-adaptive+))
 
 (defpackage #:cf.dbus
   (:use #:cl)
@@ -1637,6 +1648,7 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-keymap
    #:compositor-effective-keymap
    #:install-keymap
+   #:compositor-pointer-settings
    #:call-output-power
    #:compositor-frame-presenter
    #:compositor-dirty-p
@@ -1911,6 +1923,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:install-keymap
                 #:compositor-keymap
                 #:compositor-effective-keymap
+                #:compositor-pointer-settings
                 #:add-output-global
                 #:remove-output-global
                 #:make-headless-output
@@ -2131,6 +2144,8 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:stop-input
                 #:suspend-input
                 #:resume-input
+                #:refresh-pointer-settings
+                #:set-pointer-settings
                 #:input-driver-open-fds)
   (:import-from #:cf.backend.vt
                 #:vt-output
@@ -2183,6 +2198,7 @@ defines it.")
    #:install-keymap
    #:compositor-keymap
    #:compositor-effective-keymap
+   #:compositor-pointer-settings
    #:add-output-global
    #:remove-output-global
    #:make-headless-output
@@ -2332,6 +2348,7 @@ defines it.")
    #:stop-input
    #:suspend-input
    #:resume-input
+   #:set-pointer-settings
    #:input-driver-open-fds
    #:compositor-frame-count
    #:compositor-output-power

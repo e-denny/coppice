@@ -2595,6 +2595,143 @@ the groups its region starts with."
       (ok (eq before (cf:compositor-keymap compositor))
           "a typo in a layout is logged, and the working keymap stays"))))
 
+;;; ---------------------------------------------------------------------------
+;;; The pointer: what the mice are told, and who the keyboard follows
+;;;
+;; The device half of these settings is libinput's and is tested where the decisions are
+;; (tests/unit/libinput.lisp); here the claim is that a file's section becomes the
+;; settings the compositor holds and the policy it follows.
+
+(deftest applying-a-pointer-section-sets-the-mouse-and-the-focus-policy
+  (with-coppice (compositor :width 800 :height 600)
+    (ok (null (cf:compositor-pointer-settings compositor))
+        "a session with no pointer section asks each device for its own answer")
+    (ok (null (coppice:compositor-focus-follows-mouse compositor))
+        "and click-to-focus is the built-in policy")
+    (apply-rule-config compositor
+                       "(pointer :accel-speed 0.3 :accel-profile :flat
+                                 :natural-scroll t :focus-follows-mouse t :focus-delay 0.2)")
+    (let ((settings (cf:compositor-pointer-settings compositor)))
+      (ok (= 0.3 (getf settings :accel-speed))
+          "the speed the file names is what the devices are told")
+      (ok (eq :flat (getf settings :accel-profile)))
+      (ok (eq t (getf settings :natural-scroll))
+          "including a scrolling direction a device would not choose itself"))
+    (ok (eq t (coppice:compositor-focus-follows-mouse compositor))
+        "and the keyboard now follows the pointer")
+    (ok (= 0.2 (coppice:compositor-focus-follow-delay compositor))
+        "after the delay the file names")))
+
+(deftest a-pointer-section-may-turn-follow-the-mouse-off-again
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+    (ok (eq t (coppice:compositor-focus-follows-mouse compositor)))
+    (apply-rule-config compositor "(pointer :focus-follows-mouse nil)")
+    (ok (null (coppice:compositor-focus-follows-mouse compositor))
+        "a later file says no, and that is a setting rather than a silence")))
+
+(defun window-at (compositor surface x y)
+  "Put SURFACE's scene node at (X, Y) so a test knows where the pointer will find it.
+
+Returns the node."
+  (declare (ignore compositor))
+  (let ((node (cf:surface-scene-node surface)))
+    (scene:set-node-position node x y)
+    node))
+
+(deftest a-motion-does-not-steal-the-keyboard-unless-the-file-asks
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((left (fake-window compositor :width 300 :height 200))
+          (right (fake-window compositor :width 300 :height 200)))
+      (window-at compositor left 0 0)
+      (window-at compositor right 400 0)
+      (let ((seat (cf:compositor-seat compositor)))
+        (ok (eq right (srv:seat-keyboard-focus seat))
+            "the newest window has the keyboard")
+        (cf:inject-pointer-motion compositor 100 100)
+        (ok (eq right (srv:seat-keyboard-focus seat))
+            "hovering the other window changes the pointer's focus, not the keyboard's")))))
+
+(deftest the-keyboard-follows-the-pointer
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((left (fake-window compositor :width 300 :height 200))
+          (right (fake-window compositor :width 300 :height 200)))
+      (window-at compositor left 0 0)
+      (window-at compositor right 400 0)
+      (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+      (let ((seat (cf:compositor-seat compositor)))
+        (cf:inject-pointer-motion compositor 100 100)
+        (ok (eq left (srv:seat-keyboard-focus seat))
+            "the window under the pointer takes the keys")
+        (ok (null (coppice:compositor-focus-follow-timer compositor))
+            "with no delay, nothing is waiting")
+        (cf:inject-pointer-motion compositor 500 100)
+        (ok (eq right (srv:seat-keyboard-focus seat))
+            "and moving across the screen moves them again")
+        (cf:inject-pointer-leave compositor)
+        (ok (eq right (srv:seat-keyboard-focus seat))
+            "a pointer that leaves the output leaves the keyboard where it was")))))
+
+(deftest a-delay-waits-for-the-pointer-to-rest
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((left (fake-window compositor :width 300 :height 200))
+          (right (fake-window compositor :width 300 :height 200)))
+      (window-at compositor left 0 0)
+      (window-at compositor right 400 0)
+      (apply-rule-config compositor
+                         "(pointer :focus-follows-mouse t :focus-delay 0.2)")
+      (let ((seat (cf:compositor-seat compositor)))
+        (cf:inject-pointer-motion compositor 100 100)
+        (ok (eq right (srv:seat-keyboard-focus seat))
+            "a pointer on its way somewhere does not take the keyboard with it")
+        (let ((first-timer (coppice:compositor-focus-follow-timer compositor)))
+          (ok first-timer "the rest is being timed")
+          (cf:inject-pointer-motion compositor 120 100)
+          (ok (not (eq first-timer (coppice:compositor-focus-follow-timer compositor)))
+              "and another motion restarts the clock, so passing over a window is free")
+          (coppice:focus-follow-fired compositor)
+          (ok (eq left (srv:seat-keyboard-focus seat))
+              "when the pointer has rested, the keys arrive")
+          (ok (null (coppice:compositor-focus-follow-timer compositor))
+              "and nothing is left armed"))))))
+
+(deftest a-delay-alone-does-not-turn-following-on
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(pointer :focus-delay 0.2)")
+    (ok (null (coppice:compositor-focus-follows-mouse compositor))
+        "a section that gives no :focus-follows-mouse is not a request to follow")
+    (ok (= 0.2 (coppice:compositor-focus-follow-delay compositor))
+        "but the delay is remembered for when it is")))
+
+(deftest a-hidden-window-does-not-take-the-keyboard-by-hovering
+  ;; A window in another group, or on the scratchpad, keeps its scene node, so "what is
+  ;; under the pointer" has to mean "what is drawn there": hovering where a hidden window
+  ;; was must not move the keys off the window the person can see.
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((left (fake-window compositor :width 300 :height 200))
+          (right (fake-window compositor :width 300 :height 200)))
+      (window-at compositor left 0 0)
+      (window-at compositor right 400 0)
+      (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+      (coppice:move-window-to-scratchpad compositor)
+      (ok (not (scene:node-visible-p (cf:surface-scene-node right)))
+          "the window left the arrangement")
+      (let ((seat (cf:compositor-seat compositor)))
+        (ok (eq left (srv:seat-keyboard-focus seat))
+            "and the keys went to the window that stayed")
+        (cf:inject-pointer-motion compositor 500 100)
+        (ok (eq left (srv:seat-keyboard-focus seat))
+            "hovering where it was does not take them back")))))
+
+(deftest the-delay-must-be-a-number-of-seconds
+  (with-coppice (compositor :width 400 :height 300)
+    (ok (handler-case (progn (coppice:set-focus-follows-mouse compositor t :delay -1)
+                             nil)
+          (error () t))
+        "a negative delay is refused rather than treated as no delay")
+    (ok (null (coppice:compositor-focus-follows-mouse compositor))
+        "and a refused setting changes nothing")))
+
 (deftest a-plugged-in-output-gets-the-tree-the-file-describes-for-it
   (with-coppice (compositor :width 800 :height 600)
     (let ((config (apply-rule-config

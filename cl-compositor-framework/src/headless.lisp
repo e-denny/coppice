@@ -288,6 +288,12 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; come from the same object, which is what makes a configured layout one setting
    ;; rather than two that can disagree.  NIL means the session's own default.
    (keymap :initform nil :accessor compositor-keymap)
+   ;; What the session asks of its pointer devices: acceleration speed and profile, and
+   ;; whether they scroll naturally.  A plist rather than a struct of NILs, because an
+   ;; absent key means "the device's own answer" and a setting written as NIL must not
+   ;; read the same.  SET-POINTER-SETTINGS writes it to the devices open now, and a
+   ;; device that arrives later is configured from it.
+   (pointer-settings :initform nil :accessor compositor-pointer-settings)
    (modifiers :initform (input:make-modifiers) :accessor compositor-modifiers)
    ;; The windows, most recently focused first.  *History*, not draw order: it answers
    ;; who gets the keys when the focused window goes away, and what Alt+Tab visits.

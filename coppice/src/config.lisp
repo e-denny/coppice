@@ -306,6 +306,13 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:options . xkb-options)
             (:repeat-rate . positive-integer)
             (:repeat-delay . non-negative-integer)))
+    (:pointer
+     :positional ()
+     :keys ((:accel-speed . accel-speed)
+            (:accel-profile . accel-profile)
+            (:natural-scroll . boolean)
+            (:focus-follows-mouse . boolean)
+            (:focus-delay . focus-delay)))
     (:rule
      :positional ()
      :keys ((:app-id . app-id)
@@ -715,6 +722,32 @@ was found, and FILE and LINE locate it for the report."
           (format nil "~{~A~^,~}" value))
          (t
           (wrong "a string such as \"compose:ralt,caps:escape\" or a list of options"))))
+      (accel-speed
+       (unless (and (realp value) (<= -1 value 1))
+         (config-fail (format nil "~A ~A must be a number from -1 to 1, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a speed from -1 to 1, with 0 the device's own" :got value
+                      :hint "0.2 is faster, -0.2 slower, 0 leaves the device's speed"))
+       (coerce value 'single-float))
+      (accel-profile
+       (let ((keyword (and (name-string value)
+                           (intern (string-upcase (name-string value)) :keyword))))
+         (unless (member keyword '(:flat :adaptive))
+           (config-fail (format nil "~A ~A must be :FLAT or :ADAPTIVE, not ~S"
+                                key section value)
+                        :file file :line line
+                        :expected "one of :FLAT, :ADAPTIVE" :got value
+                        :hint (enumeration-hint value '(":FLAT" ":ADAPTIVE"))))
+         keyword))
+      (focus-delay
+       (unless (and (realp value) (not (minusp value)))
+         (config-fail (format nil "~A ~A must be a number of seconds, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a non-negative number of seconds" :got value
+                      :hint "0.15 rests the pointer for 150 ms; 0 follows it at once"))
+       (coerce value 'single-float))
       (output-name
        (let ((name (name-string value)))
          (unless (and name (plusp (length name)))
@@ -1263,6 +1296,8 @@ for anything the schema does not allow."
            (list :kind :idle :line line :idle options))
           (:keyboard
            (list :kind :keyboard :line line :keys options))
+          (:pointer
+           (list :kind :pointer :line line :keys options))
           (:rule
            (let ((app-id (getf options :app-id))
                  (title (getf options :title))
@@ -1501,6 +1536,9 @@ named a layout."
    ;; The (keyboard ...) section's checked plist, or NIL: the XKB names to compile the
    ;; session's keymap from, and the repeat settings.
    (keyboard :initarg :keyboard :initform nil :reader config-keyboard)
+   ;; The (pointer ...) section's checked plist, or NIL: how the mice accelerate, whether
+   ;; they scroll naturally, and whether the keyboard follows the pointer.
+   (pointer :initarg :pointer :initform nil :reader config-pointer)
    (bindings :initarg :bindings :initform nil :reader config-bindings)
    (section-count :initarg :section-count :initform 0 :reader config-section-count))
   (:documentation
@@ -1527,6 +1565,10 @@ honoured or ignored, and it is hidden while a fullscreen window is on its output
 KEYBOARD is the (keyboard ...) section's checked plist, or NIL for the session's own
 layout: :RULES, :MODEL, :LAYOUT, :VARIANT and :OPTIONS are XKB names, and
 :REPEAT-RATE and :REPEAT-DELAY are the keyboard's repeat settings.
+POINTER is the (pointer ...) section's checked plist, or NIL for the built-in pointer
+behaviour: :ACCEL-SPEED and :ACCEL-PROFILE are libinput's acceleration, :NATURAL-SCROLL is
+whether every pointer scrolls with the content, and :FOCUS-FOLLOWS-MOUSE and :FOCUS-DELAY
+are the keyboard's policy towards the pointer.
 DECORATION is the (decoration ...) section's checked plist, or NIL for the
 built-in plain default.  BINDINGS is a list of checked binding objects, in file
 order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
@@ -1559,8 +1601,9 @@ has a NIL output name -- the tree that describes every output -- and a form insi
 
 The block's shape is checked here rather than in the schema, because it is the one section
 whose body is more sections: one name, and a body of region, split and group forms.  A
-layout, workspace-layout, rule or bind section inside a block is refused, because those
-are session-wide and one filed under an output would read as if it were not.  An inner
+layout, workspace-layout, rule, bind, keyboard or pointer section inside a block is
+refused, because those are session-wide and one filed under an output would read as if
+it were not.  An inner
 form is reported at the line its block starts on, since the reader records a line for the
 forms the file has at the top level and not for the ones inside them."
   (let ((sections '())
@@ -1611,7 +1654,8 @@ forms the file has at the top level and not for the ones inside them."
                        (when (and (config:proper-list-p inner) (consp inner)
                                   (symbolp (first inner))
                                   (member (string-downcase (symbol-name (first inner)))
-                                          '("layout" "workspace-layout" "rule" "bind")
+                                          '("layout" "workspace-layout" "rule" "bind"
+                                            "keyboard" "pointer")
                                           :test #'string=))
                          (config-fail
                           (format nil "a (~A ...) section does not belong inside an (output ...) block"
@@ -1738,6 +1782,8 @@ and the referential checks are therefore the same code in both cases."
            (idle-seen nil)
            (keyboard nil)
            (keyboard-seen nil)
+           (pointer nil)
+           (pointer-seen nil)
            (region-references '())
            (bindings '())
            (count 0))
@@ -1787,6 +1833,12 @@ and the referential checks are therefore the same code in both cases."
                                    :file file :line line :form form))
                     (setf keyboard-seen t
                           keyboard (getf section :keys)))
+                   (:pointer
+                    (when pointer-seen
+                      (config-fail "the pointer is configured more than once"
+                                   :file file :line line :form form))
+                    (setf pointer-seen t
+                          pointer (getf section :keys)))
                    (:layer-rule
                     (when (find-if (lambda (rule)
                                      (equal (getf section :namespace)
@@ -1895,6 +1947,7 @@ and the referential checks are therefore the same code in both cases."
                            :decoration decoration
                            :idle idle
                            :keyboard keyboard
+                           :pointer pointer
                            :bindings (nreverse bindings)
                            :section-count count))))))
 
@@ -2225,6 +2278,34 @@ Returns true when a keymap was installed."
             (srv:log-message :warn "config: the keyboard was not installed: ~A" condition)
             nil)))))
 
+(defun apply-pointer (compositor config)
+  "Give COMPOSITOR the pointer settings CONFIG names, and return true when it did.
+
+A (pointer ...) section says how the mice accelerate (:ACCEL-SPEED and :ACCEL-PROFILE,
+libinput's own vocabulary), whether every pointer that can scrolls with the content
+(:NATURAL-SCROLL), and whether the keyboard follows the pointer (:FOCUS-FOLLOWS-MOUSE,
+with :FOCUS-DELAY as how long the pointer must rest first).  The device side goes to
+CF:SET-POINTER-SETTINGS, which writes it to the mice open now and to the ones plugged in
+later; the focus policy goes to SET-FOCUS-FOLLOWS-MOUSE, which arms or cancels the delay.
+Naming either focus key is what states the policy, so a section that gives only a delay
+turns following off and remembers the delay for when it is turned on.  A section that is
+absent leaves both alone, which is the keyboard's rule too: a configuration is not a way
+to ask for the default of a setting it does not mention.  Returns true when a section was
+applied."
+  (let ((options (and config (config-pointer config))))
+    (when options
+      (cf:set-pointer-settings
+       compositor
+       (loop for (key value) on options by #'cddr
+             when (member key '(:accel-speed :accel-profile :natural-scroll))
+               append (list key value)))
+      (when (or (member :focus-follows-mouse options)
+                (member :focus-delay options))
+        (set-focus-follows-mouse compositor
+                                 (getf options :focus-follows-mouse)
+                                 :delay (getf options :focus-delay)))
+      t)))
+
 (defun config-tree-signature (config)
   "CONFIG's region-tree inputs: the regions, the tree and each output's block."
   (and config (list (config-regions config) (config-region-tree config)
@@ -2318,17 +2399,23 @@ them."
                            (config-output-settings previous)))))
         (keyboard-changed
           (not (and config previous
-                    (equal (config-keyboard config) (config-keyboard previous))))))
+                    (equal (config-keyboard config) (config-keyboard previous)))))
+        (pointer-changed
+          (not (and config previous
+                    (equal (config-pointer config) (config-pointer previous))))))
     ;; A decoration's font may have changed, and the shaped-text cache is keyed by
     ;; font, so this is memory rather than correctness: the old font's rasters are
     ;; no longer reachable by any title.
     (text:clear-cache)
-    ;; Outputs and the keyboard first: a screen that changes size and a layout that
-    ;; changes names are what the tree, the bindings and the rules are then read against.
+    ;; Outputs, the keyboard and the pointer first: a screen that changes size, a layout
+    ;; that changes names and a mouse that changes speed are what the tree, the bindings
+    ;; and the rules are then read against.
     (when (and config outputs-changed)
       (apply-output-settings compositor config))
     (when (or (null previous) keyboard-changed)
       (apply-keyboard compositor config))
+    (when (or (null previous) pointer-changed)
+      (apply-pointer compositor config))
     (when bindings-changed
       (dolist (binding (compositor-config-bindings compositor))
         (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))

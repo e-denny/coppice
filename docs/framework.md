@@ -364,6 +364,14 @@ happened" and "no such key" are different reports.
 scroll is also delivered as `SCROLL_WHEEL`/`SCROLL_FINGER`/`SCROLL_CONTINUOUS`, and the legacy
 event is documented as sent *in addition* -- decoding both scrolls twice.
 
+Per-device settings are the compositor's, not the module's: `cf:set-pointer-settings` keeps
+them on the compositor and writes them to every device open now and to every device that
+arrives later. A device pointer from a `DEVICE_ADDED` event belongs to that event, so the
+driver keeps a reference of its own per sysname and gives it back when the device is removed
+or the context closes; without the reference a reload could only configure the next mouse
+plugged in. A setting a device cannot take -- acceleration on a keyboard, a profile it does
+not list -- is skipped rather than reported.
+
 Access is the decision the plan said not to assume. `/dev/input/event*` is `root:input 0660`
 with no ACL here, so this project's answer (D56) is the `input` group, which is a permission
 on the device nodes and not on the session: nothing enters the seat protocol, nothing is

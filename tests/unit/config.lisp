@@ -975,10 +975,41 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
 (deftest the-keyboard-section-appears-once
   (check-fails "(keyboard :layout \"us\") (keyboard :layout \"de\")"))
 
+(deftest a-pointer-section-is-checked-and-kept
+  (let ((config (parse-text
+                 "(pointer :accel-speed 0.2 :accel-profile :adaptive
+                           :natural-scroll t :focus-follows-mouse t :focus-delay 0.15)")))
+    (ok (= 0.2 (getf (coppice:config-pointer config) :accel-speed))
+        "a speed is kept as the number libinput takes")
+    (ok (eq :adaptive (getf (coppice:config-pointer config) :accel-profile)))
+    (ok (eq t (getf (coppice:config-pointer config) :natural-scroll)))
+    (ok (eq t (getf (coppice:config-pointer config) :focus-follows-mouse)))
+    (ok (= 0.15 (getf (coppice:config-pointer config) :focus-delay))))
+  (let ((config (parse-text "(pointer :natural-scroll nil :accel-profile :flat)")))
+    (ok (member :natural-scroll (coppice:config-pointer config))
+        "an explicit NIL is a setting, not an absent key")
+    (ok (null (getf (coppice:config-pointer config) :natural-scroll)))
+    (ok (eq :flat (getf (coppice:config-pointer config) :accel-profile))))
+  (ok (null (coppice:config-pointer (parse-text "(layout :default :master)")))
+      "a file with no pointer section leaves the pointer alone"))
+
+(deftest a-pointer-value-must-have-its-type
+  (check-fails "(pointer :accel-speed 2)")
+  (check-fails "(pointer :accel-speed \"fast\")")
+  (check-fails "(pointer :accel-profile :turbo)")
+  (check-fails "(pointer :natural-scroll 1)")
+  (check-fails "(pointer :focus-follows-mouse :yes)")
+  (check-fails "(pointer :focus-delay -1)")
+  (check-fails "(pointer :bogus 1)"))
+
+(deftest the-pointer-section-appears-once
+  (check-fails "(pointer :accel-speed 0.1) (pointer :accel-speed 0.2)"))
+
 (deftest an-output-block-holds-sections-and-not-session-options
   (check-fails "(output \"eDP-1\" (rule :app-id \"mpv\"))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (layout :default :master-count 2))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (bind \"Super+o\" (quit)))" :hint "session-wide")
+  (check-fails "(output \"eDP-1\" (pointer :accel-speed 0.1))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (output \"HDMI-A-1\" (region main)))"))
 
 (deftest a-file-describes-outputs-either-way-not-both

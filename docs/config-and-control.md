@@ -244,6 +244,9 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 
 (keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 
+(pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
+         :focus-follows-mouse t :focus-delay 0.15)
+
 (output "eDP-1" :mode "1920x1200" :scale 1)      ; a panel's size, if not its preferred
 (output "HDMI-A-1" :mode "1920x1080" :scale 1 (region main :groups ("1" "2")))
 
@@ -280,7 +283,8 @@ the same code path.
 **Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
 macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
 on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
-`keyboard`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and `record-section`, with
+`keyboard`, `pointer`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and
+`record-section`, with
 suggestions for
 unknown sections and keys and referential checks against the session's workspace names and
 the regions and groups the file itself declares; binding actions are checked command forms,
@@ -545,6 +549,26 @@ region then means that output's region:
 (rule :app-id "mpv" :output "HDMI-A-1")             ; play on the big screen
 (rule :app-id "org.gnome.Nautilus" :output "eDP-1" :region "aux")
 ```
+
+**A `(pointer ...)` section names what the mouse does.**  Its device keys are libinput's
+own: `:accel-speed` is a number from -1 to 1 with 0 the device's speed, `:accel-profile` is
+`:flat` or `:adaptive`, and `:natural-scroll` decides the scrolling direction for every
+pointer that can scroll -- without that key a touchpad scrolls with the content and a wheel
+keeps libinput's direction, so a mouse is not inverted just because the laptop has a
+touchpad.  The settings reach the mice open now and the ones plugged in later, and a key a
+section leaves out is each device's own answer, which is why `:natural-scroll NIL` means
+"the other way" rather than "whatever the device does".
+
+```lisp
+(pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
+         :focus-follows-mouse t :focus-delay 0.15)
+```
+
+`:focus-follows-mouse` moves the keyboard to the window under the pointer, and `:focus-delay`
+is how long the pointer must rest before it does, so a pointer crossing the screen does not
+collect every window on the way.  Following the mouse never raises a window: a press still
+decides the stacking, so the window with the keys and the window on top can be different,
+which is what a hand that stays on the mouse expects.
 
 ```lisp
 ;; Two arrangements on one screen: dwindle left with desktops, floating right with tags.

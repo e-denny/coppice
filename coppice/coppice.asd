@@ -29,6 +29,8 @@ and a control surface that is just the running Lisp image."
                (:file "src/compositor")
                (:file "src/cursor")
                (:file "src/drag")
+               ;; What the pointer asks of the keyboard: follow-the-mouse, with a delay.
+               (:file "src/pointer")
                (:file "src/overview")
                (:file "src/maximize")
                (:file "src/window-commands")

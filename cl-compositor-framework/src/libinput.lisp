@@ -106,6 +106,13 @@
 (defconstant +tap-disabled+ 0)
 (defconstant +tap-enabled+ 1)
 
+;; The acceleration profiles are a bit field: a device reports which ones it offers and the
+;; setter takes the same bit.  NONE is libinput's placeholder for a device with nothing to
+;; configure, which is why "does it offer this profile" is asked and not "is it
+;; configurable at all".
+(defconstant +accel-profile-flat+ 1)
+(defconstant +accel-profile-adaptive+ 2)
+
 ;;; ---------------------------------------------------------------------------
 ;;; The calls
 ;;; ---------------------------------------------------------------------------
@@ -183,6 +190,28 @@
 (cffi:defcfun ("libinput_device_config_scroll_set_natural_scroll_enabled"
                %device-set-natural-scroll) :int
   (device :pointer) (enabled :int))
+
+(cffi:defcfun ("libinput_device_config_accel_is_available"
+               %device-accel-is-available) :int
+  (device :pointer))
+
+(cffi:defcfun ("libinput_device_config_accel_get_profiles"
+               %device-accel-get-profiles) :uint
+  (device :pointer))
+
+(cffi:defcfun ("libinput_device_config_accel_set_speed" %device-accel-set-speed) :int
+  (device :pointer) (speed :double))
+
+(cffi:defcfun ("libinput_device_config_accel_set_profile" %device-accel-set-profile) :int
+  (device :pointer) (profile :int))
+
+;; A device pointer from an event is only valid until the event is destroyed, so a device
+;; whose settings may be written again later is kept by taking a reference of our own.
+(cffi:defcfun ("libinput_device_ref" %device-ref) :pointer
+  (device :pointer))
+
+(cffi:defcfun ("libinput_device_unref" %device-unref) :pointer
+  (device :pointer))
 
 ;; keyboard events
 (cffi:defcfun ("libinput_event_keyboard_get_key" %keyboard-get-key) :uint
@@ -359,6 +388,13 @@ teleports."
    (pointer-x :initform 0 :accessor input-driver-pointer-x)
    (pointer-y :initform 0 :accessor input-driver-pointer-y)
    (devices :initform (make-hash-table :test #'equal) :reader input-driver-devices)
+   ;; sysname -> a libinput device this driver holds a reference to.  A device pointer
+   ;; from an event belongs to that event, and a setting a reload writes has to reach a
+   ;; device that is already open, so the devices whose settings may be written again are
+   ;; kept with a reference of their own and given back when they go away or the context
+   ;; closes.
+   (device-pointers :initform (make-hash-table :test #'equal)
+                    :reader input-driver-device-pointers)
    ;; fd -> device id (through a seat) or T (opened directly).  close_restricted
    ;; only gets the fd back, so this is the only way to a seat's device id.
    (open-fds :initform (make-hash-table) :reader input-driver-open-fds)
@@ -390,6 +426,8 @@ at zero; CLAMP-COORDINATE treats a zero or missing size as no output yet.
 
 DEVICES maps a device's sysname to the plist DEVICE-INFO builds from its
 DEVICE_ADDED event, and the key order of that plist is fixed by that function.
+DEVICE-POINTERS maps the same sysname to a referenced libinput device, which is what a
+configuration change reaches after the event that announced the device is gone.
 OPEN-FDS maps a descriptor handed to libinput to whatever opened it -- a seat's
 device id, or T for a direct open -- because close_restricted gets the descriptor
 back and nothing else.
@@ -529,8 +567,161 @@ the event that carried this one is destroyed as soon as the handler returns."
           :product (%device-get-id-product device)
           :caps (nreverse caps))))
 
+;;; ---------------------------------------------------------------------------
+;;; What a pointer device is told to do
+;;;
+;; A session chooses how its mice accelerate, whether a touchpad scrolls naturally, and
+;; how fast the keyboard follows the pointer.  The first two are libinput's, so they are
+;; written to each device as it arrives and again whenever a configuration names them;
+;; the decisions in between are ordinary Lisp, because a device's capabilities are what
+;; decide whether a setting exists for it.
+(defun driver-pointer-settings (driver)
+  "The pointer settings DRIVER's compositor asks for, or NIL when it asks for none.
+
+The value is COMPOSITOR-POINTER-SETTINGS: a plist of :ACCEL-SPEED, :ACCEL-PROFILE and
+:NATURAL-SCROLL in which an absent key means the device's own answer.  A driver made
+without a compositor -- a test's, or a gate's -- has no session to ask."
+  (let ((compositor (input-driver-compositor driver)))
+    (and compositor (cf:compositor-pointer-settings compositor))))
+
+(defun natural-scroll-p (settings gesture-p)
+  "Whether a device should scroll naturally: SETTINGS' answer, else the device's own.
+
+SETTINGS is DRIVER-POINTER-SETTINGS and GESTURE-P says whether the device is a touchpad.
+A configured :NATURAL-SCROLL wins for every device that can do it, a wheel included,
+because a person who asks for it has asked for every pointer they use.  An absent key
+keeps the per-device default: on for a touchpad, where the content moves with the finger,
+and off for a wheel, where the same inversion would scroll against every other
+compositor on the machine."
+  (if (member :natural-scroll settings)
+      (not (null (getf settings :natural-scroll)))
+      gesture-p))
+
+(defun accel-profile-mask (profile)
+  "The libinput bit for PROFILE, a keyword: :FLAT, :ADAPTIVE, or NIL for neither."
+  (case profile
+    (:flat +accel-profile-flat+)
+    (:adaptive +accel-profile-adaptive+)
+    (t nil)))
+
+(defun device-pointer-caps (device)
+  "What DEVICE can be configured with, as a plist.
+
+The keys are :GESTURE-P, :NATURAL-SCROLL-P, :ACCEL-AVAILABLE-P and :ACCEL-PROFILES, which
+is the bit mask of the profiles the device offers.  Reading them here rather than at each
+setter keeps APPLY-DEVICE-POINTER-SETTINGS a decision about values and not about
+capabilities.  DEVICE is only valid while the event that carried it is alive."
+  (list :gesture-p (plusp (%device-has-capability device +cap-gesture+))
+        :natural-scroll-p (plusp (%device-has-natural-scroll device))
+        :accel-available-p (plusp (%device-accel-is-available device))
+        :accel-profiles (%device-accel-get-profiles device)))
+
+(defun apply-device-pointer-settings (device caps settings)
+  "Write SETTINGS to DEVICE, as far as CAPS says the device can take them.
+
+A setting the device does not have is skipped rather than reported: a keyboard has no
+acceleration, and a touchpad libinput cannot configure is still a working touchpad.  A
+profile is written only when the device lists its bit, because asking for a profile a
+device does not offer is a request libinput refuses.  SETTINGS with no keys writes the
+natural-scrolling default and nothing else.  Returns true when a setting was written."
+  (let ((written nil))
+    (when (getf caps :natural-scroll-p)
+      (%device-set-natural-scroll
+       device (if (natural-scroll-p settings (getf caps :gesture-p)) 1 0))
+      (setf written t))
+    (when (getf caps :accel-available-p)
+      (let ((speed (getf settings :accel-speed))
+            (profile (accel-profile-mask (getf settings :accel-profile))))
+        (when speed
+          (%device-accel-set-speed device (coerce speed 'double-float))
+          (setf written t))
+        (when (and profile (plusp (logand profile (getf caps :accel-profiles))))
+          (%device-accel-set-profile device profile)
+          (setf written t))))
+    written))
+
+(defun note-device-pointer (driver sysname device)
+  "Keep a reference to DEVICE under SYSNAME and return it.
+
+A device pointer from a DEVICE_ADDED event is valid only for that event, so a setting
+written after the event is over needs a reference of the driver's own.  The reference is
+given back by FORGET-DEVICE-POINTER, when the device is removed, or by RELEASE-DEVICE-
+POINTERS, when the context closes.  A sysname already held keeps one reference, not two."
+  (let ((previous (gethash sysname (input-driver-device-pointers driver))))
+    (cond
+      ((and previous (cffi:pointer-eq previous device)) previous)
+      (t
+       (when previous (%device-unref previous))
+       (%device-ref device)
+       (setf (gethash sysname (input-driver-device-pointers driver)) device)))))
+
+(defun forget-device-pointer (driver sysname)
+  "Give back DRIVER's reference to the device called SYSNAME, if it holds one."
+  (multiple-value-bind (device present-p)
+      (gethash sysname (input-driver-device-pointers driver))
+    (when present-p
+      (remhash sysname (input-driver-device-pointers driver))
+      (%device-unref device))))
+
+(defun release-device-pointers (driver)
+  "Give back every device reference DRIVER holds, leaving the context to free them.
+
+Called by CLOSE-INPUT before the context is unref'd, because a device may not be used
+once libinput_unref has returned, and unref'ing our own reference first is what leaves
+the context as the only owner."
+  (maphash (lambda (sysname device)
+             (declare (ignore sysname))
+             (%device-unref device))
+           (input-driver-device-pointers driver))
+  (clrhash (input-driver-device-pointers driver)))
+
+(defun apply-pointer-settings (driver)
+  "Write DRIVER's compositor's pointer settings to every device it holds, and return how many.
+
+This is the reload path: a device is configured when it arrives, and this is what reaches
+the devices already open when a configuration names a different speed, profile or
+scrolling direction."
+  (let ((settings (driver-pointer-settings driver))
+        (applied 0))
+    (maphash (lambda (sysname device)
+               (declare (ignore sysname))
+               (apply-device-pointer-settings device (device-pointer-caps device) settings)
+               (incf applied))
+             (input-driver-device-pointers driver))
+    applied))
+
+(defun refresh-pointer-settings (compositor)
+  "Write COMPOSITOR's pointer settings to every driver it opened, and return how many.
+
+A compositor has one driver per input context, and a nested session or a test may have
+none, so the count is the honest answer to \"did this reach a device\"."
+  (let ((drivers 0))
+    (maphash (lambda (id driver)
+               (declare (ignore id))
+               (when (eq compositor (input-driver-compositor driver))
+                 (apply-pointer-settings driver)
+                 (incf drivers)))
+             *drivers*)
+    drivers))
+
+(defun set-pointer-settings (compositor settings)
+  "Give COMPOSITOR's pointer devices SETTINGS and return COMPOSITOR.
+
+SETTINGS is a plist whose keys are :ACCEL-SPEED, a number from -1 to 1 with zero the
+device's own speed; :ACCEL-PROFILE, :FLAT or :ADAPTIVE; and :NATURAL-SCROLL, true or NIL.
+A key that is absent leaves each device's own answer, which is how a session says nothing
+about a setting it has no opinion on.  The settings are kept on the compositor because a
+device that arrives later is configured from them, and they are written now to every
+device already open, so a reload changes the mouse in the person's hand rather than only
+the next one plugged in.  A device that cannot take a setting -- a keyboard has no
+acceleration -- is skipped rather than reported.  NIL SETTINGS asks for every device's
+own answer again."
+  (setf (cf:compositor-pointer-settings compositor) (copy-list settings))
+  (refresh-pointer-settings compositor)
+  compositor)
+
 (defun configure-device (driver device)
-  "Apply the framework's defaults to DEVICE: taps, and natural scrolling on touchpads.
+  "Apply the framework's defaults and the session's pointer settings to DEVICE.
 
 Taps are enabled whenever the device supports them, which is libinput's own default
 for touchpads.  Natural scrolling is the opposite call: libinput defaults it off, and
@@ -541,7 +732,10 @@ A mouse wheel keeps libinput's default, because natural scrolling inverts a whee
 direction too: with this enabled on a mouse, rolling the wheel away from you scrolls
 the wrong way against every other compositor on the machine.  The default is therefore
 a per-device question, answered by what the device can do, rather than one opinion
-flipped for everybody.
+flipped for everybody.  A configuration may overrule both, which is what
+APPLY-DEVICE-POINTER-SETTINGS adds here: a session that names a speed, a profile or a
+scrolling direction gets it on the next device plugged in as well as on the ones
+plugged in before the configuration was read.
 
 libinput documents the finger count as the only honest way to know whether a device
 supports tapping at all, and calling the setter on a device that does not is a call
@@ -551,9 +745,8 @@ later."
   (incf (input-driver-config-applied-count driver))
   (when (plusp (%device-tap-get-finger-count device))
     (%device-tap-set-enabled device +tap-enabled+))
-  (when (and (plusp (%device-has-capability device +cap-gesture+))
-             (plusp (%device-has-natural-scroll device)))
-    (%device-set-natural-scroll device 1)))
+  (apply-device-pointer-settings device (device-pointer-caps device)
+                                 (driver-pointer-settings driver)))
 
 (defun note-device (driver plist)
   "Record a device's identity and return it."
@@ -682,22 +875,27 @@ not later: libinput owns the event until it is destroyed."
 (defun handle-event (driver event)
   "Decode and act on one libinput event pointer, destroying nothing.
 
-DEVICE_ADDED is the one kind with work of its own: the device's defaults are applied
-while the pointer is alive, then the event goes to APPLY-RAW-EVENT like any other.
-An undecoded type is counted as ignored."
+DEVICE_ADDED is the one kind with work of its own: the device is kept by a reference and
+its defaults are applied while the pointer is alive, then the event goes to APPLY-RAW-EVENT
+like any other.  A removed device is forgotten first, so a sysname a later device reuses is
+configured afresh.  An undecoded type is counted as ignored."
   (let* ((type (%event-get-type event))
          (kind (event-kind type)))
     (cond
       ((eq kind :device-added)
-       (let ((device (%event-get-device event)))
+       (let* ((device (%event-get-device event))
+              (info (device-info device)))
+         (note-device-pointer driver (getf info :sysname) device)
          (configure-device driver device)
          (apply-raw-event driver (make-raw-event
                                   :type type :kind :device-added
-                                  :device (device-info device)))))
+                                  :device info))))
       ((eq kind :device-removed)
-       (apply-raw-event driver (make-raw-event
-                                :type type :kind :device-removed
-                                :device (device-info (%event-get-device event)))))
+       (let ((info (device-info (%event-get-device event))))
+         (forget-device-pointer driver (getf info :sysname))
+         (apply-raw-event driver (make-raw-event
+                                  :type type :kind :device-removed
+                                  :device info))))
       (t
        (let ((raw (read-event driver event type)))
          (when raw (apply-raw-event driver raw))
@@ -834,6 +1032,10 @@ map is emptied at the end either way.  Returns true."
                    (input-driver-source driver))
       (error () nil))
     (setf (input-driver-source driver) nil))
+  ;; Our own references go back before the context does: a device may not be touched once
+  ;; libinput_unref has returned, and unref'ing them first leaves the context the only
+  ;; owner of what it is about to free.
+  (release-device-pointers driver)
   (unless (cffi:null-pointer-p (input-driver-context driver))
     (%unref (input-driver-context driver))
     (setf (input-driver-context driver) (cffi:null-pointer)))
