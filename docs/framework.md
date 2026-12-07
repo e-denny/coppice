@@ -781,9 +781,14 @@ subclass that specialises the same hooks. What is implemented:
   compositor answers with `configure` for the mode in force, recording the preference on the
   toplevel so a new handle keeps it. One toplevel has one decoration object
   (`already_constructed` for a second), a mode the enum does not define is `invalid_mode`,
-  and a decoration whose toplevel has gone is `orphaned`. `toplevel-decoration-mode-changed`
-  is the policy hook; the default does nothing, and a compositor that draws frames uses it to
-  lay them out again.
+  and a decoration whose toplevel has gone is `orphaned`. The answer is the compositor's:
+  `toplevel-decoration-mode-answer` is asked first, its default agrees with the client (and
+  answers server-side when the client asked for nothing), and a compositor whose session
+  expects client-side decorations specialises it to answer `client-side` whatever was asked.
+  `toplevel-decoration-mode-changed` is told afterwards, the default does nothing, and a
+  compositor that draws frames uses it to lay them out again. The mode in force is kept on
+  the toplevel next to the requested one, so the drawing side follows the answer rather than
+  the request.
 - **Popups and positioners** are implemented at version 1, which is what the global
   advertises. `get_popup` copies the positioner's rules (so the client may reuse or destroy the
   positioner at once), refuses an incomplete one (`invalid_positioner`), a parent with no role

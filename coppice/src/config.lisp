@@ -244,10 +244,19 @@ have to edit the file rather than the type.")
     (:bar-position . bar-position))
   "The options a decoration accepts, and the type each value must have.
 
-The list is shared by the (decoration ...) section and by (rule ...), because a rule
-that overrides a frame's chrome says the same keys a section does.  A colour is written
-in CSS order (#RRGGBB or #RRGGBBAA) and checked into the premultiplied value the
-renderer stores, so a user never derives an integer or reorders the channels.")
+The list is shared by (rule ...) and, with :CLIENT-SIDE added, by the (decoration ...)
+section: a rule that overrides a frame's chrome says the same keys a section does.  A
+colour is written in CSS order (#RRGGBB or #RRGGBBAA) and checked into the premultiplied
+value the renderer stores, so a user never derives an integer or reorders the channels.")
+
+(defparameter *decoration-section-keys*
+  (append *decoration-keys* '((:client-side . boolean)))
+  "What a (decoration ...) section accepts: the drawing keys, and the session's expectation.
+
+:CLIENT-SIDE says the session expects its clients to draw their own decorations.  It is a
+section key and not a rule key, because it is a statement about the protocol negotiation
+with every client rather than about one window's chrome: a rule that changed it would
+promise a client a mode the compositor had already answered.")
 
 (defparameter *idle-keys*
   '((:timeout . duration)
@@ -293,7 +302,11 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:scale . positive-integer)))
     (:decoration
      :positional ()
-     :keys ,*decoration-keys*)
+     :keys ,*decoration-section-keys*)
+    (:gaps
+     :positional ()
+     :keys ((:width . non-negative-integer)
+            (:margin . non-negative-integer)))
     (:idle
      :positional ()
      :keys ,*idle-keys*)
@@ -1134,23 +1147,14 @@ as in a (layout ...) section and its options are the same six."
                                   file line "the layout")))
       (list* :type type options))))
 
-(defun defaulted-layout-spec (spec)
-  "SPEC with :GAPS and :MARGIN present, zero when the file was silent.
-
-Every policy reads them, so a spec that reaches a policy has both; the rest of SPEC is
-passed through as written, so a policy reads the keys it uses and ignores the rest.
-LAYOUT-FROM-SPEC hands the plist to the registry, which is why adding a policy needs no
-change here."
-  (let ((spec (copy-list spec)))
-    (unless (member :gaps spec)
-      (setf spec (append spec (list :gaps 0))))
-    (unless (member :margin spec)
-      (setf spec (append spec (list :margin 0))))
-    spec))
-
 (defun layout-spec (type options)
-  "The plist a layout section describes: its TYPE and the options the file gave."
-  (defaulted-layout-spec (list* :type type options)))
+  "The plist a layout section describes: its TYPE and the options the file gave.
+
+Nothing is added here, and in particular no :GAPS or :MARGIN: a section that names
+neither describes a layout that inherits the session's spacing, and a zero recorded here
+would be a region saying \"no gaps\" when it said nothing at all.  LAYOUT-FROM-SPEC is
+where silence becomes a number."
+  (list* :type type options))
 
 (defun merged-layout-spec (form options section-name file line)
   "The layout spec SECTION-NAME describes with its :LAYOUT FORM and its option keys.
@@ -1167,8 +1171,8 @@ would otherwise be whichever default the session happened to have."
                          append (list key value))))
     (cond
       ((and form direct)
-       (defaulted-layout-spec (append (plist-without form direct) direct)))
-      (form (defaulted-layout-spec form))
+       (append (plist-without form direct) direct))
+      (form form)
       (direct
        (config-fail
         (format nil "~A has layout options (~{~S~^, ~}) but no :layout type"
@@ -1291,7 +1295,10 @@ for anything the schema does not allow."
                                            section-name file line)))
           (:decoration
            (list :kind :decoration :line line
-                 :decoration (decoration-options options)))
+                 :decoration (decoration-options options)
+                 :client-side (and (getf options :client-side) t)))
+          (:gaps
+           (list :kind :gaps :line line :gaps options))
           (:idle
            (list :kind :idle :line line :idle options))
           (:keyboard
@@ -1532,6 +1539,10 @@ named a layout."
    (rules :initarg :rules :initform nil :reader config-rules)
    (layer-rules :initarg :layer-rules :initform nil :reader config-layer-rules)
    (decoration :initarg :decoration :initform nil :reader config-decoration)
+   ;; The (decoration ...) section's :CLIENT-SIDE, and the (gaps ...) section's spacing.
+   (client-side-decorations :initarg :client-side-decorations :initform nil
+                            :reader config-client-side-decorations)
+   (gaps :initarg :gaps :initform nil :reader config-gaps)
    (idle :initarg :idle :initform nil :reader config-idle)
    ;; The (keyboard ...) section's checked plist, or NIL: the XKB names to compile the
    ;; session's keymap from, and the repeat settings.
@@ -1570,8 +1581,11 @@ behaviour: :ACCEL-SPEED and :ACCEL-PROFILE are libinput's acceleration, :NATURAL
 whether every pointer scrolls with the content, and :FOCUS-FOLLOWS-MOUSE and :FOCUS-DELAY
 are the keyboard's policy towards the pointer.
 DECORATION is the (decoration ...) section's checked plist, or NIL for the
-built-in plain default.  BINDINGS is a list of checked binding objects, in file
-order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
+built-in plain default, and CLIENT-SIDE-DECORATIONS is that section's :CLIENT-SIDE: true
+when the session expects its clients to draw their own chrome.
+GAPS is the (gaps ...) section's checked plist, or NIL for none: the space between
+neighbours and the space at a region's edge, for every layout that does not name its own.
+BINDINGS is a list of checked binding objects, in file order.  Nothing here has touched a compositor: APPLY-CONFIG is the step that does."))
 
 (defstruct (config-binding (:constructor make-config-binding
                               (key modifiers function description source)))
@@ -1778,6 +1792,9 @@ and the referential checks are therefore the same code in both cases."
            (layer-rules '())
            (decoration nil)
            (decoration-seen nil)
+           (client-side-decorations nil)
+           (gaps nil)
+           (gaps-seen nil)
            (idle nil)
            (idle-seen nil)
            (keyboard nil)
@@ -1820,7 +1837,14 @@ and the referential checks are therefore the same code in both cases."
                       (config-fail "the decoration is configured more than once"
                                    :file file :line line :form form))
                     (setf decoration-seen t
-                          decoration (getf section :decoration)))
+                          decoration (getf section :decoration)
+                          client-side-decorations (getf section :client-side)))
+                   (:gaps
+                    (when gaps-seen
+                      (config-fail "the gaps are configured more than once"
+                                   :file file :line line :form form))
+                    (setf gaps-seen t
+                          gaps (getf section :gaps)))
                    (:idle
                     (when idle-seen
                       (config-fail "the idle policy is configured more than once"
@@ -1945,6 +1969,8 @@ and the referential checks are therefore the same code in both cases."
                            :rules rules
                            :layer-rules layer-rules
                            :decoration decoration
+                           :client-side-decorations client-side-decorations
+                           :gaps gaps
                            :idle idle
                            :keyboard keyboard
                            :pointer pointer
@@ -2055,13 +2081,15 @@ for."
     (and entry
          (cdr (assoc (workspace-name group) (cdr entry) :test #'string-equal)))))
 
-(defun make-region-tree (description regions x y width height)
+(defun make-region-tree (description regions x y width height &key compositor)
   "The region tree DESCRIPTION describes, laid out inside X, Y, WIDTH, HEIGHT.
 
 REGIONS is the file's region descriptions, which the tree's leaves name.  A leaf is made
 with its grouping, its lifecycle, its group names and its own layout; a split divides
 the rectangle between its two sides by direction and ratio, with no gap, because a gap
-between frames is a layout's business (D143).  Returns the region or split at the top."
+between frames is a layout's business (D143).  COMPOSITOR, when given, is what a leaf's
+layout asks for the session's spacing: a region that names no gaps of its own gets the
+ones the file's (gaps ...) section sets.  Returns the region or split at the top."
   (ecase (getf description :kind)
     (:region
      (let* ((name (getf description :name))
@@ -2075,13 +2103,13 @@ between frames is a layout's business (D143).  Returns the region or split at th
                     :lifecycle (getf leaf :lifecycle)
                     :minimum (getf leaf :minimum)
                     :layout (let ((spec (getf leaf :spec)))
-                              (and spec (layout-from-spec spec)))
+                              (and spec (layout-from-spec spec :compositor compositor)))
                     :group-names (copy-list (getf leaf :group-names)))))
     (:split
      (let* ((first (make-region-tree (getf description :first) regions
-                                     x y width height))
+                                     x y width height :compositor compositor))
             (second (make-region-tree (getf description :second) regions
-                                      x y width height))
+                                      x y width height :compositor compositor))
             (split (make-region-split first second
                                       :direction (getf description :direction)
                                       :ratio (getf description :ratio))))
@@ -2153,7 +2181,8 @@ caller may resize once the output's exclusive zones are known."
       (let ((tree (if description
                       (make-region-tree description regions
                                         0 0 (output-width output)
-                                        (output-height output))
+                                        (output-height output)
+                                        :compositor compositor)
                       (default-region-tree output))))
         (setf (output-regions output) (list tree))
         (dolist (leaf (region-leaves tree))
@@ -2312,12 +2341,17 @@ applied."
                     (config-outputs config))))
 
 (defun config-layout-signature (config)
-  "CONFIG's layout inputs: every section a group's layout can come from."
+  "CONFIG's layout inputs: every section a group's layout can come from.
+
+The (gaps ...) section is one of them even though it names no layout: a group's spacing
+comes from it whenever the layout that group runs names none, so a file that edits only
+the gaps has to build the layouts again."
   (and config (list (config-default-layout config)
                     (config-workspace-layouts config)
                     (config-group-layouts config)
                     (config-outputs config)
-                    (config-regions config))))
+                    (config-regions config)
+                    (config-gaps config))))
 
 (defun reapply-window-rules (compositor)
   "Move existing windows where a (rule ... :reapply t) says they belong.
@@ -2341,7 +2375,9 @@ windows were moved."
           (multiple-value-bind (region group) (rule-destination compositor rule)
             (when (and region group)
               (let ((spec (getf rule :spec)))
-                (when spec (setf (workspace-layout group) (layout-from-spec spec))))
+                (when spec
+                  (setf (workspace-layout group)
+                        (layout-from-spec spec :compositor compositor))))
               (assign-client :client window :region region :group group
                              :float (getf rule :float) :focus nil
                              :compositor compositor)
@@ -2402,11 +2438,26 @@ them."
                     (equal (config-keyboard config) (config-keyboard previous)))))
         (pointer-changed
           (not (and config previous
-                    (equal (config-pointer config) (config-pointer previous))))))
+                    (equal (config-pointer config) (config-pointer previous)))))
+        (decorations-changed
+          (not (and config previous
+                    (equal (config-client-side-decorations config)
+                           (config-client-side-decorations previous))))))
     ;; A decoration's font may have changed, and the shaped-text cache is keyed by
     ;; font, so this is memory rather than correctness: the old font's rasters are
     ;; no longer reachable by any title.
     (text:clear-cache)
+    ;; The session's spacing and its decoration expectation are set before anything
+    ;; builds a layout from a spec or answers a client: a layout that names no gaps
+    ;; inherits these, and a window already on screen is answered from them.
+    (setf (compositor-gaps compositor)
+          (or (and config (getf (config-gaps config) :width)) 0)
+          (compositor-margin compositor)
+          (or (and config (getf (config-gaps config) :margin)) 0)
+          (compositor-client-side-decorations compositor)
+          (and config (config-client-side-decorations config)))
+    (when (or (null previous) decorations-changed)
+      (answer-decoration-modes compositor))
     ;; Outputs, the keyboard and the pointer first: a screen that changes size, a layout
     ;; that changes names and a mouse that changes speed are what the tree, the bindings
     ;; and the rules are then read against.
@@ -2445,7 +2496,8 @@ them."
                            (and config (config-workspace-layout-spec config group))
                            (and description (getf description :spec))
                            default
-                           (list :type :master))))))))))
+                           (list :type :master))
+                       :compositor compositor))))))))
     (setf (compositor-config compositor) config
           (compositor-rules compositor) (and config (config-rules config))
           (compositor-layer-rules compositor) (and config (config-layer-rules config))

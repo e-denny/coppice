@@ -9,7 +9,7 @@
            ;; the sections, as macros, for a file evaluated in COPPICE-USER (D141)
            #:section
            #:layout #:workspace-layout #:region #:split #:group #:output
-           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer)
+           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer #:gaps)
   (:documentation
    "The package configuration forms are read into.
 
@@ -289,6 +289,11 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-keyboard
    #:apply-pointer
    #:config-pointer
+   #:config-gaps
+   #:config-client-side-decorations
+   #:compositor-client-side-decorations
+   #:compositor-gaps
+   #:compositor-margin
    #:set-focus-follows-mouse
    #:focus-under-pointer
    #:focus-follow-fired
@@ -608,3 +613,5 @@ package prefix; a function it defines stays here, where the next load can call i
   `(coppice.init:record-section ',(cons 'keyboard arguments)))
 (defmacro pointer (&rest arguments)
   `(coppice.init:record-section ',(cons 'pointer arguments)))
+(defmacro gaps (&rest arguments)
+  `(coppice.init:record-section ',(cons 'gaps arguments)))

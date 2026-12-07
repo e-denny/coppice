@@ -957,6 +957,9 @@ transitions and error replies the protocol requires.")
    #:zxdg-toplevel-decoration-v1-toplevel
    #:xdg-toplevel-decoration
    #:xdg-toplevel-decoration-mode
+   #:xdg-toplevel-decoration-mode-in-force
+   #:configure-decoration
+   #:toplevel-decoration-mode-answer
    #:toplevel-decoration-mode-changed
    ;; Idle inhibition: the manager, the inhibitors, and the question a
    ;; compositor asks of a surface.

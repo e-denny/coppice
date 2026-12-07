@@ -9,11 +9,11 @@
 ;;;; example to copy: cp it to ~/.config/coppice/init.lisp and edit.
 ;;;;
 ;;;; It is Lisp (D141, D183): the section forms -- bind, layout, decoration, rule,
-;;;; layer-rule, idle, keyboard, pointer and output -- are macros that record the form they
-;;;; were written as and hand it to the checker, and everything else is ordinary code.  The
-;;;; commands below show the ways a file adds one -- LAUNCH takes any number of words,
-;;;; VOLUME one step, and SHOW-GROUP and MOVE-TO-GROUP call the compositor's own commands
-;;;; -- and each is checked when a binding names it.
+;;;; layer-rule, idle, keyboard, pointer, gaps and output -- are macros that record the
+;;;; form they were written as and hand it to the checker, and everything else is ordinary
+;;;; code.  The commands below show the ways a file adds one -- LAUNCH takes any number of
+;;;; words, VOLUME one step, and SHOW-GROUP and MOVE-TO-GROUP call the compositor's own
+;;;; commands -- and each is checked when a binding names it.
 ;;;;
 ;;;; Nothing here is required.  The compositor's built-in defaults are smaller still
 ;;;; (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a workspace); this file is what
@@ -159,12 +159,18 @@
 
 ;;; Workspaces.  Nine exist by default; the layout section is the rule for every group
 ;;; that does not say otherwise, and a workspace-layout gives one group its own rule.
-(layout :default :master :master-count 1 :master-ratio 0.6 :gaps 8 :margin 8)
-(workspace-layout "4" :scrolling :column-width 1200 :gaps 8)
-(workspace-layout "5" :monocle :margin 8)
+;;; The gaps are the session's, so one line spaces every group that names none; a region
+;;; or a group that wants its own says :gaps and :margin on its layout instead.
+(gaps :width 8 :margin 8)
+(layout :default :master :master-count 1 :master-ratio 0.6)
+(workspace-layout "4" :scrolling :column-width 1200)
+(workspace-layout "5" :monocle)
 
 ;;; Chrome: two-pixel rounded borders, a title bar that asks the client whether it draws
-;;; its own, and the colours the active and inactive frames use.
+;;; its own, and the colours the active and inactive frames use.  :client-side t would say
+;;; the opposite for the whole session -- every window is told to draw its own decorations
+;;; and none gets a bar -- which is what a desktop built from toolkits with header bars
+;;; wants.
 (decoration :border-width 2
             :radius 6
             :border-active "#4c7899"

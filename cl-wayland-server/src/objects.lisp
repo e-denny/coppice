@@ -543,6 +543,11 @@ of an unnoticed mistake."))
    ;; as well because it is the sensible reading).
    (decoration :initform nil :accessor xdg-toplevel-decoration)
    (decoration-mode :initform nil :accessor xdg-toplevel-decoration-mode)
+   ;; The mode the compositor last configured, as opposed to the one the client asked
+   ;; for: the two differ when the compositor's policy answers something else, and the
+   ;; drawing side has to follow the answer rather than the request.  NIL until a
+   ;; decoration object has been configured, which is a window nobody negotiated for.
+   (decoration-mode-in-force :initform nil :accessor xdg-toplevel-decoration-mode-in-force)
    ;; The zwlr_foreign_toplevel_handle_v1 objects that describe this window to a
    ;; taskbar, one per manager that asked.  Empty until the compositor announces
    ;; the toplevel, which is a statement about the window being shown rather than

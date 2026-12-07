@@ -695,6 +695,13 @@ Window management
 - [x] the keyboard follows the pointer when a file says so: a `(pointer ...)` section with
       `:focus-follows-mouse` and `:focus-delay` focuses the window under the pointer without
       raising it, and the delay restarts on every motion (D194)
+- [x] the session's spacing: a `(gaps :width N :margin N)` section is the gap and margin
+      every layout takes unless it names its own, and an edited section re-spaces the groups
+      already arranged (D195)
+- [x] client-side decorations as a session setting: `(decoration ... :client-side t)` answers
+      every negotiation `client-side` and the frames follow the answer, so a desktop of
+      header-bar toolkits gets no compositor bar; a reload re-answers the windows on screen
+      (D195)
 - [x] one card driving every connected connector (D192): with no `--connector` a VT
       session programs each connected connector as a screen of its own, borrowing the one
       descriptor DRM master belongs to; each screen has its own frame seam -- preparer,

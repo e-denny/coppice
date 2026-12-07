@@ -7,9 +7,12 @@
 ;;;; The protocol is one question asked twice: does the client want the compositor to
 ;;;; draw the window's decorations, or does it draw them itself?  The client asks with
 ;;;; set_mode, the compositor answers with configure, and the compositor may answer
-;;;; something other than what was asked.  This implementation agrees with the client:
-;;;; the mode it requests is the mode in force, because a compositor that decorates a
-;;;; client which has drawn its own header bar has drawn two.
+;;;; something other than what was asked.  The answer is the compositor's policy, reached
+;;;; through TOPLEVEL-DECORATION-MODE-ANSWER, whose default agrees with the client: the
+;;;; mode it requests is the mode in force, because a compositor that decorates a client
+;;;; which has drawn its own header bar has drawn two.  A compositor whose session expects
+;;;; client-side decorations answers that instead, and the mode in force is kept on the
+;;;; toplevel so the drawing side follows the answer and not the request.
 ;;;;
 ;;;; The preference lives on the xdg_toplevel rather than on the decoration object.  A
 ;;;; decoration object is a handle a client creates, destroys and may create again, and
@@ -27,6 +30,23 @@
 ;;; ---------------------------------------------------------------------------
 ;;; The hook a compositor answers
 ;;; ---------------------------------------------------------------------------
+
+(defgeneric toplevel-decoration-mode-answer (surface toplevel requested)
+  (:documentation
+   "The decoration mode to configure for TOPLEVEL, given what the client REQUESTED.
+
+REQUESTED is :CLIENT-SIDE, :SERVER-SIDE, or NIL when the client has asked for nothing --
+it has just created the decoration object, or it has unset its mode.  SURFACE is the
+toplevel's wl_surface, which is what a compositor specialises on to answer from its own
+policy; TOPLEVEL is the xdg_toplevel itself.
+
+The default agrees with the client and answers :SERVER-SIDE when it asked for nothing,
+because a compositor that draws frames and has no policy of its own is the one this
+protocol was written for.  A compositor that expects its clients to decorate themselves
+answers :CLIENT-SIDE here, whatever was asked, and then draws no bar for those windows.")
+  (:method (surface toplevel requested)
+    (declare (ignore surface toplevel))
+    (or requested :server-side)))
 
 (defgeneric toplevel-decoration-mode-changed (surface toplevel mode)
   (:documentation
@@ -62,15 +82,16 @@ Returns NIL for a value the enum does not define, which SET_MODE reports as inva
 (defun configure-decoration (decoration mode)
   "Send DECORATION's configure with MODE and tell the compositor.
 
-MODE is :CLIENT-SIDE or :SERVER-SIDE and becomes the mode in force.  The event is
-queued first, then the compositor is told, because a client that reads the configure and
-the compositor that reacts to it must not disagree about what was sent.  Returns
-DECORATION."
+MODE is :CLIENT-SIDE or :SERVER-SIDE and becomes the mode in force, which is remembered
+on the toplevel as well as sent to the client.  The event is queued first, then the
+compositor is told, because a client that reads the configure and the compositor that
+reacts to it must not disagree about what was sent.  Returns DECORATION."
   (send-event decoration +zxdg-toplevel-decoration-v1-configure+
               (decoration-mode-value mode))
   (setf (zxdg-toplevel-decoration-v1-configured-p decoration) t)
   (let ((toplevel (zxdg-toplevel-decoration-v1-toplevel decoration)))
     (when toplevel
+      (setf (xdg-toplevel-decoration-mode-in-force toplevel) mode)
       (let ((shell (xdg-toplevel-shell-surface toplevel)))
         (toplevel-decoration-mode-changed
          (and shell (xdg-surface-surface shell)) toplevel mode))))
@@ -112,10 +133,12 @@ toplevel asked for before is kept.  Returns the new decoration."
                    (client-id client) (resource-id decoration) (resource-id toplevel))
       ;; A window that has not asked for anything is server-decorated by default: a
       ;; client that binds this protocol and says nothing is a client whose toolkit has
-      ;; not decided yet, and a frame with a title is the safer default.
-      (configure-decoration decoration
-                            (or (xdg-toplevel-decoration-mode toplevel)
-                                :server-side)))))
+      ;; not decided yet, and a frame with a title is the safer default.  The
+      ;; compositor's policy may answer differently.
+      (configure-decoration
+       decoration
+       (toplevel-decoration-mode-answer (toplevel-surface toplevel) toplevel
+                                        (xdg-toplevel-decoration-mode toplevel))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The decoration object
@@ -141,10 +164,10 @@ decoration and creates another keeps its preference; what goes is the handle."
                                                  mode)
   "Answer a client's request for MODE.
 
-MODE is a zxdg_toplevel_decoration_v1.mode value.  The compositor agrees with a request
-it recognises, records it on the toplevel and answers with configure; a value the enum
-does not define is invalid_mode, and a toplevel that has already been destroyed is
-orphaned.  Returns the mode in force."
+MODE is a zxdg_toplevel_decoration_v1.mode value.  The request is recorded on the
+toplevel and the compositor's policy answers it; a compositor with no policy of its own
+agrees, which is the default.  A value the enum does not define is invalid_mode, and a
+toplevel that has already been destroyed is orphaned.  Returns the mode in force."
   (let* ((client (resource-client decoration))
          (toplevel (zxdg-toplevel-decoration-v1-toplevel decoration))
          (keyword (decoration-mode-keyword mode)))
@@ -158,7 +181,9 @@ orphaned.  Returns the mode in force."
                       "~D is not a decoration mode; 1 is client-side, 2 is server-side"
                       mode))
     (setf (xdg-toplevel-decoration-mode toplevel) keyword)
-    (configure-decoration decoration keyword)))
+    (configure-decoration decoration
+                          (toplevel-decoration-mode-answer (toplevel-surface toplevel)
+                                                           toplevel keyword))))
 
 (defmethod zxdg-toplevel-decoration-v1.unset-mode ((decoration zxdg-toplevel-decoration-v1))
   "Forget the client's preference and configure the compositor's default.
@@ -172,4 +197,6 @@ that has not said otherwise.  Returns the mode in force."
                       +zxdg-toplevel-decoration-v1-error-orphaned+
                       "this decoration's xdg_toplevel no longer exists"))
     (setf (xdg-toplevel-decoration-mode toplevel) nil)
-    (configure-decoration decoration :server-side)))
+    (configure-decoration decoration
+                          (toplevel-decoration-mode-answer (toplevel-surface toplevel)
+                                                           toplevel nil))))

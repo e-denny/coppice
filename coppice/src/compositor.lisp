@@ -120,6 +120,17 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; (decoration ...) section or the built-in plain default.  A frame's own
    ;; DECORATION is this value, or this value with a window rule's overrides applied.
    (decoration :initform +plain-decoration+ :accessor compositor-decoration)
+   ;; Whether this session expects its clients to draw their own decorations, from the
+   ;; (decoration ...) section's :CLIENT-SIDE.  A true answer changes what the protocol
+   ;; negotiation is told and therefore which frames draw a bar (DECORATION.lisp).
+   (client-side-decorations :initform nil
+                            :accessor compositor-client-side-decorations)
+   ;; The session's spacing, from the (gaps ...) section: GAPS between neighbouring frames
+   ;; and MARGIN between the outer frames and the region's edge, both in layout pixels.
+   ;; A layout whose spec names neither inherits these (LAYOUT-FROM-SPEC), so the file
+   ;; says "8 everywhere" once instead of in every region.
+   (gaps :initform 0 :accessor compositor-gaps)
+   (margin :initform 0 :accessor compositor-margin)
    ;; The pointer picture this compositor is drawing, as a shape keyword: :ARROW when it
    ;; leaves the pointer to the client's image or to the scene's own arrow (CURSOR.lisp).
    (cursor-shape :initform :arrow :accessor compositor-cursor-shape)
@@ -423,7 +434,8 @@ way.  Returns SURFACE."
          (spec (and rule (getf rule :spec))))
     (multiple-value-bind (region group) (rule-destination compositor rule)
       (when (and region group spec)
-        (setf (workspace-layout group) (layout-from-spec spec)))
+        (setf (workspace-layout group)
+              (layout-from-spec spec :compositor compositor)))
       (when region
         (assign-client :client surface :region region :group group
                        :float (and rule (getf rule :float))
@@ -1698,6 +1710,43 @@ group, layout or floating placement (PLACE-NEW-WINDOW).  Returns its scene node.
           (cf:raise-window-with-popups compositor shown)))
       (cf:request-frame compositor))
     node))
+
+(defmethod srv:toplevel-decoration-mode-answer ((surface cf:cf-surface) toplevel requested)
+  "Answer a decoration negotiation from COMPOSITOR's session, not from the request.
+
+A session whose decoration section says :CLIENT-SIDE expects its clients to draw their own
+chrome, so every window is told :CLIENT-SIDE whatever it asked for -- the protocol allows
+the compositor to answer something else, and a client that asked for server-side
+decorations and was answered client-side draws them, because every toolkit that asks also
+knows how.  Otherwise the default applies: agree with the client.  Returns the mode to
+configure."
+  (declare (ignore toplevel))
+  (let ((compositor (cf:surface-compositor surface)))
+    (if (and compositor (compositor-client-side-decorations compositor))
+        :client-side
+        (call-next-method))))
+
+(defun answer-decoration-modes (compositor)
+  "Configure every negotiated decoration again from COMPOSITOR's current policy.
+
+Applying a configuration that changes the session's decoration expectation has to reach
+the windows already on screen: their clients negotiated once, and a client keeps drawing
+what it was told.  Each decoration is answered through the same policy the protocol asks,
+which also lays its frame out again, so a window that gains or loses the compositor's bar
+gets the row back or gives it up.  Returns how many windows were answered."
+  (let ((answered 0))
+    (dolist (surface (cf:compositor-surfaces compositor))
+      (let* ((shell (srv:surface-shell-surface surface))
+             (toplevel (and shell (srv:xdg-surface-role shell))))
+        (when (typep toplevel 'srv:xdg-toplevel)
+          (let ((decoration (srv:xdg-toplevel-decoration toplevel)))
+            (when (and decoration (not (srv:resource-destroyed-p decoration)))
+              (srv:configure-decoration
+               decoration
+               (srv:toplevel-decoration-mode-answer
+                surface toplevel (srv:xdg-toplevel-decoration-mode toplevel)))
+              (incf answered))))))
+    answered))
 
 (defmethod srv:toplevel-decoration-mode-changed ((surface cf:cf-surface) toplevel mode)
   "A client has asked for server-side or client-side decorations: lay the frame out again.

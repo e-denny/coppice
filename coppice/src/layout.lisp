@@ -243,8 +243,10 @@ it is asked, so a policy a user defined in their init.lisp is included."
 
 TYPE may be a keyword or a symbol.  OPTIONS is what a configuration section produced;
 :GAPS and :MARGIN are defaulted to 0 here so no policy has to ask whether they are
-there.  Signals an error naming the registered policies when TYPE is unknown, because a
-config that asks for a layout the image does not have has made a mistake worth hearing."
+there -- a spec that leaves them out says nothing about spacing, and a session's own
+default is added by LAYOUT-FROM-SPEC, which is the call a configuration makes.  Signals
+an error naming the registered policies when TYPE is unknown, because a config that asks
+for a layout the image does not have has made a mistake worth hearing."
   (let* ((type (intern (string-upcase (string type)) :keyword))
          (entry (gethash type *layouts*))
          (options (list* :gaps (getf options :gaps 0)
@@ -254,15 +256,29 @@ config that asks for a layout the image does not have has made a mistake worth h
       (error "no layout named ~S; this image has ~{~S~^, ~}" type (layout-types)))
     (funcall (car entry) options)))
 
-(defun layout-from-spec (spec)
+(defun layout-spacing-spec (spec compositor)
+  "SPEC with the :GAPS and :MARGIN it leaves out taken from COMPOSITOR, or 0.
+
+A spec that names one of them keeps it, because a region that says :gaps 2 means two
+pixels even when the session says eight; a spec that names neither inherits the session's
+spacing, which is what a (gaps ...) section is for.  COMPOSITOR may be NIL -- a layout
+built outside a session, in a test or on the REPL -- and then silence is zero."
+  (list* :gaps (getf spec :gaps (and compositor (compositor-gaps compositor)))
+         :margin (getf spec :margin (and compositor (compositor-margin compositor)))
+         (plist-without spec '(:gaps :margin))))
+
+(defun layout-from-spec (spec &key compositor)
   "The layout SPEC describes, as an object.
 
 SPEC is a plist whose :TYPE a policy registered itself under and whose other keys are
 that policy's options; a spec with no :TYPE asks for MASTER.  There is no case analysis
 here: the registry constructs the layout, so a built-in policy and a user's are built by
 the same call.  This is the step from what a configuration file said to the object a
-group runs."
-  (make-layout (or (getf spec :type) :master) spec))
+group runs, which is also why it is where the session's spacing is filled in: a spec that
+names no gaps gets COMPOSITOR's, and one that names them keeps them
+(LAYOUT-SPACING-SPEC)."
+  (make-layout (or (getf spec :type) :master)
+               (layout-spacing-spec spec compositor)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The count-based arithmetic the layouts are tested on

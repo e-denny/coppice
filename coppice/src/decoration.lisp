@@ -218,14 +218,21 @@ with nothing to say."
   (client-decoration-title (frame-shown-client frame)))
 
 (defun client-prefers-client-side-decoration-p (client)
-  "True when CLIENT told the compositor it draws its own window decorations.
+  "True when CLIENT draws its own window decorations.
 
-A client that never bound zxdg_decoration_manager_v1, or bound it and asked for nothing,
-has no preference and answers NIL: the compositor's default applies."
+The answer is the mode the compositor configured, which is not always the mode the client
+asked for: a session that expects client-side decorations answers :CLIENT-SIDE to every
+request, and the frame has to follow the answer or it draws a second title bar.  A
+toplevel nothing has configured yet falls back to the mode it asked for, which is what a
+client with a decoration object that has not been answered is.  A client that never bound
+zxdg_decoration_manager_v1 has no preference at all and answers NIL: the compositor's
+default applies."
   (let* ((shell (and client (srv:surface-shell-surface client)))
          (toplevel (and shell (srv:xdg-surface-role shell))))
     (and (typep toplevel 'srv:xdg-toplevel)
-         (eq (srv:xdg-toplevel-decoration-mode toplevel) :client-side))))
+         (eq (or (srv:xdg-toplevel-decoration-mode-in-force toplevel)
+                 (srv:xdg-toplevel-decoration-mode toplevel))
+             :client-side))))
 
 (defun frame-drawing-decoration (frame)
   "The decoration FRAME draws with: its own, unless its shown client draws its own chrome.

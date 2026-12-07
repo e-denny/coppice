@@ -173,12 +173,13 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
                                     :master-ratio 0.5 :gaps 4)
 (workspace-layout \"2\" :master :master-count 1)
 (bind \"Super+Shift+1\" (switch-workspace \"1\"))")))
-    (ok (equal '(:type :master :master-count 2 :master-ratio 0.5 :gaps 4 :margin 0)
+    (ok (equal '(:type :master :master-count 2 :master-ratio 0.5 :gaps 4)
                (coppice:config-default-layout config))
-        "the default layout keeps the type and the values the file gave")
-    (ok (equal '(("2" :type :master :master-count 1 :gaps 0 :margin 0))
+        "the default layout keeps the type and the values the file gave, and only those")
+    (ok (equal '(("2" :type :master :master-count 1))
                (coppice:config-workspace-layouts config))
-        "the workspace layout is keyed by the workspace's name")
+        "the workspace layout is keyed by the workspace's name, and its silence about
+         spacing is silence rather than a zero")
     (ok (= 1 (length (coppice:config-bindings config)))
         "one binding was read")
     (let ((binding (first (coppice:config-bindings config))))
@@ -405,8 +406,8 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
     (ok (eq :dynamic (getf region :lifecycle)))
     (ok (= 2 (getf region :minimum)))
     (ok (equal '("code" "web") (getf region :group-names)))
-    (ok (equal '(:type :dwindle :gaps 8 :margin 0) (getf region :spec))
-        "the options default the way a layout section's do")
+    (ok (equal '(:type :dwindle :gaps 8) (getf region :spec))
+        "the spec is what the file wrote: the session's margin is added when it is built")
     (ok (equal '(:kind :region :name "left") (coppice:config-region-tree config))
         "a lone region fills the screen")))
 
@@ -451,9 +452,9 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
         "a group section declares the group it configures")
     (ok (equal (cons nil "main") (first entry))
         "the key is the output and the region; a file with one tree has no output name")
-    (ok (equal '(:type :master-stack :master-count 2 :gaps 0 :margin 0)
+    (ok (equal '(:type :master-stack :master-count 2)
                (cdr (assoc "web" (rest entry) :test #'string=)))
-        "the group keeps its own layout spec")))
+        "the group keeps its own layout spec, with no spacing it did not ask for")))
 
 (deftest a-layout-key-on-a-section-wins-over-the-form-s
   (let* ((config (parse-text "(region main :layout (:dwindle :gaps 4) :gaps 8)"))
@@ -1064,6 +1065,41 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
   (check-fails "(decoration :bar :sometimes)" :hint ":AUTO")
   (check-fails "(decoration :border-widht 2)" :hint ":BORDER-WIDTH")
   (check-fails "(decoration :radius -1)"))
+
+(deftest a-decoration-section-may-expect-client-side-decorations
+  (let ((config (parse-text "(decoration :bar :auto :client-side t)")))
+    (ok (eq t (coppice:config-client-side-decorations config))
+        "the session says it expects its clients to decorate themselves")
+    (ok (eq :auto (getf (coppice:config-decoration config) :bar))
+        "which is a policy about the negotiation, not a drawing key")
+    (ok (not (member :client-side (coppice:config-decoration config)))
+        "so it is not one of the values a frame draws with"))
+  (ok (null (coppice:config-client-side-decorations
+             (parse-text "(decoration :bar :never)")))
+      "a section that says nothing expects the compositor's chrome")
+  (check-fails "(decoration :client-side :yes)")
+  (let ((condition (check-fails "(rule :app-id \"mpv\" :client-side t)")))
+    (ok (not (member :client-side (coppice:config-error-expected condition)))
+        "a rule may not change the session's decoration expectation")))
+
+(deftest a-gaps-section-is-checked-and-kept
+  (let ((config (parse-text "(gaps :width 8 :margin 12)")))
+    (ok (= 8 (getf (coppice:config-gaps config) :width))
+        "the space between neighbours")
+    (ok (= 12 (getf (coppice:config-gaps config) :margin))
+        "and the space at a region's edge")
+    (ok (= 1 (coppice:config-section-count config))))
+  (ok (equal '(:width 4 :margin 0)
+             (coppice:config-gaps (parse-text "(gaps :width 4 :margin 0)")))
+      "an explicit zero margin is kept, because it is a statement about the file"))
+
+(deftest a-gaps-value-must-have-its-type
+  (check-fails "(gaps :width -1)")
+  (check-fails "(gaps :margin 2.5)")
+  (let ((condition (check-fails "(gaps :gap 8)")))
+    (ok (equal '(:width :margin) (coppice:config-error-expected condition))
+        "the error lists the two keys a gaps section has"))
+  (check-fails "(gaps :width 1) (gaps :width 2)"))
 
 (deftest the-decoration-section-appears-once
   (check-fails "(decoration :border-width 1)

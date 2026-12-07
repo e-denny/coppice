@@ -1609,6 +1609,7 @@ the INJECT-* calls stand in for an input device.")
    #:sync-popup-positions
    #:popup-parent-geometry
    #:popup-compositor
+   #:surface-compositor
    #:surface-under-cursor
    #:update-pointer
    #:on-pointer-button
@@ -2041,7 +2042,8 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:sync-popup-positions
                 #:popup-parent-geometry
                 #:popup-compositor
-                #:surface-under-cursor
+                #:surface-compositor
+   #:surface-under-cursor
                 #:update-pointer
                 #:on-pointer-button
                 #:on-pointer-motion
@@ -2315,6 +2317,7 @@ defines it.")
    #:sync-popup-positions
    #:popup-parent-geometry
    #:popup-compositor
+   #:surface-compositor
    #:surface-under-cursor
    #:update-pointer
    #:on-pointer-button

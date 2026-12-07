@@ -2615,7 +2615,9 @@ Asserts that exactly one message arrived and that it is the configure on object 
                  "a decoration object is answered with server-side by default")
              (let ((toplevel (server-object display 12)))
                (ok (null (srv:xdg-toplevel-decoration-mode toplevel))
-                   "and the toplevel records no preference, which is what server-side answers"))
+                   "and the toplevel records no preference, which is what server-side answers")
+               (ok (eq :server-side (srv:xdg-toplevel-decoration-mode-in-force toplevel))
+                   "while the mode in force is the one the compositor configured"))
              ;; set_mode(client_side) is opcode 1 with the mode as a uint.
              (send-message socket 13 1 (lambda (buffer) (wire:put-uint buffer 1)))
              (run-server display)
@@ -2624,6 +2626,10 @@ Asserts that exactly one message arrived and that it is the configure on object 
              (ok (eq :client-side
                      (srv:xdg-toplevel-decoration-mode (server-object display 12)))
                  "and the toplevel remembers it, so a later handle keeps the choice")
+             (ok (eq :client-side
+                     (srv:xdg-toplevel-decoration-mode-in-force
+                      (server-object display 12)))
+                 "which is also the mode the compositor answered with")
              ;; unset_mode is opcode 2.
              (send-message socket 13 2 nil)
              (run-server display)
@@ -2631,7 +2637,11 @@ Asserts that exactly one message arrived and that it is the configure on object 
                  "unsetting the mode configures the compositor's default")
              (ok (null (srv:xdg-toplevel-decoration-mode
                         (server-object display 12)))
-                 "and forgets the preference"))
+                 "and forgets the preference")
+             (ok (eq :server-side
+                     (srv:xdg-toplevel-decoration-mode-in-force
+                      (server-object display 12)))
+                 "answering the default again, which is the mode in force"))
         (ffi:close-fd socket)))))
 
 (deftest a-second-decoration-for-one-toplevel-is-already-constructed

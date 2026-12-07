@@ -2732,6 +2732,88 @@ Returns the node."
     (ok (null (coppice:compositor-focus-follows-mouse compositor))
         "and a refused setting changes nothing")))
 
+;;; ---------------------------------------------------------------------------
+;;; The session's spacing, and who draws the chrome
+;;;
+;;; A (gaps ...) section is the one place a file says "eight everywhere"; a layout that
+;;; names gaps of its own keeps them.  A (decoration ... :client-side t) section changes
+;;; what the protocol negotiation is told, and the frame follows the answer.
+
+(deftest a-gaps-section-spaces-every-layout-that-names-none
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor "(gaps :width 8 :margin 12)")
+    (ok (= 8 (coppice:compositor-gaps compositor))
+        "the session keeps the width the file named")
+    (ok (= 12 (coppice:compositor-margin compositor)))
+    (let ((layout (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
+      (ok (= 8 (coppice:layout-gap layout))
+          "and a group whose layout names none inherits it")
+      (ok (= 12 (coppice:layout-margin layout))))
+    (multiple-value-bind (surface node toplevel)
+        (fake-window compositor :width 100 :height 100)
+      (declare (ignore node))
+      (coppice:apply-layout compositor)
+      (run-idles compositor)
+      (ok (equal '(12 12) (node-position surface))
+          "the first frame sits a margin in from the region's edge")
+      (ok (some (lambda (configure)
+                  (and (= 776 (first configure)) (= 576 (second configure))))
+                (configure-shapes toplevel))
+          (format nil "the client is asked for the space the margin leaves, got ~S"
+                  (configure-shapes toplevel))))))
+
+(deftest a-layout-that-names-its-gaps-keeps-them
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor "(gaps :width 8 :margin 12)
+(region main :groups (\"1\") :layout :master :gaps 2 :margin 0)")
+    (let ((layout (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
+      (ok (= 2 (coppice:layout-gap layout))
+          "a region that says two means two, not the session's eight")
+      (ok (= 0 (coppice:layout-margin layout))
+          "and a zero it wrote is a statement, not silence"))))
+
+(deftest editing-the-gaps-section-re-spaces-the-screen
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor "(gaps :width 8)")
+    (let ((first (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
+      (ok (= 8 (coppice:layout-gap first)))
+      (apply-rule-config compositor "(gaps :width 3)")
+      (let ((second (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
+        (ok (= 3 (coppice:layout-gap second))
+            "a reload that edits only the spacing rebuilds the layouts")))))
+
+(deftest a-client-side-decorations-session-answers-the-negotiation
+  (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
+    (multiple-value-bind (surface node toplevel shell)
+        (fake-window compositor :title "its own bar")
+      (declare (ignore node shell))
+      (ok (eq :server-side
+              (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
+          "with no section the compositor agrees with the client")
+      (apply-rule-config compositor
+                         "(decoration :bar :auto :bar-height 20 :client-side t)")
+      (ok (eq :client-side
+              (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
+          "a session that expects client-side decorations answers that instead")
+      (apply-rule-config compositor "(decoration :bar :auto :bar-height 20)")
+      (ok (eq :server-side
+              (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
+          "and takes the policy back when the section stops asking"))))
+
+(deftest the-mode-in-force-decides-the-bar
+  (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
+    (apply-rule-config compositor "(decoration :border-width 0 :bar :auto :bar-height 20)")
+    (multiple-value-bind (surface node toplevel)
+        (fake-window compositor :title "its own")
+      (declare (ignore node))
+      (coppice:apply-layout compositor)
+      (ok (equal '(0 20) (node-position surface))
+          "a window nobody has answered for gets the compositor's bar")
+      (setf (srv:xdg-toplevel-decoration-mode-in-force toplevel) :client-side)
+      (coppice:apply-layout compositor)
+      (ok (equal '(0 0) (node-position surface))
+          "the mode the compositor configured decides, even with no request from the client"))))
+
 (deftest a-plugged-in-output-gets-the-tree-the-file-describes-for-it
   (with-coppice (compositor :width 800 :height 600)
     (let ((config (apply-rule-config

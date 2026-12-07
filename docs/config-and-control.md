@@ -229,8 +229,10 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
                 :workspaces ("1" "2" "3" "4"))
 (output "HDMI-A-1" :scale 1.5 :position '(2560 0) :workspaces ("5" "6"))
 
-(layout :default :master :master-count 1 :master-ratio 0.6 :gaps 8)
+(layout :default :master :master-count 1 :master-ratio 0.6)
 (workspace-layout "3" :scrolling)
+
+(gaps :width 8 :margin 12)                       ; the session's spacing, once
 
 (idle :timeout 300 :blank 600 :lock-command ("swaylock" "-c" "101010"))
                               ; any ext-session-lock client: your tool, your flags
@@ -283,7 +285,7 @@ the same code path.
 **Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
 macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
 on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
-`keyboard`, `pointer`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and
+`keyboard`, `pointer`, `gaps`, `decoration`, `rule`, `layer-rule`, `idle`, `bind` and
 `record-section`, with
 suggestions for
 unknown sections and keys and referential checks against the session's workspace names and
@@ -602,6 +604,12 @@ which is what a hand that stays on the mouse expects.
 - The most specific layout wins: a `(group ...)` for that group, then a
   `(workspace-layout ...)` for its name, then the region's `:layout`, then
   `(layout :default ...)`, then the built-in one.
+- `(gaps ...)` is the session's spacing: `:width` is the space between neighbouring
+  frames and `:margin` the space between the outer frames and a region's edge, and every
+  layout that names neither takes them.  A layout that names one -- `(region left :layout
+  :dwindle :gaps 2)`, or a `(group ...)` with its own `:margin 0` -- keeps it, so one line
+  spaces the screen and the exceptions stay exceptions.  Editing the section re-spaces the
+  groups already arranged; a group added later inherits from the region's layout.
 - The tree is checked as a whole: every declared region must be placed exactly once, a
   split may only name a region the file declares, and the split sections must join into one
   tree.  A split's operands are region names or nested splits, which is how three regions
@@ -982,6 +990,13 @@ same helper, so the border is part of where a window is.
   zero takes the rectangle path, so little or no rounding costs no more than before.
 - **Server-side decoration** is negotiated with `zxdg_decoration_manager_v1`; a client that
   never binds it is treated as "no preference" and gets the bar in `:auto`.
+- **`:client-side t`** says the session expects its clients to draw their own decorations:
+  every negotiation is answered `client-side`, whatever the client asked for, and the frame
+  follows that answer, so with `:bar :auto` no window gets a title bar.  It is a section
+  key and not a rule key, because it is about the protocol answer every client receives
+  rather than one window's chrome; `:bar :always` still draws a bar, and a client that
+  cannot negotiate decorations keeps one, since only the compositor can give it a title.  A
+  reload that changes it answers the windows already on screen again.
 - **Text** is laid out by Pango and drawn from a cached image (`cf.text`, D164), at the
   output's scale, with an ellipsis at the space the bar or tab gives it; the 5x7 bitmap
   font remains the fallback when Pango is absent.  A client with no title shows its

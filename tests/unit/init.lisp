@@ -163,6 +163,17 @@ cleared, so one test cannot leak into another."
       (ok (eq t (getf (coppice:config-pointer config) :focus-follows-mouse)))
       (ok (= 0.2 (getf (coppice:config-pointer config) :focus-delay))))))
 
+(deftest every-section-is-a-form-a-lisp-file-can-write
+  ;; The schema and the macro namespace have to agree: a section the data reader knows
+  ;; but COPPICE-USER has no macro for is a section a Lisp file cannot write, which is a
+  ;; mistake the shipped file is the first to make.
+  (dolist (entry (coppice:config-schema))
+    (let* ((name (string-upcase (string (first entry))))
+           (symbol (find-symbol name "COPPICE.CONFIG")))
+      (ok (and symbol (macro-function symbol))
+          (format nil "~A is a section a file can write, not only a name the reader knows"
+                  name)))))
+
 (deftest an-evaluated-file-and-a-data-file-meet-the-same-checker
   (with-test-directory (directory)
     (let* ((path (write-file (merge-pathnames "init.lisp" directory)

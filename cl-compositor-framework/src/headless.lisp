@@ -1194,10 +1194,19 @@ on the surface, and the pruning when the surface goes away.")
 ;; ignores it stays small and is simply composited.  Direct scanout's refusal list
 ;; covers the same case from the other side.
 
-(defun fullscreen-compositor-of (surface)
-  "The HEADLESS-COMPOSITOR that owns SURFACE, or NIL while it has no owner."
+(defun surface-compositor (surface)
+  "The HEADLESS-COMPOSITOR that owns SURFACE, or NIL while it has no owner.
+
+The link is the one WL_COMPOSITOR.CREATE_SURFACE makes: a surface's owner is the
+client, and the client's headless slot is the compositor it connected to.  A surface
+made without a session -- a test's -- answers NIL, which is why every caller treats the
+answer as "no policy to ask"."
   (let ((owner (srv:surface-owner surface)))
     (and owner (cf-compositor-headless owner))))
+
+(defun fullscreen-compositor-of (surface)
+  "The HEADLESS-COMPOSITOR that owns SURFACE, or NIL while it has no owner."
+  (surface-compositor surface))
 
 (defmethod srv:toplevel-fullscreen-requested ((surface cf-surface) toplevel output)
   "A client asked for the screen: put its window in the usable area of its output.
