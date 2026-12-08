@@ -213,6 +213,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:overview-show
    #:overview-hide
    #:overview-toggle
+   #:overview-refresh
    #:overview-next
    #:overview-previous
    #:overview-next-tile
@@ -266,6 +267,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:overview-view-layout
    #:overview-view-index
    #:overview-view-selected
+   #:overview-view-ghost
    #:overview-layout
    #:overview-grid
    #:overview-tile-rects

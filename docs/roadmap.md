@@ -675,8 +675,12 @@ Window management
       scaled into its tile, a frame's window as a snapshot picture, empty frames as drop
       targets, and keys, click, drag and a close box acting on what is drawn; modal through
       the framework's switcher and pointer seams (D161)
-- [ ] an overview tile's tab strip and frame titles, a drag ghost, and an overview that
-      follows a window closing while it is up
+- [x] an overview tile's tab strip and frame titles, a drag ghost, and an overview that
+      follows a window closing while it is up: a stacked frame's tabs are a strip of
+      segments along its bottom, each with its window's title and the shown one marked and
+      clickable; a frame with one window puts its title over the picture; a drag carries the
+      window's footprint under the pointer; and a window leaving its group rebuilds the
+      overview instead of taking it away (D206)
 - [x] window rules (app-id/title → region/group/layout/float): checked with the schema's
       suggestions, applied when a window maps, first match wins, and a rule's layout goes to
       the destination group (D157)

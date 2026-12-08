@@ -555,6 +555,13 @@ same position can be unloaded without leaving the event wiring unwrapped."
                     (lambda (workspace window)
                       (declare (ignore workspace))
                       (run-hooks *window-closed-hook* window)))
+              ;; An overview's pictures are snapshots of windows, so one of a window that
+              ;; has left its group would say the group still holds it; rebuilding is how
+              ;; the overview follows a close rather than going away with the window.
+              (list 'coppice::workspace-remove-window :after
+                    (lambda (workspace window)
+                      (declare (ignore workspace window))
+                      (coppice:overview-refresh)))
               ;; A fullscreen window changes what a smart-hide bar should do and how
               ;; much space it may reserve; one arrangement keeps the two answers
               ;; together.

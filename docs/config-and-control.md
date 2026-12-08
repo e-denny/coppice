@@ -560,18 +560,26 @@ and `(overview-close entry)` are the click, the drag and the close; the drag is
 every group of every region, including the groups that are not on screen: that is the point of
 opening it, since a region's other group is otherwise a switch away.  Inside a tile the group's
 own arrangement is scaled to fit, each frame is a rectangle, an empty frame is a rectangle and
-nothing else, and a window's frame carries a snapshot of its picture with a title-free label
-strip above it naming the region and group.  While it is up the overview owns the keyboard and
+nothing else, and a window's frame carries a snapshot of its picture with a label strip above
+it naming the region and group.  A frame with several windows draws a strip of tabs along its
+bottom, one segment per window with that window's title, the shown one marked -- and a press
+on a segment chooses that window, so a stack's other tabs are visible choices rather than
+keyboard-only ones.  A frame with one window puts its title over the picture instead; a frame
+too small for a readable strip or title gets neither, because an ellipsis is not a name.
+While it is up the overview owns the keyboard and
 the pointer: Tab and j/k walk every client, h/l jump to the next tile with a client, Return
 chooses the window under the ring, `c` closes it, Escape hides the overview, and a key it does
 not use is swallowed rather than typed into a window the person cannot see.  The pointer
 presses and releases are its too: a click chooses the picture it landed on, a drag of more than
 four pixels carries the window to the frame under the pointer (a drop into another region is a
-membership change, so the single-display rule applies), a press on a frame's close box asks the
-window to close, and a click on the background closes the overview.  Every tile is built from
-the model when the overview opens, so it cannot disagree with the screen, and the pictures are
-snapshots taken then -- a window dragged to another tile is the picture the person picked up
-(D161).
+membership change, so the single-display rule applies), and a drag also carries the window's
+footprint under the pointer, while the drop ring says where it would land.  A press on a
+frame's close box asks the window to close, and a click on the background closes the overview.
+Every tile is built from the model when the overview opens, so it cannot disagree with the
+screen, and the pictures are snapshots taken then -- a window dragged to another tile is the
+picture the person picked up.  A window that closes while the overview is up rebuilds it
+instead of taking it away: the picture of the window that has gone is removed, and the ring
+stays on the window it was on or on the same position when that one has gone (D161, D206).
 
 A configuration describes the tree with three sections: a `region` for a leaf, a `split`
 that joins two operands, and a `group` that names a group of a region and may give it its

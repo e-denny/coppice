@@ -60,6 +60,22 @@ as a place rather than as a gap.")
 (defparameter +overview-close-colour+ #xFFB04040
   "The small box that closes a window, in the corner of its picture.")
 
+(defparameter +overview-frame-title-colour+ #xFFE8E8E8
+  "A frame's title, drawn over its picture or in its own tab.")
+
+(defparameter +overview-ghost-colour+ #xFF2E4A2E
+  "The footprint of the window a drag is carrying, drawn under the pointer.
+
+A rectangle rather than a picture: a snapshot taken per motion would add a node to the
+overlay, and a changed draw-list order is a full repaint by definition (D161).  The
+drop ring still says where it would land; the ghost says what is being carried.")
+
+(defparameter +overview-tab-height+ 8
+  "The height of a stacked frame's tab strip, in layout pixels, when the frame can hold one.
+
+Eight is a 5x7 font and a pixel of space, and a frame shorter than three strips gets none:
+a strip that covers the picture would be worse than the picture.")
+
 (defparameter +overview-gap+ 8
   "Layout pixels between two tiles and between the grid and the screen's edge.")
 
@@ -175,6 +191,32 @@ close box and a press there is a press on the picture."
       (list (+ x (- width +overview-close-size+)) y
             +overview-close-size+ +overview-close-size+))))
 
+(defun overview-frame-title (client)
+  "CLIENT's title, or NIL when it has none to show."
+  (let ((title (and client (surface-title client))))
+    (and title (plusp (length title)) title)))
+
+(defun overview-tab-rects (rect clients shown)
+  "One segment per client of a stacked frame, along the bottom of RECT, or NIL.
+
+The strip is where a tab is visible and clickable: the shown client's segment is marked so
+the picture above it reads as that client's, and a press on another segment chooses that
+client.  A frame with one client has nothing to choose and gets no strip; a frame too small
+or too narrow for a readable one gets none either, for the same reason a frame that scaled
+away is not drawn."
+  (destructuring-bind (x y width height) rect
+    (let ((count (length clients))
+          (strip (min +overview-tab-height+ (floor height 3))))
+      (when (and (> count 1) (>= strip 4) (>= width (* 2 count)))
+        (loop for client in clients
+              for index from 0
+              for left = (+ x (floor (* index width) count))
+              for right = (+ x (floor (* (1+ index) width) count))
+              collect (list :client client
+                            :rect (list left (+ y (- height strip))
+                                        (max 1 (1- (- right left))) strip)
+                            :shown (eq client shown)))))))
+
 (defun overview-tile-frames (region content rects)
   "The frames of RECTS placed inside CONTENT, one plist per frame.
 
@@ -200,11 +242,14 @@ group."
             when (and (>= width +overview-minimum-frame-size+)
                       (>= height +overview-minimum-frame-size+))
               collect (let* ((rect (list x y width height))
-                             (clients (remove-if-not #'live-window-p (frame-stack frame))))
+                             (clients (remove-if-not #'live-window-p (frame-stack frame)))
+                             (shown (frame-shown-client frame)))
                         (list :frame frame
                               :rect rect
                               :clients clients
-                              :shown (frame-shown-client frame)
+                              :shown shown
+                              :title (overview-frame-title shown)
+                              :tabs (overview-tab-rects rect clients shown)
                               :close (and clients (overview-close-rect rect))))))))
 
 (defun overview-tile (output region group rect index multiple-output-p)
@@ -269,19 +314,22 @@ keeps an overview from disagreeing with the screen (D146)."
 It exists only while the overview is up, and hiding it removes the nodes it added.  The
 compositor holds it in COMPOSITOR-OVERVIEW and nothing else does.  POINTER is the press
 in progress, as a plist of where it started, what it started on, and whether it has
-moved far enough to be a drag."
+moved far enough to be a drag.  GHOST is the footprint a drag carries under the pointer."
   (compositor nil :read-only t)
   (layout nil :read-only t)
   (index 0)
   (highlight nil)
   (drop nil)
+  (ghost nil)
   (pointer nil))
 
 ;; A DEFSTRUCT has no per-slot documentation, so the accessors' docstrings are attached here.
 (setf (documentation 'overview-view-index 'function)
       "The entry the overview's ring is on, as an index into its layout's entries."
       (documentation 'overview-view-layout 'function)
-      "The grid the view drew: its tiles, each holding the entries it stands for.")
+      "The grid the view drew: its tiles, each holding the entries it stands for."
+      (documentation 'overview-view-ghost 'function)
+      "The footprint node a drag carries under the pointer, hidden when nothing is dragged.")
 
 (defun overview-view-selected (view)
   "The entry the overview's ring is on, or NIL when there is nothing to choose."
@@ -331,6 +379,43 @@ picture an empty frame has."
                                                inner-width inner-height)
                :x (+ x border) :y (+ y border)))))))))
 
+(defun overview-add-tabs (scene frame)
+  "Draw FRAME's tab strip, and return the number of tabs drawn.
+
+The shown tab is the highlight colour, so the picture above it is the tab it names; the
+others are the frame's own colour, which is what makes them read as tabs rather than as
+part of the picture."
+  (let ((tabs (getf frame :tabs)))
+    (dolist (tab tabs)
+      (overview-add-rect scene (getf tab :rect)
+                         (if (getf tab :shown)
+                             +overview-highlight-colour+
+                             +overview-frame-colour+)))
+    (length tabs)))
+
+(defun overview-add-frame-title (scene frame)
+  "Put FRAME's title where it can be read: in its tabs, or over a single window's picture.
+
+A stacked frame names each tab, because that is what makes the strip a list of choices; a
+frame with one window puts the window's title at the top-left, over the picture.  Too little
+room means no title, since an ellipsis is not a name."
+  (let ((rect (getf frame :rect))
+        (tabs (getf frame :tabs)))
+    (destructuring-bind (x y width height) rect
+      (if tabs
+          (dolist (tab tabs)
+            (destructuring-bind (tab-x tab-y tab-width tab-height) (getf tab :rect)
+              (when (>= tab-height +overview-tab-height+)
+                (overview-add-label scene
+                                    (or (overview-frame-title (getf tab :client)) "")
+                                    (+ tab-x 2) (+ tab-y 1) (max 1 (- tab-width 4))
+                                    +overview-frame-title-colour+))))
+          (when (and (>= width 24) (>= height 16))
+            (overview-add-label scene (or (getf frame :title) "")
+                                (+ x 3) (+ y 2) (- width 6)
+                                +overview-frame-title-colour+)))))
+  frame)
+
 (defun overview-draw (view)
   "Create VIEW's overlay nodes and return VIEW.
 
@@ -364,9 +449,16 @@ would change the draw list's order, and a changed order is a full repaint by def
         (let ((rect (getf frame :rect)))
           (overview-add-rect scene rect +overview-frame-colour+)
           (overview-add-picture scene compositor frame rect)
+          (overview-add-tabs scene frame)
+          (overview-add-frame-title scene frame)
           (let ((close (getf frame :close)))
             (when close
               (overview-add-rect scene close +overview-close-colour+))))))
+    ;; The ghost goes over the pictures: it is the thing in the hand, and a footprint under
+    ;; a picture would be the one node a drag could not show.
+    (setf (overview-view-ghost view)
+          (overview-add-rect scene (list 0 0 1 1) +overview-ghost-colour+))
+    (setf (scene:node-visible-p (overview-view-ghost view)) nil)
     (cf:request-frame compositor)
     view))
 
@@ -411,10 +503,11 @@ selection and the drop target shows both rings instead of one ring drawn twice."
 (defun overview-hit (view x y)
   "What (X, Y) is over in VIEW, as a plist, or NIL when it is the background.
 
-The plist's :KIND is :CLOSE (with :ENTRY), :CLIENT (with :ENTRY), :FRAME (with :TILE and
-:FRAME) or :TILE (with :TILE).  A close box is asked first because it is smaller than the
-picture it sits on; a frame with a client is an entry; an empty frame is a drop target and
-chooses its group."
+The plist's :KIND is :CLOSE (with :ENTRY), :TAB (with :ENTRY and :RECT), :CLIENT (with
+:ENTRY), :FRAME (with :TILE and :FRAME) or :TILE (with :TILE).  A close box is asked first
+because it is smaller than the picture it sits on; a tab after it, because the strip is a
+row of small choices; a frame with a client is an entry; an empty frame is a drop target
+and chooses its group."
   (dolist (tile (getf (overview-view-layout view) :tiles))
     (destructuring-bind (tile-x tile-y tile-width tile-height) (getf tile :rect)
       (when (and (<= tile-x x (+ tile-x tile-width))
@@ -432,6 +525,17 @@ chooses its group."
                                    :key (lambda (entry) (getf entry :frame))
                                    :test #'eq)
                       :rect (getf frame :rect))))))
+        (dolist (frame (getf tile :frames))
+          (dolist (tab (getf frame :tabs))
+            (destructuring-bind (tab-x tab-y tab-width tab-height) (getf tab :rect)
+              (when (and (<= tab-x x (+ tab-x tab-width))
+                         (<= tab-y y (+ tab-y tab-height)))
+                (return-from overview-hit
+                  (list :kind :tab :tile tile :frame (getf frame :frame)
+                        :entry (find (getf tab :client) (getf tile :entries)
+                                     :key (lambda (entry) (getf entry :client))
+                                     :test #'eq)
+                        :rect (getf tab :rect)))))))
         (dolist (frame (getf tile :frames))
           (destructuring-bind (frame-x frame-y frame-width frame-height) (getf frame :rect)
             (when (and (<= frame-x x (+ frame-x frame-width))
@@ -555,13 +659,13 @@ still on screen behind it."
     (when entry
       (overview-choose-entry (overview-view-compositor view) entry))))
 
-(defun overview-close-entry (compositor entry)
-  "Ask ENTRY's client to close and take the overview away, returning the client or NIL.
+(defun overview-close-entry (entry)
+  "Ask ENTRY's client to close; the overview stays up and follows it when it goes.
 
-The overview goes with the window because the pictures in it are snapshots of the windows
-that were there when it opened: a window removed behind a picture would leave the picture
-lying about what the group holds."
-  (overview-hide compositor)
+The request is a protocol close, so the client decides and the window leaves its group
+when it unmaps.  The picture is drawn from a snapshot, so it stays until the window has
+gone; WORKSPACE-REMOVE-WINDOW refreshes the overview then, which is why nothing is hidden
+here.  Returns the client, or NIL when it was already gone."
   (overview-close (overview-entry-of entry)))
 
 (defun overview-drop (compositor entry target)
@@ -585,10 +689,13 @@ client, or NIL when it has gone."
   "Begin a click or a drag at (X, Y), or close a window when the press is on its close box."
   (let ((hit (overview-hit view x y)))
     (if (eq (getf hit :kind) :close)
-        (overview-close-entry compositor (getf hit :entry))
+        (overview-close-entry (getf hit :entry))
         (progn
           (setf (overview-view-pointer view)
-                (list :x x :y y :hit hit :entry (getf hit :entry) :moved nil))
+                (let ((rect (getf hit :rect)))
+                  (list :x x :y y :hit hit :entry (getf hit :entry) :moved nil
+                        :grab-x (and rect (- x (first rect)))
+                        :grab-y (and rect (- y (second rect))))))
           ;; The ring follows the press, so the picture under the hand is the picture a
           ;; release would choose.
           (when (getf hit :entry)
@@ -608,8 +715,28 @@ client, or NIL when it has gone."
           (setf (getf pointer :moved) t)))
       (when (getf pointer :moved)
         (overview-show-drop view (and (getf pointer :entry)
-                                      (overview-frame-at view x y))))
+                                      (overview-frame-at view x y)))
+        (overview-show-ghost view (getf pointer :entry) x y
+                             (getf pointer :grab-x) (getf pointer :grab-y)))
       (setf (overview-view-pointer view) pointer))))
+
+(defun overview-show-ghost (view entry x y grab-x grab-y)
+  "Put the ghost of the window ENTRY describes under the pointer, or hide it.
+
+GRAB-X and GRAB-Y are where the press landed inside the entry's picture, so the ghost is
+held where the hand took it rather than jumping its top-left corner under the pointer.  The
+ghost keeps the entry's scaled size and follows the pointer; a drag holds the footprint of a
+window, not a second copy of its pixels (D206)."
+  (let ((node (overview-view-ghost view))
+        (rect (and entry (getf entry :rect))))
+    (when node
+      (if rect
+          (progn
+            (scene:set-node-position node (- x (or grab-x 0)) (- y (or grab-y 0)))
+            (scene:set-node-size node (third rect) (fourth rect))
+            (setf (scene:node-visible-p node) t))
+          (setf (scene:node-visible-p node) nil)))
+    view))
 
 (defun overview-release (compositor view x y)
   "Finish the press: choose what was clicked, drop what was dragged, or close on the background."
@@ -619,13 +746,14 @@ client, or NIL when it has gone."
          (target (and (getf pointer :moved) (overview-frame-at view x y))))
     (setf (overview-view-pointer view) nil)
     (overview-show-drop view nil)
+    (overview-show-ghost view nil 0 0 nil nil)
     (cond
       ((null pointer) nil)
       ((getf pointer :moved)
        (when target (overview-drop compositor entry target)))
       ((null hit) (overview-hide compositor))
       (t (case (getf hit :kind)
-           (:client (overview-choose-entry compositor entry))
+           ((:client :tab) (overview-choose-entry compositor entry))
            (:frame (overview-choose-frame compositor view (getf hit :tile) (getf hit :frame)))
            (:tile (overview-hide compositor)
                   (switch-workspace (getf (getf hit :tile) :group)
@@ -672,7 +800,7 @@ walk through every window of the current one."
           ((string-equal name "Return") (overview-choose view))
           ((string-equal name "c")
            (let ((entry (overview-view-selected view)))
-             (when entry (overview-close-entry compositor entry))))
+             (when entry (overview-close-entry entry))))
           ((string-equal name "Escape") (overview-hide compositor))
           (t nil)))))
   t)
@@ -711,6 +839,34 @@ was, except for whatever the person chose on the way out."
       (scene:scene-clear-overlay (cf:compositor-scene compositor))
       (cf:request-frame compositor)
       t)))
+
+(defun overview-refresh (&optional (compositor *compositor*))
+  "Rebuild COMPOSITOR's overview from the model, keeping the ring where it can.
+
+Called when a window leaves while the overview is up: the tiles are computed from the model
+but the pictures are snapshots, so a refresh is the only way a picture of a closed window
+can go.  The ring stays on the client it was on, or on the same position when that client
+has gone; a press in flight is dropped, because the rectangles it started on belong to the
+old grid.  Returns the new view, or NIL when no overview was up."
+  (let ((view (and compositor (compositor-overview compositor))))
+    (when view
+      (let* ((selected (overview-view-selected view))
+             (client (and selected (getf selected :client)))
+             (index (overview-view-index view))
+             (layout (overview-layout compositor))
+             (entries (getf layout :entries))
+             (fresh (make-overview-view compositor layout)))
+        (setf (compositor-overview compositor) fresh)
+        (overview-draw fresh)
+        (let ((where (or (and client
+                              (position client entries
+                                        :key (lambda (entry) (getf entry :client))
+                                        :test #'eq))
+                         (and entries (min index (1- (length entries)))))))
+          (if (and where (>= where 0))
+              (overview-select-index fresh where)
+              (overview-move-highlight fresh)))
+        fresh))))
 
 (defun overview-toggle (&optional (compositor *compositor*))
   "Show COMPOSITOR's overview, or hide it when it is up, and return the view or NIL.
