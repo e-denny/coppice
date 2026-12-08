@@ -2044,6 +2044,94 @@ WIDTH and HEIGHT are the size the client asks for."
       (ok (equal '(76 0 240 150) (coppice:frame-rect frame))
           "and a resize binding grows the edge it names"))))
 
+(defun launch-another-floating-window (compositor &key (width 200) (height 150))
+  "Launch a window the rules float and return the frame made for it.
+
+LAUNCH-A-FLOATING-WINDOW answers the group's first floating frame, which is what a test
+with one window wants; a test with a neighbour needs the frame the new window got."
+  (let ((count (length (coppice:workspace-floating-frames
+                        (coppice:current-workspace compositor)))))
+    (fake-window compositor :app-id "dialog" :width width :height height)
+    (nth count (coppice:workspace-floating-frames
+                (coppice:current-workspace compositor)))))
+
+;;; ---------------------------------------------------------------------------
+;;; The lines a nudge may land on
+;;
+;; The region's edge is one line; another window is two more -- flush against it, or in
+;; line with it -- and a grid is what a binding adds when it names one.  A window's edge
+;; beats the grid, because the window is what the person is looking at.
+
+(deftest a-nudge-lands-flush-against-another-window
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (let ((neighbour (launch-another-floating-window compositor)))
+      (setf (coppice:frame-rect neighbour) '(400 100 200 150))
+      (let ((moving (launch-another-floating-window compositor)))
+        (setf (coppice:frame-rect moving) '(0 0 200 150))
+        (ok (equal '(200 0 200 150)
+                   (coppice:move-floating :right :step 195 :compositor compositor))
+            "five pixels short of the neighbour's left edge is that edge")
+        (ok (equal '(200 0 200 150) (coppice:frame-rect moving))
+            "and the rectangle the frame keeps is the snapped one")
+        (ok (equal '(200 40 200 150)
+                   (coppice:move-floating :down :step 40 :compositor compositor))
+            "a step that reaches no line is just a step")))))
+
+(deftest a-nudge-lines-up-with-another-window-s-edge
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (let ((narrow (launch-another-floating-window compositor :width 100)))
+      (setf (coppice:frame-rect narrow) '(400 0 100 150))
+      (let ((moving (launch-another-floating-window compositor)))
+        (setf (coppice:frame-rect moving) '(0 0 200 150))
+        (ok (equal '(300 0 200 150)
+                   (coppice:move-floating :right :step 295 :compositor compositor))
+            "the moving window's right edge lines up with the narrow one's right")))))
+
+(deftest a-nudge-lands-on-a-grid-when-the-binding-asks-for-one
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (let ((neighbour (launch-another-floating-window compositor)))
+      ;; A neighbour is present from the start, so the checks read the same way they do
+      ;; with one: far away it offers no line within reach, and it is moved into reach
+      ;; for the one check that is about which line wins.
+      (setf (coppice:frame-rect neighbour) '(600 400 100 150))
+      (let ((frame (launch-another-floating-window compositor)))
+        (setf (coppice:frame-rect frame) '(0 0 200 150))
+        (ok (equal '(13 0 200 150)
+                   (coppice:move-floating :right :step 13 :compositor compositor))
+            "with no grid a nudge is exactly the step")
+        (setf (coppice:frame-rect frame) '(0 0 200 150))
+        (ok (equal '(8 0 200 150)
+                   (coppice:move-floating :right :step 13 :grid 16
+                                          :compositor compositor))
+            "with a grid the edge lands on the nearest line")
+        (setf (coppice:frame-rect neighbour) '(216 0 100 150))
+        (ok (equal '(16 0 200 150)
+                   (coppice:move-floating :right :step 8 :grid 16
+                                          :compositor compositor))
+            "a neighbour's edge beats a grid line that is further away")
+        (setf (coppice:frame-rect neighbour) '(600 400 100 150))
+        (setf (coppice:frame-rect frame) '(0 0 200 150))
+        (ok (equal '(0 0 208 150)
+                   (coppice:resize-floating :right :step 10 :grid 16
+                                            :compositor compositor))
+            "a resize lands its moving edge on the grid too")))))
+
+(deftest a-resize-lands-flush-against-another-window
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (let ((neighbour (launch-another-floating-window compositor)))
+      (setf (coppice:frame-rect neighbour) '(400 0 200 150))
+      (let ((moving (launch-another-floating-window compositor)))
+        (setf (coppice:frame-rect moving) '(0 0 200 150))
+        (ok (equal '(0 0 400 150)
+                   (coppice:resize-floating :right :step 195 :compositor compositor))
+            "a right edge five pixels short of a neighbour's left lands on it")
+        (ok (equal '(400 0 200 150) (coppice:frame-rect neighbour))
+            "and the neighbour itself did not move")))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; What the pointer looks like
 ;;; ---------------------------------------------------------------------------

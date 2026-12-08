@@ -805,12 +805,15 @@ The keyboard does the same two things, with the drag's own arithmetic.  `move-fl
 `resize-floating` act on the focused window when it is floating: a move translates it, and a
 resize moves the edge the direction names (`:up` is the top edge) while the opposite edges stay
 put, so a negative step pulls that edge in.  The step is eight pixels by default -- the distance
-at which the pointer would be said to be on the edge -- and a nudge that brings an edge within
-that distance of the region's edge, moving towards it, lands flush against it, so one press
-reaches the edge without counting pixels.  `:step` names the distance, `:snap nil` moves by
-exactly the step every time, and a tiled window is left alone rather than refused, so the same
-keys are harmless in a group of tiles.  A pointer drag does not snap: a continuous gesture that
-jumps fights the hand, while a discrete one that lands helps it (D160).
+at which the pointer would be said to be on the edge -- and a nudge that brings the moving
+edge within that distance of the region's edge, another window's edge or a grid line lands
+on it while moving towards it: the edge ends flush against a neighbour, in line with one, or
+on the grid, so one press reaches the line without counting pixels.  A window's edge and the
+region's edge win over the grid, so a window that has a neighbour to line up with does that
+first.  `:grid` names the grid's step, `:step` the distance, and `:snap nil` moves by exactly
+the step every time.  A tiled window is left alone rather than refused, so the same keys are
+harmless in a group of tiles.  A pointer drag does not snap: a continuous gesture that jumps
+fights the hand, while a discrete one that lands helps it (D160, D202).
 
 ```lisp
 (bind "Super+Escape" (end-grab))   ; the drag's own way out; not bound by default
@@ -822,8 +825,9 @@ A binding names a command and its arguments, positionally and by keyword:
 group and a step are how a key says where and how much: `(switch-workspace "code" :region
 :left)` shows a group on the side of a split a binding names, and
 `(adjust-master-ratio -0.05)` or `(resize-column 40)` move a divider's value by a step,
-clamped to the range the layout accepts, and `(move-floating :left :step 24)` or
-`(resize-floating :right :snap nil)` nudge a floating window (D160).  The commands a binding may call are `quit`,
+clamped to the range the layout accepts, and `(move-floating :left :step 24)`,
+`(resize-floating :right :snap nil)` or `(move-floating :left :grid 16)` nudge a floating
+window (D160, D202).  The commands a binding may call are `quit`,
 `switch-workspace`, `focus-next-window`, `focus-previous-window`, `focus-window`,
 `move-window`, `move-window-to-workspace`, `create-workspace`, `delete-workspace`,
 `set-layout`, `cycle-layout`, `rotate-frame`, `split-region`, `resize-column`,
@@ -874,6 +878,8 @@ half of one.
 | `Super+Left` `Down` `Up` `Right`, `Super+h` `j` `k` `l` | `(focus-window :direction ...)` | focus the window that way on screen |
 | `Super+Tab` / `Super+Shift+Tab` | `focus-next-window` / `focus-previous-window` | walk the group's windows in layout order; on a frame's tabs, that cycles them |
 | `Super+Shift+Left` `Down` `Up` `Right`, `Super+Shift+h` `j` `k` `l` | `(move-window :direction ...)` | swap the focused window's frame with its neighbour that way |
+| `Super+Alt+Left` `Right` `Up` `Down` | `(move-floating :direction ...)` | nudge the focused floating window; a nudge that reaches another window's edge or the region's edge lands on it |
+| `Super+Alt+Shift+Left` `Right` `Up` `Down` | `(resize-floating :direction ...)` | resize the focused floating window from that edge, with the same snapping |
 | `Super+1` ... `Super+9` | `(show-group "N")` | show workspace (or tag) N |
 | `Super+Shift+1` ... `Super+9` | `(move-to-group "N")` | file the focused window there; in a tag region it adds a tag |
 | `Super+bracketleft` / `Super+bracketright` | `(switch-workspace :previous)` / `:next` | step a group, wrapping |
@@ -903,9 +909,8 @@ The digits are tolerant on purpose: the number of groups is a command-line choic
 nothing when the session has fewer.  A session that starts with fewer groups therefore
 starts -- a shipped file that refused to load because group 9 was missing would be a worse
 default than a key that does nothing.  `Super+Shift+n` also replaces the built-in
-unminimize binding, which the file moves to `Super+Shift+m`; a floating window is nudged
-with `move-floating` from a file's own binding, since eight keys already cover the tiled
-case.
+unminimize binding, which the file moves to `Super+Shift+m`; Super and Alt together are left
+for a floating window, because Super with an arrow already moves the tiled one.
 
 What exists today (D142-D162): the model, the commands and the configuration.  `(screens)`,
 `(workspaces)`, `(overview)`, `(overview-frames)`, `(split-region ...)`,
@@ -919,8 +924,8 @@ registry as a `(layout ...)` type, the `region`, `split`, `group`, `output` and 
 sections that build and populate the tree, the pointer drag of a region split's line and of a group's lines
 under dwindle, master/stack and scrolling, the bindings that name a region, a group or a step
 (D150-D154), the floating frame, the rules that fill it, the drag that moves and resizes
-it (D156-D158), the keys that nudge and resize it with snapping to the region's edge
-(D160), and the overview, drawn as a grid of every group with pictures and drop targets and
+it (D156-D158), the keys that nudge and resize it with snapping to the region's edge,
+another window's edge or a grid (D160, D202), and the overview, drawn as a grid of every group with pictures and drop targets and
 chosen by keys, click, drag or a close box (D161), and a tree per output, named after the
 connector the session programmed, with an unnamed output left on a one-region screen (D162).
 `(add-output :name "HDMI-A-1" ...)` gives a running session another output -- a framework
@@ -934,9 +939,9 @@ added with the tree the file describes for it, a vanished one is removed with it
 filed onto the first screen, and the remaining screens are laid out again (D192).
 What does not: a themed cursor or `cursor-shape-v1`, so
 a client cannot ask for an arrow of its own, a way to name a client or an overview entry, so
-the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), snapping to another
-window's edge or to a grid, a default key for nudging a floating window (the shipped map
-is the tiled one), a
+the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), a
+snap while a pointer drag is in flight (a continuous gesture that jumps fights the hand, so
+snapping is what a key press does), a
 tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame, an
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, `:reapply`,

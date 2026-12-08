@@ -624,7 +624,10 @@ Layouts
       take a direction, a pixel step and whether to snap, and act on the focused window when
       it is floating; an edge that comes within the pointer's own tolerance of the region's
       edge lands flush against it (D160)
-- [ ] snapping a floating window to another window's edge or to a grid, and a default key
+- [x] snapping a floating window to another window's edge or to a grid: a nudge lands flush
+      against a neighbour, in line with one, or on the grid a binding names with `:grid`, and
+      a window's edge beats the grid; the shipped map binds Super+Alt and an arrow to the
+      nudge and Shift with it to the resize (D202)
 - [ ] move/resize/swap/focus bindings
 - [x] per-group layout on top of the region's: a group carries its own rule, and a
       `(workspace-layout ...)` by group name reaches both sides of a split; group names and

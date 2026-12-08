@@ -776,6 +776,10 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
       "a nudge needs only the direction")
   (ok (parse-text "(bind \"Super+Right\" (resize-floating :right :step 32 :snap nil))")
       "the step and whether it snaps are the two options")
+  (ok (parse-text "(bind \"Super+Right\" (move-floating :right :grid 16))")
+      "and a grid line the edge may land on")
+  (ok (parse-text "(bind \"Super+Right\" (move-floating :right :grid nil))")
+      "a grid of nil is how a file says the same thing as leaving it out")
   (check-fails "(bind \"Super+Left\" (move-floating :sideways))" :hint ":LEFT")
   (let ((condition (check-fails "(bind \"Super+Left\" (move-floating :left :step 0))")))
     (ok (search "pixels" (or (coppice:config-error-expected condition) "")
@@ -783,6 +787,9 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
         "a step of zero would be a key that does nothing"))
   (check-fails "(bind \"Super+Left\" (move-floating :left :step 2.5))")
   (check-fails "(bind \"Super+Left\" (move-floating :left :snap :sometimes))")
+  (check-fails "(bind \"Super+Left\" (move-floating :left :grid 0))")
+  (check-fails "(bind \"Super+Left\" (move-floating :left :grid -16))")
+  (check-fails "(bind \"Super+Left\" (move-floating :left :grid 16.5))")
   (check-fails "(bind \"Super+Left\" (resize-floating :left :steps 8))" :hint "STEP"))
 
 (deftest a-binding-switches-the-group-of-the-region-it-names

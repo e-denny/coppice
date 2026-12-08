@@ -428,10 +428,10 @@ does not matter; the last name in a key specification is the key itself.")
     ("END-GRAB" :function coppice:end-grab :arguments () :keys ())
     ("MOVE-FLOATING" :function coppice:move-floating
      :arguments (move-direction)
-     :keys ((:step . pixels) (:snap . boolean)))
+     :keys ((:step . pixels) (:snap . boolean) (:grid . grid)))
     ("RESIZE-FLOATING" :function coppice:resize-floating
      :arguments (move-direction)
-     :keys ((:step . pixels) (:snap . boolean)))
+     :keys ((:step . pixels) (:snap . boolean) (:grid . grid)))
     ("OVERVIEW-TOGGLE" :function coppice:overview-toggle :arguments () :keys ())
     ("LOCK" :function coppice:lock-now :arguments () :keys ())
     ("TOGGLE-MAXIMIZED" :function coppice:toggle-maximized-window
@@ -973,6 +973,15 @@ was found, and FILE and LINE locate it for the report."
                               key section value)
                       :file file :line line
                       :expected "a step in pixels, such as 8 or -8" :got value))
+       value)
+      (grid
+       (unless (or (null value)
+                   (and (integerp value) (plusp value) (<= value 4096)))
+         (config-fail (format nil "~A ~A must be a whole number of pixels from 1 to 4096, or nil, not ~S"
+                              key section value)
+                      :file file :line line
+                      :expected "a grid step in pixels, such as 16, or nil for no grid"
+                      :got value))
        value)
       (split-direction
        (let ((keyword (and (name-string value)

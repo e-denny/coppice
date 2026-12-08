@@ -851,6 +851,7 @@ the tests can observe what the advice does to its call and its result."
     (let* ((config (coppice.init:load-config (coppice:system-config-file)))
            (bindings (coppice:config-bindings config))
            (mod4 input:+modifier-mod4+)
+           (mod1 input:+modifier-mod1+)
            (shift input:+modifier-shift+))
       ;; The recorded action is the form as read in COPPICE-USER, so its head is compared
       ;; by name: the file writes (focus-window :direction :left).
@@ -867,6 +868,11 @@ the tests can observe what the advice does to its call and its result."
             "an arrow focuses the window that way")
         (ok (equal '("MOVE-WINDOW" :direction :left) (action "Left" (logior mod4 shift)))
             "and shift with it moves this window there")
+        (ok (equal '("MOVE-FLOATING" :left) (action "Left" (logior mod4 mod1)))
+            "Super and Alt nudge a floating window instead")
+        (ok (equal '("RESIZE-FLOATING" :left)
+                   (action "Left" (logior mod4 mod1 shift)))
+            "and with shift resizes from that edge")
         (ok (equal '("FOCUS-WINDOW" :direction :right) (action "l"))
             "the vim row does the same")
         (ok (equal '("MOVE-WINDOW" :direction :up) (action "k" (logior mod4 shift)))

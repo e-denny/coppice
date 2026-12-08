@@ -150,6 +150,20 @@
 (bind "Super+Ctrl+h" (adjust-master-ratio -0.05))
 (bind "Super+Ctrl+l" (adjust-master-ratio 0.05))
 
+;;; A floating window, nudged by key: Super+Alt and an arrow moves the focused one eight
+;;; pixels, and Shift with those resizes from that edge.  A nudge that reaches the
+;;; region's edge or another window's edge lands on it, so a small window is put
+;;; against a neighbour without counting pixels; a binding that wants a grid too says
+;;; :grid, as (move-floating :left :grid 16) does.
+(bind "Super+Alt+Left"  (move-floating :left))
+(bind "Super+Alt+Right" (move-floating :right))
+(bind "Super+Alt+Up"    (move-floating :up))
+(bind "Super+Alt+Down"  (move-floating :down))
+(bind "Super+Alt+Shift+Left"  (resize-floating :left))
+(bind "Super+Alt+Shift+Right" (resize-floating :right))
+(bind "Super+Alt+Shift+Up"    (resize-floating :up))
+(bind "Super+Alt+Shift+Down"  (resize-floating :down))
+
 ;;; A modifier and the wheel are keys too: one gesture moves one group, whether it is a
 ;;; notch of a wheel or a flick on a touchpad, and an ordinary scroll still goes to the
 ;;; window under the pointer.  ScrollLeft and ScrollRight are the horizontal axis.
