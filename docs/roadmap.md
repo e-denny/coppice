@@ -628,7 +628,11 @@ Layouts
       against a neighbour, in line with one, or on the grid a binding names with `:grid`, and
       a window's edge beats the grid; the shipped map binds Super+Alt and an arrow to the
       nudge and Shift with it to the resize (D202)
-- [ ] move/resize/swap/focus bindings
+- [x] move, resize, swap and focus bindings: Super with an arrow or the vim row focuses,
+      Super+Shift swaps the focused frame with that neighbour, Super+Ctrl+h/l moves the
+      divider and Super+r steps a scrolling column's extent, and Super+Alt nudges or
+      resizes a floating window; a dwindle frame split's ratio has no command to bind
+      (D191, D196, D202, D203)
 - [x] per-group layout on top of the region's: a group carries its own rule, and a
       `(workspace-layout ...)` by group name reaches both sides of a split; group names and
       switching (D148, D149)
