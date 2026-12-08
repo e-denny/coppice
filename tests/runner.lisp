@@ -71,7 +71,8 @@
     wayland.test.tinywl
     wayland.test.coppice
     wayland.test.windows
-    wayland.test.config)
+    wayland.test.config
+    wayland.test.eval-channel)
   "The test packages, in dependency order.  Each names one file's suite.")
 
 (defun suite-result (suite style)

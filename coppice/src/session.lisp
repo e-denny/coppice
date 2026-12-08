@@ -32,7 +32,11 @@
    ;; does not move often enough to be worth an inventory per cycle.
    (connector-poll-at :initform nil :accessor session-connector-poll-at)
    (seat :initarg :seat :initform nil :reader session-seat)
-   (input :initarg :input :initform nil :reader session-input))
+   (input :initarg :input :initform nil :reader session-input)
+   ;; The opt-in eval socket (docs/config-and-control.md §2.2), or NIL.  It belongs to
+   ;; the session rather than the compositor because it is a thing the session opened and
+   ;; must give back, like a seat or a parent connection.
+   (eval-channel :initform nil :accessor session-eval-channel))
   (:documentation
    "A running coppice: its compositor and the backend behind it.
 
@@ -405,7 +409,10 @@ draw into -- and waits for its own socket instead of taking another screen's."
                    (renderer nil)
                    (gl nil)
                    (state-file :default)
-                   (config-path :default))
+                   (config-path :default)
+                   (eval-socket nil)
+                   (eval-read-only nil)
+                   (eval-deadline 5.0))
   "Start coppice and return its SESSION.
 
 MODE is :HEADLESS (the default), :NESTED or :DRM.  WIDTH and HEIGHT are the output's
@@ -440,6 +447,11 @@ wants.  CONFIG-PATH is the configuration file and defaults to DEFAULT-CONFIG-FIL
 missing default file means the built-in defaults, while a named file that does not
 exist or does not validate is an error before any session is created.  NIL starts a
 session with no configuration file at all.
+
+EVAL-SOCKET turns on the eval channel: T takes the default path beside the Wayland
+socket, a string names one, and NIL leaves the channel closed.  EVAL-READ-ONLY refuses
+forms that name a command or a definition, and EVAL-DEADLINE is the wall-clock bound on
+one form in seconds.
 
 Signals an error, after tearing down anything it had already opened, when the parent
 is missing, the seat is refused, or the screen cannot be programmed."
@@ -586,6 +598,12 @@ is missing, the seat is refused, or the screen cannot be programmed."
       ;; a hook that maps a window or reads a workspace should see both.
       (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
       (install-config-watch session)
+      (when eval-socket
+        (setf (session-eval-channel session)
+              (start-eval-channel session
+                                  :path (and (stringp eval-socket) eval-socket)
+                                  :read-only eval-read-only
+                                  :deadline eval-deadline)))
       session)))
 
 (defun advance (session &key (timeout 0.05))
@@ -654,6 +672,7 @@ twice finds the work already done."
           (seat (session-seat session))
           (nested (session-nested session)))
       (ignore-errors (save-state compositor))
+      (ignore-errors (stop-eval-channel (session-eval-channel session)))
       (stop-config-watch session)
       (stop-logind-monitor compositor)
       (when input

@@ -961,6 +961,15 @@ Returns two values: the octet count and EOF-P, as READ-INTO-POINTER does."
   (cffi:with-pointer-to-vector-data (data octets)
     (read-into-pointer fd (cffi:inc-pointer data start) (- end start))))
 
+(defun write-octets (fd octets &key (start 0) (end (length octets)))
+  "Write OCTETS[START:END] to FD and return the octets written.
+
+Zero means EAGAIN, and a short write means the rest is still the caller's to send; EINTR
+is retried and any other failure signals IO-ERROR, as WRITE-FROM-POINTER does.  OCTETS
+must be a simple array, because the pointer handed to write(2) is the vector's own."
+  (cffi:with-pointer-to-vector-data (data octets)
+    (write-from-pointer fd (cffi:inc-pointer data start) (- end start))))
+
 (defun write-from-pointer (fd pointer length)
   "Write LENGTH octets from POINTER to FD and return the octets written.
 

@@ -57,8 +57,8 @@ inspect the scene tree, redefine a layout function, look at a client's surface s
 bug in a running session.
 
 ```lisp
-(coppice:windows)                     ; list of window objects
-(mapcar #'coppice:window-title *)     ; CLOS readers, not string keys
+(coppice:workspaces)                          ; the groups of the focused output
+(mapcar #'coppice:workspace-name *)           ; CLOS readers, not string keys
 (describe (coppice:focused-window))
 (coppice:reload-config)
 ```
@@ -66,44 +66,66 @@ bug in a running session.
 Discipline (because a compositor is a real-time-ish server):
 
 - Evaluations run **between dispatches**, not inside a protocol handler (D9).
-- Long work uses `(coppice:defer (lambda () …))`, which runs it on a worker and returns
-  immediately, rather than blocking the loop.
-- The debugger is available to a human who asked for it, and the watchdog logs when a cycle
-  is late. Sitting in a debugger prompt stops all clients — that is a property of the
-  architecture, not a bug, and it is why the eval channel below never enters one.
+- Long work is posted to the reactor (`reactor:post`), which runs it at the top of a
+  cycle and returns immediately, rather than blocking the loop.
+- The debugger is available to a human who asked for it.  Sitting in a debugger prompt stops
+  all clients — that is a property of the architecture, not a bug, and it is why the eval
+  channel below never enters one.
 
 ### 2.2 The eval channel (scripts, tools, tests)
 
-A Unix socket in `$XDG_RUNTIME_DIR` that reads s-expressions and returns the values of the
-evaluations:
+A Unix socket that reads s-expressions and returns the values of the evaluations.  It is
+opt-in: `coppice --eval-socket [PATH]` opens it, and with no path it is
+`$COPPICE_SOCKET` or `coppice-eval.sock` beside the Wayland socket.
 
 ```sh
-$ printf '(coppice:focus :direction :down)' | socat - UNIX-CONNECT:$COPPICE_SOCKET
+$ printf '(coppice:focus-window :direction :down)' | socat - UNIX-CONNECT:$COPPICE_SOCKET
 NIL
 
 $ printf '(mapcar (function coppice:workspace-name) (coppice:workspaces))' | socat - UNIX-CONNECT:$COPPICE_SOCKET
 ("1" "2" "3")
 
-$ printf '(coppice:dispatch :spawn "kitty")' | socat - UNIX-CONNECT:$COPPICE_SOCKET
-;;; error: no such command: :spwan
+$ printf '(coppice:switch-workspace "12")' | socat - UNIX-CONNECT:$COPPICE_SOCKET
+;;; error: no group named "12" in the focused region
 ```
 
-- **Wire format:** forms in, printed values out, one line per form; errors are printed as
-  `;;; error: <condition>` comments so a shell script sees them without a parser. Multi-line
-  forms work because the reader, not a line splitter, delimits them.
-- **Execution:** at the next safe point in the main loop, from the queue, with a wall-clock
-  deadline (default 5 s) that aborts runaway forms. `enqueue` from `coppice` is how a script
-  asks for work that should not block the loop.
-- **No debugger, no thread control, no interruption of live handlers.** Errors are values.
-- **Auth:** socket mode 0600, owned by the compositor's uid, `SO_PEERCRED` matched, optional
-  token file for hosts where `$XDG_RUNTIME_DIR` is shared. Same-uid only.
-- **Logging:** every evaluation logs the peer pid and the form at `:debug`; anything that
-  changes configuration logs at `:info`.
+- **Wire format:** forms in, printed values out; every value of a form is `PRIN1`ed on one
+  line, and several forms in one write are answered in order.  Errors are printed as
+  `;;; error: <condition>` comments so a shell script sees them without a parser.  Multi-line
+  forms and a form split across two reads work because the reader, not a line splitter,
+  delimits them.
+- **Execution:** the read handler only reads.  A form is evaluated from a reactor command, at
+  the top of a cycle where no protocol handler is on the stack (D9), with a wall-clock
+  deadline (`--eval-deadline`, default 5 s) that interrupts a runaway form.  Interrupting Lisp
+  is a blunt instrument: the state the form already changed stands.  The session is otherwise
+  untouched -- the test suite runs `(loop)` past the deadline and then asks for `(+ 2 2)`.
+- **No debugger, no thread control, no interruption of live handlers.**  Errors are values.
+- **Auth:** the socket file is mode 0600 in the per-user runtime directory, and the peer's
+  uid is read with `SO_PEERCRED` and must be this process's; a peer of another uid is
+  logged and closed before it reaches a connection object.  There is no token file: the
+  directory's mode and the uid check are the whole answer, and both are checked.
+- **Read-only (`--eval-read-only`):** a form whose head names a registered command, or is a
+  definition or assignment head (`setf`, `defun`, `load`, …), is refused with
+  `;;; error: the channel is read-only`.  It is a guard against a script that meant to
+  query, not a sandbox: a mutation reached through a function of another name is not seen.
+- **Logging:** every evaluation logs the peer pid and the form at `:debug`, a connection and
+  a refusal at `:debug`/`:warn`, and the channel's opening and closing at `:info`.
+- **Lifetime:** the channel belongs to the session -- `stop` closes its connections and
+  removes the socket file -- and `(coppice:session-eval-channel session)` is the object.
+  A stale socket left by a session that crashed is replaced; one somebody is listening on is
+  refused rather than taken over.
 
 Since the transport is just Lisp text, there is no client library to write or version:
 `socat`, `nc`, `emacsclient --eval`, or a five-line Lisp script all work. There is no
 wrapper program: a script writes `(coppice:focus-window :direction :down)` as one line and
 reads the printed value.
+
+**The human REPL** is separate and equally opt-in: `coppice --slynk [PORT]` starts a SLYNK
+server on 127.0.0.1 (port 4005 by default) and an editor attaches to it.  SLYNK is not a
+dependency of the system -- it is loaded on demand -- so a session that does not ask never
+pays for it, and one that asks on a machine without it logs what to install and keeps
+running.  The two are different contracts: SLYNK is a full Lisp session for a person and its
+debugger is available; the eval channel never enters one.
 
 ### 2.3 Wayland clients (bars, launchers, lockers)
 
@@ -160,15 +182,15 @@ Functions are the API, so the API is discoverable and documented in the ordinary
 Evaluating a form in the compositor is exactly as powerful as running a shell as that user.
 That is the trade: no schema, no sandbox, full power.
 
-- The channel is **opt-in** (`(control :eval-socket t)` in the config) and off in the
-  default config for a new user.
+- The channel is **opt-in** (`--eval-socket` on the command line) and off unless asked
+  for, so a default session has no listener at all.
 - Mode 0600 + peer-credential check means sandboxed applications (Flatpak, etc.), which get
   a private `$XDG_RUNTIME_DIR`, cannot reach it.
-- A read-only mode binds a flag that mutating commands check; it is advisory (documented as
-  such) and exists to protect against accidents, not attackers.
+- `--eval-read-only` refuses a form whose head names a registered command or a definition;
+  it is advisory (documented as such) and exists to protect against accidents, not attackers.
 - The deadline protects the loop from `(loop)`; it cannot make an interrupted mutation safe,
-  so commands are expected to be short, and long work is `defer`red.
-- The watchdog (§2.1) names the offending form when a cycle runs long.
+  so forms are expected to be short.  A form that runs long is interrupted and answered with
+  the error, and the session keeps its state -- including whatever the form had changed.
 
 ## 5. Configuration (D11, D141)
 
@@ -270,9 +292,7 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
 (rule :title "Picture-in-Picture" :workspace "media" :float t)
 (layer-rule :namespace "waybar" :layer :top :output "*" :exclusive t)
 
-(startup "waybar")
-(env "MOZ_ENABLE_WAYLAND" "1")
-(control :eval-socket t :deadline 5)
+(bind "Super+Shift+w" (launch "waybar"))        ; what a session starts is a binding
 ```
 
 The section forms are ordinary functions and macros, so a file may be nothing but them, or

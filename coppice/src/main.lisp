@@ -35,6 +35,11 @@
                         (default $XDG_CONFIG_HOME/coppice/init.lisp)
   --check-config [PATH] validate the configuration (or PATH) and exit; nothing starts
   --debug-config         let a configuration error into the debugger (a terminal)
+  --eval-socket [PATH]  open the eval channel, a 0600 socket that takes Lisp forms
+                        (default COPPICE_SOCKET or coppice-eval.sock beside our socket)
+  --eval-read-only      the eval channel refuses forms that name a command
+  --eval-deadline SECS  how long one form may run (default 5)
+  --slynk [PORT]        start a SLYNK server on 127.0.0.1:PORT (default 4005); needs slynk
   --help                this text
 
 With no mode, coppice nests when WAYLAND_DISPLAY names a live compositor and runs
@@ -142,6 +147,34 @@ for --state-file turns the state file off.  Returns :HELP when --help was given.
                   ;; Set before START, so a failure while reading or evaluating the file
                   ;; reaches the debugger instead of being reported.
                   (setf coppice.init:*debug-config* t))
+                 ((string= argument "--eval-socket")
+                  ;; The value is optional: a path may follow, or nothing and the default.
+                  (let ((next (second rest)))
+                    (if (and next (plusp (length next))
+                             (not (char= #\- (char next 0))))
+                        (progn (setf options (list* :eval-socket next options)) (skip))
+                        (setf options (list* :eval-socket t options)))))
+                 ((string= argument "--eval-read-only")
+                  ;; A guard without a channel is a request for the channel: turn it on.
+                  (unless (getf options :eval-socket)
+                    (setf options (list* :eval-socket t options)))
+                  (setf options (list* :eval-read-only t options)))
+                 ((string= argument "--eval-deadline")
+                  (let ((seconds (let ((*read-eval* nil)) (ignore-errors (read-from-string (value))))))
+                    (unless (and (realp seconds) (plusp seconds))
+                      (error "~A is not a deadline; it must be a positive number of seconds"
+                             (value)))
+                    (setf options (list* :eval-deadline (float seconds 1.0) options)))
+                  (skip))
+                 ((string= argument "--slynk")
+                  (let ((next (second rest))
+                        (port 4005))
+                    (when (and next (plusp (length next))
+                               (not (char= #\- (char next 0))))
+                      (setf port (or (parse-integer next :junk-allowed t)
+                                     (error "~A is not a port" next)))
+                      (skip))
+                    (setf options (list* :slynk port options))))
                  ((string= argument "--help") (setf help t))
                  (t (error "unknown option ~S" argument)))))
     (cond
@@ -180,7 +213,11 @@ ARGUMENTS defaults to the process command line.  Returns 0 after a normal stop o
           ((eq (first options) :check-config)
            (report-config-check (second options)))
           (t
-            (let ((session (apply #'start options)))
+            (let* ((slynk (getf options :slynk))
+                   (options (if (member :slynk options) (remf options :slynk) options))
+                   (session (apply #'start options)))
+              (when slynk
+                (start-slynk :port slynk))
               (start-logind-monitor (session-compositor session))
               (install-stop-signals session)
               (format t "coppice: ~A session on ~A, ~Dx~D, ~D workspace~:P~%"

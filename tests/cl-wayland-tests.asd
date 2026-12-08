@@ -87,7 +87,8 @@
                              (:file "tinywl")
                              (:file "coppice")
                              (:file "windows")
-                             (:file "config"))))
+                             (:file "config")
+                             (:file "eval-channel"))))
   ;; The perform body is read while this file is loaded, long before the runner
   ;; is on the system, so its symbols are looked up by name.
   :perform (test-op (operation component)

@@ -70,12 +70,23 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:vt-connected-connectors
    #:poll-connectors
    #:session-seat
+   #:session-eval-channel
    #:session-input
    #:start
    #:run
    #:advance
    #:stop
    #:main
+   ;; the eval channel: forms in over a 0600 socket, printed values out
+   #:eval-channel
+   #:start-eval-channel
+   #:stop-eval-channel
+   #:eval-channel-path
+   #:eval-channel-read-only
+   #:eval-channel-deadline
+   #:eval-channel-connections
+   #:default-eval-socket-path
+   #:start-slynk
    #:coppice-compositor
    #:make-coppice
    #:initialize-coppice

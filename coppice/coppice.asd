@@ -45,6 +45,10 @@ and a control surface that is just the running Lisp image."
                (:file "src/lock")
                (:file "src/spawn")
                (:file "src/logind")
+               ;; The control channel a script uses: forms over a Unix socket, evaluated at
+               ;; a reactor safe point.  After CONFIG (a read-only channel asks the command
+               ;; registry what mutates) and before SESSION, which owns its lifetime.
+               (:file "src/eval-channel")
                (:file "src/session")
                (:file "src/main")
                ;; The configuration a session falls back on, and the example plugin a

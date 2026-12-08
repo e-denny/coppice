@@ -170,6 +170,7 @@ mis-sized msghdr leaks descriptors without any call reporting it.")
    #:read-into
    #:read-into-pointer
    #:write-from-pointer
+   #:write-octets
    #:poll-fd
    #:+poll-in+
    #:+poll-out+

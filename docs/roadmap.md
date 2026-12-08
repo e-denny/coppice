@@ -574,9 +574,12 @@ Core
       one path shared by keybindings, scripts and the REPL (D14, D200); `(commands)` answers
       a built-in's own docstring rather than a second copy, and advice no longer erases the
       documentation of the command it wraps
-- [ ] control channel: opt-in SLYNK server, 0600 eval socket with peer check, safe-point
-      execution under a deadline, errors as values (never the debugger), read-only flag,
-      peer/form logging
+- [x] control channel (D201): the opt-in eval socket (`--eval-socket [PATH]`) at mode 0600
+      with an `SO_PEERCRED` uid check, forms read by the reader and evaluated from a reactor
+      command at the top of a cycle, a wall-clock deadline, errors as values (never the
+      debugger), `--eval-read-only` as an advisory guard, peer/form logging, and a stale
+      socket replaced while a live one is refused; plus `--slynk [PORT]`, an opt-in SLYNK
+      server loaded on demand
 
 Layouts
 - [x] master/stack with configurable ratios and counts (D137)
