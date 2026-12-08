@@ -938,11 +938,18 @@ connector the session programmed, with an unnamed output left on a one-region sc
 output with a target and a `wl_output` global, and its own regions, groups, layout,
 exclusive zones and cascade -- and `(remove-output output)` takes it away again, moving its
 windows to the output that is left; a window maps on the output under the pointer (D181).
+The windows and the shown group are remembered under the output's name, so an output added
+again with that name is the screen it was: each window goes back to its region and group,
+and the group the output showed is shown again (D205).  `:restore-windows nil` asks for a
+fresh screen instead, which is what a caller that installs its own tree first wants.
 A VT session drives every connected connector by itself: with no `--connector` each one
 becomes a screen of its own, named after the connector and placed side by side left to
 right, and a cable plugged in or pulled out is noticed within a second -- a new screen is
 added with the tree the file describes for it, a vanished one is removed with its windows
-filed onto the first screen, and the remaining screens are laid out again (D192).
+filed onto the first screen, and a monitor that comes back gets those windows again in the
+region and group they were in, showing the group it showed before (D192, D205).  The
+remembering lasts one session: a client cannot be given back by a state file it does not
+outlive.
 What does not: a themed cursor or `cursor-shape-v1`, so
 a client cannot ask for an arrow of its own, a way to name a client or an overview entry, so
 the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), a
@@ -952,7 +959,9 @@ tab strip in an overview tile (a stacked frame shows only its shown tab), a titl
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, `:reapply`,
 a rule that names a size or a layer surface, and a state file that remembers a region
-tree -- structure belongs to the configuration, so a restart rebuilds it from the file.
+tree -- structure belongs to the configuration, so a restart rebuilds it from the file, and
+the windows a vanished output held are remembered in the image rather than in the file,
+because they last only as long as their clients (D143, D205).
 A second screen on a card has its own target, its own frame and its own regions, but the
 pointer is drawn into its frames rather than moved by a cursor plane of its own, and its
 dmabuf formats are the first screen's.

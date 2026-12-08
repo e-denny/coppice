@@ -2675,6 +2675,45 @@ the groups its region starts with."
           (ok (string= "2" (coppice:workspace-name (second (first slots))))
               "in the group of the same name"))))))
 
+(deftest a-vanished-output-gives-its-windows-back-when-it-returns
+  (with-coppice (compositor :width 400 :height 300)
+    (let* ((second (coppice:add-output :compositor compositor :name "HDMI-A-1"
+                                       :width 320 :height 240 :workspace-count 3))
+           (region (coppice:output-primary-region second)))
+      (multiple-value-bind (surface node toplevel) (fake-window compositor)
+        (declare (ignore node toplevel))
+        (coppice:assign-client :client surface :region region
+                               :group (coppice:region-group region "2")
+                               :compositor compositor)
+        (coppice:remove-output second compositor)
+        (ok (string= "2" (coppice:workspace-name
+                           (second (first (coppice:client-slots surface compositor)))))
+            "a vanished output files its window into the same-named group of the first")
+        (let ((returned (coppice:add-output :compositor compositor :name "HDMI-A-1"
+                                            :width 320 :height 240
+                                            :workspace-count 3)))
+          (destructuring-bind (leaf group frame)
+              (first (coppice:client-slots surface compositor))
+            (declare (ignore frame))
+            (ok (eq leaf (coppice:output-primary-region returned))
+                "the window is back in the returning output's region")
+            (ok (string= "2" (coppice:workspace-name group))
+                "and in the group it was in")))))))
+
+(deftest a-returning-output-shows-the-group-it-was-showing
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((second (coppice:add-output :compositor compositor :name "HDMI-A-1"
+                                      :width 320 :height 240 :workspace-count 3)))
+      (coppice:switch-workspace "3"
+                                :region (coppice:output-primary-region second)
+                                :compositor compositor)
+      (coppice:remove-output second compositor)
+      (let* ((returned (coppice:add-output :compositor compositor :name "HDMI-A-1"
+                                           :width 320 :height 240 :workspace-count 3))
+             (region (coppice:output-primary-region returned)))
+        (ok (string= "3" (coppice:workspace-name (coppice:region-selection region)))
+            "the output shows the group it was showing when it went away")))))
+
 (deftest a-connector-becomes-a-screen-of-its-own
   (with-coppice (compositor :width 400 :height 300)
     (let ((vt-output (make-instance 'cf.backend.vt:vt-output :path "/dev/dri/card0")))

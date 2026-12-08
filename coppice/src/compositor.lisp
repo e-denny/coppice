@@ -101,6 +101,11 @@ WORKSPACE-COUNT must be positive.  Returns the output."
   ((outputs :initform nil :accessor compositor-outputs)
    (focused-output :initform nil :accessor focused-output)
    (state-file :initform nil :accessor compositor-state-file)
+   ;; What a vanished output's windows were doing, keyed by output name: the group each
+   ;; window was in and the group the output was showing.  A monitor that comes back gets
+   ;; them again (REMEMBER-OUTPUT-WINDOWS, RESTORE-OUTPUT-WINDOWS).  It is memory, not
+   ;; state: a client cannot outlive the session, so a restart has nothing to restore.
+   (remembered-outputs :initform nil :accessor compositor-remembered-outputs)
    ;; The configuration that produced this compositor's bindings and layouts, and the
    ;; (KEY . MODIFIERS) pairs this compositor's config layer installed.  Both exist so
    ;; that applying a new configuration removes exactly what the old one added.
@@ -594,7 +599,7 @@ the WORKSPACE, or NIL when no group of that region has this name."
 
 (defun add-output (&key (compositor *compositor*) (name nil) (x nil) (y nil)
                         (width nil) (height nil) (scale 1) (description nil)
-                        (target t) screen
+                        (target t) screen (restore-windows t)
                         (workspace-count 9) (grouping :desktops)
                         (lifecycle :fixed) (minimum 1))
   "Give COMPOSITOR another output, with regions and groups of its own; return it.
@@ -611,7 +616,13 @@ output's usable area is announced like any other's, so a bar that maps on it shr
 its layout and no other.
 
 Returns the COPPICE-OUTPUT.  A session started with one output can add a second with a
-single call, which is what a hotplug announcement will do."
+single call, which is what a hotplug announcement will do.
+
+RESTORE-WINDOWS true -- the default -- gives the output back the windows and the shown
+group that an output of the same name had when it went away (REMEMBER-OUTPUT-WINDOWS).
+A caller that installs a tree of its own first passes NIL and calls RESTORE-OUTPUT-WINDOWS
+after it: the region and group names a window goes back to are the installed tree's, and
+the default tree a new output starts with may not have them."
   (unless compositor
     (error "ADD-OUTPUT needs a running compositor"))
   (let* ((last (car (last (compositor-outputs compositor))))
@@ -644,6 +655,8 @@ single call, which is what a hotplug announcement will do."
           (append (compositor-outputs compositor) (list output)))
     (sync-usable-area compositor)
     (apply-layout compositor)
+    (when restore-windows
+      (restore-output-windows compositor output))
     output))
 
 (defun remove-output (output &optional (compositor *compositor*))
@@ -659,6 +672,9 @@ framework's own answer is the output that is left."
     (error "REMOVE-OUTPUT refused: a compositor keeps at least one output"))
   (let ((headless (output-headless output))
         (primary (output-primary-region (first (compositor-outputs compositor)))))
+    ;; What the screen was doing is remembered before its windows are filed away, so a
+    ;; monitor that comes back is the screen it was rather than a fresh one.
+    (remember-output-windows compositor output)
     ;; A window on a screen that is going away has to arrive somewhere: the primary
     ;; region's group of the same name when there is one, and its selection otherwise.
     ;; The frames' chrome goes with them: a group's decoration would otherwise outlive
@@ -683,6 +699,78 @@ framework's own answer is the output that is left."
     (sync-usable-area compositor)
     (apply-layout compositor)
     output))
+
+;;; ---------------------------------------------------------------------------
+;;; A screen that comes back
+;;
+;; A cable going out is not a session ending: D192 files a vanished output's windows onto
+;; the first screen so nothing is lost, and this is the other half -- the mapping from a
+;; group to the screen it was on is remembered and given back when a monitor with the
+;; same name appears again.  It is memory and not state, because the clients themselves
+;; do not survive a restart; the state file keeps only which group an output shows, which
+;; is what a new session can honour (D138).
+;; ---------------------------------------------------------------------------
+
+(defun remember-output-windows (compositor output)
+  "Remember what OUTPUT's windows were doing, under its name, before it goes away.
+
+Every client of every group of OUTPUT's tree is recorded with the names of the region and
+the group it was in, and the group the output was showing is recorded beside them.  The
+entry replaces an older one of the same name, so a screen removed twice without coming
+back describes its last arrangement.  Returns the entry.  Nothing is written to the state
+file: a client cannot be given back by a file that outlives it."
+  (let ((entry
+          (list :workspace (let ((group (output-current-workspace output)))
+                             (and group (workspace-name group)))
+                :clients
+                (loop for leaf in (region-leaves (first (output-regions output)))
+                      append (loop for group across (region-groups leaf)
+                                   append (loop for client in (workspace-windows group)
+                                                collect (list client
+                                                              (region-name leaf)
+                                                              (workspace-name group))))))))
+    (setf (compositor-remembered-outputs compositor)
+          (acons (output-name output) entry
+                 (remove (output-name output) (compositor-remembered-outputs compositor)
+                         :key #'car :test #'string-equal)))
+    entry))
+
+(defun restore-output-windows (compositor output)
+  "Give OUTPUT back the windows and the shown group it had before it went away.
+
+The entry REMEMBER-OUTPUT-WINDOWS left under OUTPUT's name is used and then forgotten, so
+a second call moves nothing.  The group the output was showing is selected first, because
+that is where a window whose recorded group is gone lands; each remembered window then
+moves to the same-named region and group, or to whatever that region is showing when the
+name no longer exists.  A window that closed while the screen was away is skipped, and a
+window the person filed somewhere else in the meantime is moved back: coming back is what
+the recording was for.  Returns the number of windows moved."
+  (let ((entry (cdr (assoc (output-name output) (compositor-remembered-outputs compositor)
+                           :test #'string-equal))))
+    (when entry
+      (setf (compositor-remembered-outputs compositor)
+            (remove (output-name output) (compositor-remembered-outputs compositor)
+                    :key #'car :test #'string-equal))
+      (let* ((leaves (region-leaves (first (output-regions output))))
+             (primary (output-primary-region output))
+             (showing (and primary
+                           (region-group primary (getf entry :workspace)))))
+        (when showing
+          (select-group primary showing compositor))
+        (loop for (client region-name group-name) in (getf entry :clients)
+              when (live-window-p client)
+                count (let* ((leaf (or (and region-name
+                                            (find region-name leaves
+                                                  :key #'region-name
+                                                  :test #'string-equal))
+                                       primary))
+                             (group (and leaf
+                                         (or (region-group leaf group-name)
+                                             (region-selection leaf)))))
+                        (when group
+                          (assign-client :client client :region leaf :group group
+                                         :focus nil :compositor compositor)
+                          t)))))))
 
 (defun screens (&optional (compositor *compositor*))
   "Every leaf region of every output, in output order, as a list.

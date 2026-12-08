@@ -646,7 +646,11 @@ Layouts
       taken away (D181), and a VT session adds and removes a screen as a cable moves, with
       the tree the file describes for it (D192); a second physical monitor's walk stays a
       live harness
-- [ ] hotplug restore of group→output mapping, and a region tree in the state file
+- [x] hotplug restore of group→output mapping: a vanished output's windows are
+      remembered with the region and group they were in, a monitor that comes back gets
+      them again and shows the group it was showing (D205).  A region tree stays out of
+      the state file: the tree is the arrangement the configuration describes (D143),
+      so that half of the item is dropped rather than reversed
 - [x] config sections for a split screen and for a tag set: `(region ...)`, `(split ...)` and
       `(group ...)`, checked together as one tree (D149)
 - [x] binding actions take keyword arguments, so `rotate-frame`, `focus-window`,

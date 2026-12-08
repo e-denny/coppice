@@ -287,11 +287,15 @@ scanout buffers and its own flip."
                   :grouping (region-grouping primary)
                   :lifecycle (region-lifecycle primary)
                   :minimum (region-minimum primary)
-                  :screen vt-output))
+                  :screen vt-output
+                  ;; The file's tree, not the default one, is what a returning window
+                  ;; goes back to, so the restore waits until it is installed.
+                  :restore-windows nil))
          (screen (make-vt-screen :vt-output vt-output :output output)))
     (vt:install-vt-frame-hooks compositor vt-output
                                :state (output-headless output))
     (install-output-region-tree compositor (compositor-config compositor) output)
+    (restore-output-windows compositor output)
     (setf (session-screens session)
           (append (session-screens session) (list screen)))
     (sync-screen-cursor-plane session)
