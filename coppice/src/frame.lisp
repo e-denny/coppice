@@ -134,9 +134,11 @@ still be a member of another group, which is a different tree."
   (length (container-frames container)))
 
 (defun container-first-frame (container)
+  "The first frame of CONTAINER in layout order, or NIL when it has none."
   (first (container-frames container)))
 
 (defun container-last-frame (container)
+  "The last frame of CONTAINER in layout order, or NIL when it has none."
   (car (last (container-frames container))))
 
 (defun container-depth-direction (container frame)

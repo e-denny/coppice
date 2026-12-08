@@ -4217,3 +4217,58 @@ tests below create."
         (cf:arrange-layer-surfaces compositor)
         (ok (scene:node-visible-p (cf:surface-scene-node bar-surface))
             "the bar comes back when fullscreen ends")))))
+
+;;; ---------------------------------------------------------------------------
+;;; The control surface documents itself
+;;;
+;;; Package COPPICE's exports are the API (D14): one path for a binding, a script and the
+;;; REPL.  A name a person can call but cannot read about is not an API, so every exported
+;;; function answers (DOCUMENTATION ... 'FUNCTION) -- the slot accessors through the
+;;; docstrings their classes' files attach, the commands through the registry entry
+;;; (COMMANDS) prints.
+
+(defun package-slot-accessors ()
+  "Every slot reader and writer of a class named in package COPPICE."
+  (let ((accessors '()))
+    (do-symbols (symbol :coppice)
+      (let ((class (find-class symbol nil)))
+        (when (and class (not (typep class 'sb-mop:built-in-class)))
+          (ignore-errors (sb-mop:finalize-inheritance class))
+          (dolist (slot (or (ignore-errors (sb-mop:class-direct-slots class)) '()))
+            ;; A structure slot definition answers no readers on SBCL, which is why a
+            ;; DEFSTRUCT accessor's docstring is attached to the name in its file.
+            (dolist (reader (ignore-errors
+                              (sb-mop:slot-definition-readers slot)))
+              (pushnew reader accessors))
+            (dolist (writer (ignore-errors
+                              (sb-mop:slot-definition-writers slot)))
+              (pushnew writer accessors))))))
+    accessors))
+
+(deftest every-exported-function-documents-itself
+  (let ((accessors (package-slot-accessors))
+        (undocumented '()))
+    (do-external-symbols (symbol :coppice)
+      (when (and (fboundp symbol)
+                 (not (member symbol accessors))
+                 (not (documentation symbol 'function)))
+        (push symbol undocumented)))
+    (ok (null undocumented)
+        (format nil "exported with no docstring: ~{~A~^, ~}"
+                (mapcar #'symbol-name undocumented)))))
+
+(deftest every-built-in-command-carries-a-docstring-and-a-lambda-list
+  ;; The built-ins are the package's promise; a configuration's own command documents
+  ;; itself if it wants to, and a test elsewhere may have left one behind without one.
+  (let ((commands (remove-if (lambda (command) (getf command :user))
+                             (coppice:commands))))
+    (ok (plusp (length commands)) "there are built-in commands to list")
+    (dolist (command commands)
+      (let ((name (getf command :name)))
+        (ok (and (stringp (getf command :doc))
+                 (plusp (length (getf command :doc))))
+            (format nil "~A has a docstring in (commands)" name))
+        (ok (documentation (getf command :function) 'function)
+            (format nil "~A's function answers the REPL's DOCUMENTATION" name))
+        (ok (listp (getf command :arguments))
+            (format nil "~A lists its positional arguments" name))))))

@@ -228,6 +228,18 @@ This is what a configuration may name, and it is read from the registry at the m
 it is asked, so a policy a user defined in their init.lisp is included."
   (sort (loop for name being the hash-keys of *layouts* collect name) #'string<))
 
+(defun copy-layout-registry ()
+  "A copy of *LAYOUTS*, so a check may add a name without touching the image's registry.
+
+A --check-config run learns a policy's name from a DEFINE-LAYOUT form it reads, and must
+forget it afterwards: a name registered for a file that was not loaded would be a policy
+the image claims to have.  PARSE-CONFIG therefore binds *LAYOUTS* to this copy for the
+length of the check."
+  (let ((copy (make-hash-table :test (hash-table-test *layouts*)
+                               :size (hash-table-size *layouts*))))
+    (maphash (lambda (name entry) (setf (gethash name copy) entry)) *layouts*)
+    copy))
+
 (defun layout-documentation (name)
   "The documentation string of policy NAME, or NIL."
   (cdr (gethash (intern (string-upcase (string name)) :keyword) *layouts*)))

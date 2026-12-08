@@ -826,6 +826,22 @@ the tab of a selected group.  A member of two tags has two entries with differen
 RECTs, which is the point: the same client, arranged differently."
   client region group frame rect displayed)
 
+;; A DEFSTRUCT has no per-slot documentation, so the accessors' docstrings are attached here.
+(setf (documentation 'make-overview-entry 'function)
+      "One client as the overview sees it: (CLIENT REGION GROUP FRAME RECT DISPLAYED)."
+      (documentation 'overview-entry-client 'function)
+      "The client this entry stands for."
+      (documentation 'overview-entry-region 'function)
+      "The region whose tree holds the client's group."
+      (documentation 'overview-entry-group 'function)
+      "The group the client is filed in."
+      (documentation 'overview-entry-frame 'function)
+      "The frame holding the client's tab."
+      (documentation 'overview-entry-rect 'function)
+      "The tile's (X Y WIDTH HEIGHT) inside its region."
+      (documentation 'overview-entry-displayed 'function)
+      "True when the group displays the client, rather than merely holding it.")
+
 (defun overview (&optional (compositor *compositor*))
   "Every client in every group of every region, as a list of OVERVIEW-ENTRY.
 

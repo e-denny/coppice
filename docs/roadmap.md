@@ -566,15 +566,17 @@ Core
       `--check-config` checks a Lisp file by checking the sections it can see (D190)
 - [x] `define-command` and `(commands)`: a command is an ordinary function plus a registry
       entry, so a binding, the eval channel and a REPL call the same one (D188)
-- [ ] migration table from Umbriel's TOML keys
-- [ ] layout subclasses as the geometry extension point, and an example plugin with the
-      extension API reference in `docs/config-and-control.md`
-- [ ] package `coppice`: exported command/query functions with docstrings and lambda lists;
-      one path shared by keybindings, scripts and the REPL (D14)
+- [x] layout subclasses as the geometry extension point, an example plugin that carries
+      one, and the extension API reference in `docs/config-and-control.md` (D199); a
+      `define-layout` a file writes is registered for the length of a `--check-config`
+      run, so a layout section below it checks clean
+- [x] package `coppice`: exported command/query functions with docstrings and lambda lists;
+      one path shared by keybindings, scripts and the REPL (D14, D200); `(commands)` answers
+      a built-in's own docstring rather than a second copy, and advice no longer erases the
+      documentation of the command it wraps
 - [ ] control channel: opt-in SLYNK server, 0600 eval socket with peer check, safe-point
       execution under a deadline, errors as values (never the debugger), read-only flag,
       peer/form logging
-- [ ] `coppice-cmd` wrapper plus `socat` examples for shell scripts
 
 Layouts
 - [x] master/stack with configurable ratios and counts (D137)

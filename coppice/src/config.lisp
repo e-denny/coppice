@@ -537,6 +537,18 @@ the argument count before anything runs, and what (COMMANDS) lists."
        (register-command ',name ',lambda-list ,doc)
        ',name)))
 
+(defun command-documentation (entry)
+  "The docstring of command ENTRY: its own, or the function's when it says nothing.
+
+A built-in command is an ordinary function that already documents itself, so the registry
+does not repeat the words: a schema entry carries no :DOC and (COMMANDS) answers the
+function's docstring.  An explicit :DOC wins, which is where a command's wording for a
+binding may differ from the function's."
+  (or (getf (rest entry) :doc)
+      (let ((function (getf (rest entry) :function)))
+        (and (symbolp function) (documentation function 'function)))
+      ""))
+
 (defun commands ()
   "Every command a binding may name, built-in and defined by a configuration.
 
@@ -546,7 +558,7 @@ is the list a person reads to find out what (bind ...) accepts."
   (loop for entry in (append *command-schema* *user-commands*)
         collect (list :name (first entry)
                       :function (getf (rest entry) :function)
-                      :doc (or (getf (rest entry) :doc) "")
+                      :doc (command-documentation entry)
                       :arguments (getf (rest entry) :arguments)
                       :keys (mapcar #'car (getf (rest entry) :keys))
                       :user (and (getf (rest entry) :user) t))))
@@ -1649,6 +1661,18 @@ unchanged binding from a changed one: the function is a fresh closure every load
 is never EQ to the last one, while the form is data and compares."
   key modifiers function description source)
 
+;; A DEFSTRUCT has no per-slot documentation, so the accessors' docstrings are attached here.
+(setf (documentation 'config-binding-key 'function)
+      "The key a binding matches, as the file wrote it: \"Super+Shift+1\"."
+      (documentation 'config-binding-modifiers 'function)
+      "The modifier mask the key is matched with."
+      (documentation 'config-binding-function 'function)
+      "The closure the binding runs."
+      (documentation 'config-binding-description 'function)
+      "What the binding does, for a keybinding list or a bar."
+      (documentation 'config-binding-source 'function)
+      "The action form the file wrote, kept so a reload can tell a changed binding from an unchanged one.")
+
 (defun workspace-names (count)
   "The default names of COUNT workspaces, as strings: \"1\" through \"N\"."
   (loop for index below count collect (format nil "~D" (1+ index))))
@@ -1768,6 +1792,24 @@ against, and the body is code --check-config does not run."
                      :form form :expected "(define-command name (arguments...) ...)"))
       (list name lambda-list (and body (stringp (first body)) (first body))))))
 
+(defun define-layout-name-form (form)
+  "FORM's layout name when it is a DEFINE-LAYOUT form, else NIL.
+
+The check path cannot run a file, but it can read the name a DEFINE-LAYOUT form
+registers, so a `(layout :default :centred ...)` in the same file is checked against a
+name the file itself declared, exactly as DEFINE-COMMAND-FORM lets a binding name a
+command below it.  Only the name is taken: the class and the method are code, and the
+constructor is never called by a check."
+  (when (and (config:proper-list-p form) (consp form)
+             (symbolp (first form))
+             (string-equal (symbol-name (first form)) "DEFINE-LAYOUT"))
+    (let ((name (second form))
+          (options (third form)))
+      (unless (and (symbolp name) (config:proper-list-p options))
+        (config-fail "DEFINE-LAYOUT needs a name and an option list"
+                     :form form :expected "(define-layout name (options) ...)"))
+      (intern (string-upcase (string name)) :keyword))))
+
 (defun parse-config (path &key known-workspaces allow-code)
   "Read and check the configuration at PATH as data and return a CONFIG and a count.
 
@@ -1779,8 +1821,9 @@ exactly once.
 
 ALLOW-CODE makes the check a Lisp configuration's check: a top-level form whose head is
 not a section is code, which this path cannot run or validate, so it is skipped and
-counted instead of refused; a DEFINE-COMMAND it sees is registered for the length of the
-check so a binding below may name it.  The second value is how many forms were skipped.
+counted instead of refused; a DEFINE-COMMAND or DEFINE-LAYOUT it sees is registered for
+the length of the check so a binding or a layout section below may name it.  The second
+value is how many forms were skipped.
 Without ALLOW-CODE every form must be a section, which is what a data file promises.
 
 This is the safe path -- the reader, the schema and no evaluation -- and
@@ -1789,6 +1832,9 @@ configuration goes through COPPICE.INIT:LOAD-CONFIG, which evaluates the file an
 the forms it recorded to CHECK-CONFIG-FORMS, below."
   (multiple-value-bind (forms lines) (config:read-config-file path)
     (let ((*user-commands* (copy-list *user-commands*))
+          ;; A file's own layout names are registered for the length of the check, so a
+          ;; section below may name one; the copy keeps the image's registry untouched.
+          (*layouts* (copy-layout-registry))
           (sections '())
           (section-lines '())
           (skipped 0))
@@ -1813,6 +1859,11 @@ the forms it recorded to CHECK-CONFIG-FORMS, below."
                        (when declaration
                          (destructuring-bind (name lambda-list doc) declaration
                            (register-command name lambda-list doc))))
+                     (let ((layout (define-layout-name-form form)))
+                       (when layout
+                         (register-layout
+                          layout
+                          (lambda (options) (declare (ignore options)) nil))))
                      (incf skipped))))
       (values (check-config-forms (nreverse sections) (nreverse section-lines)
                                   (namestring (pathname path))

@@ -12519,3 +12519,140 @@ coppice tests (the session's size reaches the shapes and the arrow, a theme's fi
 the picture with its hotspot, a shape the theme lacks comes from the table, a broken file is
 a fallback, a client-named shape is themed, and a reload redraws the scene's cursor).
 Suite: 42 suites / 1320 tests green; loads and purity green.
+
+## D198 -- Two phase-6 items are dropped: the Umbriel TOML table and `coppice-cmd`
+
+**What a person asked for.**  Neither.  Asked what was left in phase 6, the author struck
+two items off the list rather than ordering them: the migration table from Umbriel's TOML
+keys and the `coppice-cmd` wrapper.  They were deleted from `docs/roadmap.md`, not left
+struck through, because that file is a plan for the work that remains and a line that will
+never be done is noise in it.
+
+**Why the table goes.**  Umbriel is the predecessor this project's feature set is measured
+against, but no configuration exists to migrate: the roadmap already carries the
+authoritative key reference for coppice's own sections, and a second table naming another
+compositor's spellings would document a program nobody runs here.  If someone appears with
+an Umbriel config to port, the table is a documentation task that can be done then, against
+a real file, instead of a guess now.
+
+**Why the wrapper goes.**  The eval channel is not built yet, and §2.2 of the configuration
+doc already says the transport is Lisp text: `socat`, `nc` and `emacsclient --eval` are the
+clients, and a wrapper would be a second program to write, version and keep in step with a
+socket it adds nothing to.  The docs no longer promise it; a script writes one form and
+reads the printed value.
+
+**What remains.**  The control channel itself is untouched and still the largest open item
+in phase 6: the opt-in SLYNK server, the 0600 eval socket with its peer check, safe-point
+execution under a deadline, errors as values, the read-only flag and peer/form logging.
+Only the convenience wrapper around it is gone.
+
+**Evidence.**  Documentation only.  Suite: 42 suites / 1320 tests green -- unchanged by
+this decision.
+
+## D199 -- A file's own layout is a layout the checker knows, and the shipped plugin carries one
+
+**What a person asked for.**  The phase-6 item "layout subclasses as the geometry extension
+point, and an example plugin with the extension API reference".  The class-and-registry
+half already existed (D148): a policy is a `LAYOUT` subclass, one required generic
+(`LAYOUT-FRAME-RECTS`) and a `DEFINE-LAYOUT` name, and the configuration's `:type` is looked
+up in that registry.  What was missing was the experience of using it: no shipped example
+carried a policy, the reference was scattered across three sections, and `--check-config`
+refused the result.
+
+**The hitch.**  `--check-config` evaluates nothing by design, so a file that wrote
+
+    (coppice:define-layout :centred (options) ...)
+    (layout :default :centred :margin 8)
+
+was told its first form was code it could not check and its second form named an unknown
+layout type.  The extension point worked at runtime and failed at exactly the moment a
+person checks the file they just wrote.
+
+**The fix.**  `PARSE-CONFIG` now binds the registry to a copy (`COPY-LAYOUT-REGISTRY`) and
+registers the name each `DEFINE-LAYOUT` form declares, which is the treatment
+`DEFINE-COMMAND-FORM` already gave `define-command` for a binding below it.  Only the name
+is taken -- the class and the method are code the checker does not run, and the constructor
+is never called.  The copy is what makes the name last exactly as long as the check: after
+`--check-config` returns, the image has not gained a policy from a file it never loaded.  A
+name no form declared is still refused, with the registry's names as the expected list.
+
+**The example.**  `coppice/config/plugins/example.lisp` now carries all four shapes a plugin
+can add, smallest first: a command (`greet`), a hook (the startup greeting), a query
+(`workspace-names-now`) and a layout (`:centred`, the first frame two thirds of the region
+and the rest sharing the row beneath it, honouring the section's `:gaps` and `:margin`).  It
+is the file `docs/config-and-control.md` now quotes, so the documented policy and the
+shipped one cannot drift.  The layout keeps its own name in the registry on
+`PLUGIN-UNLOAD`, which is the documented asymmetry a layout shares with a `defclass`; the
+test therefore binds the registry to a copy so an example cannot change the cycling order
+another test asserts.
+
+**The reference.**  §5.5 gains a table of what an extension may call and from which of the
+three packages -- `COPPICE.CONFIG` (sections), `COPPICE.INIT` (hooks, advice, plugins) and
+`COPPICE` (the compositor: queries, commands, the layout protocol and its geometry helpers)
+-- with the statement that anything outside it is internal.  §5.5's layout bullet named
+`layout-rectangles`, which is the count-based arithmetic the built-ins also implement for
+testing and is *not* required of a policy; that is corrected to `layout-frame-rects`.  §5.7
+now says a `--check-config` run learns a name from the `define-layout` form it sees, and
+that a policy arriving from a plugin loaded at runtime is invisible to a check of the file.
+
+**Evidence.**  Two tests.  Configuration: a file that defines `:check-only` and then names it
+in a layout section checks clean, the image's registry is unchanged afterwards, and a name
+no form declared is still an unknown layout type.  Init: the shipped plugin loads from the
+system's own directory, its command is in `(commands)`, its hook is installed, its name is
+in `layout-types` with its docstring, the registry builds the class it defined, and three
+windows in a 800x600 region are laid out as 800x400 over two 400x200.  Suite: 42 suites /
+1322 tests green; loads and purity green.
+
+## D200 -- Every exported function answers DOCUMENTATION, and advice stops erasing it
+
+**What a person asked for.**  The phase-6 item "package `coppice`: exported command/query
+functions with docstrings and lambda lists; one path shared by keybindings, scripts and the
+REPL".  The path already was one -- a command is the function a key, a script and the REPL
+call -- but the documentation half had never been audited.
+
+**The audit.**  448 symbols are exported.  148 of them answered no `DOCUMENTATION`: 265 of
+the package's symbols are slot readers and writers (which a REPL finds through the class,
+not the name), and the rest were plain functions and the accessors a `DEFSTRUCT` generates.
+The worse finding was among the plain functions: `switch-workspace` and
+`workspace-remove-window` are documented in the source and answered NIL anyway.
+
+**Why.**  `ADVISE` installs its dispatcher through `(setf (symbol-function name) ...)`, and
+SBCL keeps a function's documentation with the *name*: replacing the definition replaces,
+and discards, the docstring.  The compositor advises both of those symbols itself, in the
+event wiring that raises the workspace-switched and window-closed hooks -- so the command
+the configuration doc tells people to type at a REPL was the first one a person would find
+undocumented.  Advice was never wrong about behaviour; it was wrong about the thing the
+stability surface promises.
+
+**The fix.**  `ADVISE` reads the docstring before it wraps and puts it back afterwards, and
+`UNADVISE` restores a definition that still carries it.  A test asserts that the advised
+`switch-workspace` documents itself and that advising a test function does not erase its
+docstring, so the wiring cannot regress this.
+
+**The rest.**  The two undocumented plain functions got docstrings.  A `DEFSTRUCT` has no
+per-slot documentation, and SBCL's `DOCUMENTATION` for an accessor reads the name's
+function documentation, so the five structure families -- decoration, config-binding,
+overview-entry, overview-view and vt-screen -- attach their accessors' docstrings beside
+the `defstruct` with `(setf (documentation 'accessor 'function) ...)`.  That is the CLtL2
+`DOCUMENTATION` setf, an SBCL facility the project already accepts while its stated
+portability position is "core avoids SBCL-specifics, portability work after phase 6"
+(PLAN §5 risks, "SBCL lock-in").
+
+**One docstring, not two.**  `(commands)` used to answer the schema entry's `:DOC`, which
+the built-ins never carried -- so a built-in's registry copy said nothing even though its
+function was documented.  `COMMAND-DOCUMENTATION` now answers the entry's `:DOC` when a
+file gave one and the function's own docstring otherwise.  Six entries were briefly given
+duplicate `:DOC` strings during this slice; they were removed, because two copies of a
+sentence drift and the function is the one a REPL reads.
+
+**The docs.**  `docs/config-and-control.md` §3 was still describing the deleted IPC design:
+it listed `focus`, `move`, `resize`, `close`, `workspace`, `windows`, `screenshot`,
+`subscribe` and `defer`, none of which exist.  It now names the real surface (session,
+model, the commands a key calls, the configuration surface and the layout protocol), says
+which section holds the package-by-package table (§5.5), and states the promise as the
+tests enforce it.
+
+**Evidence.**  Two tests added: every exported function is a MOP-visible slot accessor or
+answers `DOCUMENTATION`, and every built-in command in `(commands)` has a docstring,
+answers the REPL's `DOCUMENTATION`, and lists its positional arguments.  A third holds the
+advice fix.  Suite: 42 suites / 1325 tests green; loads and purity green.

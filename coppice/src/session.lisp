@@ -218,6 +218,14 @@ inventory is a handful of ioctls rather than a frame's work.")
   (vt-output nil)
   (output nil))
 
+;; A DEFSTRUCT has no per-slot documentation, so the accessors' docstrings are attached here.
+(setf (documentation 'make-vt-screen 'function)
+      "One connector of a VT session, as (:VT-OUTPUT ... :OUTPUT ...)."
+      (documentation 'vt-screen-vt-output 'function)
+      "The backend's VT output -- the descriptor and CRTC this screen programs -- or NIL on a backend without one."
+      (documentation 'vt-screen-output 'function)
+      "The framework output this screen renders into.")
+
 (defun vt-connected-connectors (vt-output)
   "The connector names VT-OUTPUT's card lists as connected, or NIL with no card.
 

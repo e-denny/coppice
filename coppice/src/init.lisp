@@ -288,8 +288,14 @@ never run, and a silent no-op is the worst way to find that out."
   (unless (member position '(:before :after :around))
     (error "ADVISE: ~S is not :BEFORE, :AFTER or :AROUND" position))
   (unless (gethash symbol *advice*)
-    (setf (gethash symbol *advised-originals*) (symbol-function symbol))
-    (setf (symbol-function symbol) (make-advice-dispatcher symbol)))
+    (let ((doc (documentation symbol 'function)))
+      (setf (gethash symbol *advised-originals*) (symbol-function symbol))
+      (setf (symbol-function symbol) (make-advice-dispatcher symbol))
+      ;; SBCL keeps a function's documentation with the name, and installing a dispatcher
+      ;; through SYMBOL-FUNCTION discards it -- so an advised command would answer NIL to
+      ;; (DOCUMENTATION 'SWITCH-WORKSPACE 'FUNCTION) at the REPL, which is the one place a
+      ;; person asks.  Put it back; UNADVISE restores a function that still carries it.
+      (when doc (setf (documentation symbol 'function) doc))))
   (let ((previous (find position (gethash symbol *advice*) :key #'car)))
     (when (and previous
                (eq (second previous) :core)

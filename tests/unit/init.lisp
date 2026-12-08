@@ -304,6 +304,22 @@ The function is the plain target of the advice tests: it has no state of its own
 the tests can observe what the advice does to its call and its result."
   (1+ value))
 
+(deftest advice-keeps-a-function-s-docstring
+  ;; ADVISE installs its dispatcher with SYMBOL-FUNCTION, and SBCL keeps a function's
+  ;; documentation with the name -- so without the restore, every advised command would
+  ;; answer NIL to (DOCUMENTATION ... 'FUNCTION) at the REPL, which is exactly where the
+  ;; docs point a person.  The compositor's own event wiring advises SWITCH-WORKSPACE.
+  (ok (coppice.init:advised-p 'coppice:switch-workspace)
+      "the event wiring does advise it")
+  (ok (documentation 'coppice:switch-workspace 'function)
+      "and the command still documents itself")
+  (unwind-protect
+       (progn
+         (coppice.init:advise 'advice-test-function :after (lambda (value) value))
+         (ok (documentation 'advice-test-function 'function)
+             "and so does one a file advises"))
+    (coppice.init:unadvise 'advice-test-function)))
+
 (deftest advice-wraps-before-after-and-around
   (unwind-protect
        (let ((calls '()))
@@ -360,6 +376,51 @@ the tests can observe what the advice does to its call and its result."
             "a plugin may add a hook like a configuration file"))
       (ok (signals (coppice.init:load-plugin "no-such-plugin"))
           "a name that does not exist is an error, not a silence"))))
+
+(deftest the-shipped-example-plugin-carries-a-layout
+  ;; Example code nobody loads is code that stops compiling.  This loads the file a person
+  ;; copies, from the system's own directory, and checks what it promises: a command in
+  ;; the registry, a hook, and a layout whose geometry is the policy's own arithmetic.
+  (let* ((shipped (asdf:system-relative-pathname "coppice" "config/plugins/"))
+         (coppice.init:*plugin-path* shipped)
+         ;; The registry is a copy for this test: PLUGIN-UNLOAD keeps a layout by design,
+         ;; and CYCLE-LAYOUT walks the image's registry, so a policy loaded here would
+         ;; change the next test's cycling order.
+         (coppice::*layouts* (coppice::copy-layout-registry)))
+    (clear-hooks)
+    (unwind-protect
+         (progn
+           (ok (probe-file (merge-pathnames "example.lisp" shipped))
+               "the example plugin ships with the system")
+           (ok (equal (truename (merge-pathnames "example.lisp" shipped))
+                      (truename (coppice.init:load-plugin "example")))
+               "and loads from the system's own directory")
+           (ok (member "GREET" (coppice:commands)
+                       :key (lambda (command) (getf command :name)) :test #'string=)
+               "(commands) lists the command it defines")
+           (ok (= 1 (length coppice.init:*startup-hook*))
+               "its startup hook is installed")
+           (ok (member :centred (coppice:layout-types))
+               "define-layout put its policy in the registry")
+           (ok (stringp (coppice:layout-documentation :centred))
+               "sorted with the policy's docstring")
+           (let* ((layout (coppice:make-layout :centred '(:gaps 0 :margin 0)))
+                  (group (coppice:make-workspace :name "1" :layout layout)))
+             (ok (eq (find-class (find-symbol "CENTRED"
+                                              (coppice.init:plugin-package-name
+                                               "example")))
+                     (class-of layout))
+                 "the registry builds the class the plugin defined")
+             (coppice:workspace-add-window group 'a)
+             (coppice:workspace-add-window group 'b)
+             (coppice:workspace-add-window group 'c)
+             (ok (equal (list (list 0 0 800 400)
+                              (list 0 400 400 200)
+                              (list 400 400 400 200))
+                        (mapcar #'rest
+                                (coppice:workspace-frame-rects group 0 0 800 600)))
+                 "two thirds on top, the other two sharing the row beneath")))
+      (coppice.init:plugin-unload "example"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A session, a reload, and the hooks that fire

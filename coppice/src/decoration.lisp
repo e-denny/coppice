@@ -101,6 +101,38 @@ TAB-MAX-WIDTH and TAB-GAP are the widths a tab strip uses, and BAR-POSITION is :
   (tab-gap 2)
   (bar-position :top))
 
+;; A DEFSTRUCT has no per-slot documentation, and SBCL keeps a function's documentation with
+;; the name -- so the accessors' docstrings are attached here, where a REPL asking
+;; (documentation 'decoration-bar 'function) finds them.
+(setf (documentation 'decoration-border-width 'function)
+      "The border's thickness in layout pixels, all four sides alike."
+      (documentation 'decoration-border-active 'function)
+      "The border colour of the frame holding the keyboard, premultiplied 0xAARRGGBB."
+      (documentation 'decoration-border-inactive 'function)
+      "The border colour of a frame without the keyboard."
+      (documentation 'decoration-radius 'function)
+      "Corner rounding of the border and background, in layout pixels; 0 is a plain rectangle."
+      (documentation 'decoration-background-active 'function)
+      "The background of the frame holding the keyboard, premultiplied 0xAARRGGBB."
+      (documentation 'decoration-background-inactive 'function)
+      "The background of a frame without the keyboard."
+      (documentation 'decoration-bar 'function)
+      "Whether a frame draws a title bar: :AUTO obeys the client's answer, :ALWAYS and :NEVER decide."
+      (documentation 'decoration-bar-height 'function)
+      "The title bar's height in layout pixels."
+      (documentation 'decoration-bar-font 'function)
+      "The font description shaped text draws a bar's title with; the bitmap font is the fallback."
+      (documentation 'decoration-title-colour-active 'function)
+      "The title text colour of the frame holding the keyboard."
+      (documentation 'decoration-title-colour-inactive 'function)
+      "The title text colour of a frame without the keyboard."
+      (documentation 'decoration-tab-max-width 'function)
+      "The widest a tab grows, in layout pixels, before its title is shortened with an ellipsis."
+      (documentation 'decoration-tab-gap 'function)
+      "The space between neighbouring tabs, in layout pixels."
+      (documentation 'decoration-bar-position 'function)
+      "Where the bar sits: :TOP above the content or :BOTTOM below it.")
+
 (defun make-decoration (&rest plist)
   "A DECORATION with every value, those in PLIST replacing the defaults.
 

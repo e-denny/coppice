@@ -277,6 +277,12 @@ moved far enough to be a drag."
   (drop nil)
   (pointer nil))
 
+;; A DEFSTRUCT has no per-slot documentation, so the accessors' docstrings are attached here.
+(setf (documentation 'overview-view-index 'function)
+      "The entry the overview's ring is on, as an index into its layout's entries."
+      (documentation 'overview-view-layout 'function)
+      "The grid the view drew: its tiles, each holding the entries it stands for.")
+
 (defun overview-view-selected (view)
   "The entry the overview's ring is on, or NIL when there is nothing to choose."
   (and view (nth (overview-view-index view) (getf (overview-view-layout view) :entries))))

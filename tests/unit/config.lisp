@@ -189,6 +189,34 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
              (coppice:config-binding-modifiers binding))
           "Super is mod4 and Shift is shift"))))
 
+(deftest a-file-s-own-layout-name-is-checked
+  ;; --check-config does not evaluate the file, but a DEFINE-LAYOUT form declares a policy
+  ;; the check can read, the way DEFINE-COMMAND declares a command a binding may name.  The
+  ;; name is registered for the length of the check only, so the running image's registry
+  ;; is unchanged and a typo in the name is still refused.
+  (with-directory (directory)
+    (let* ((before (coppice:layout-types))
+           (path (write-config
+                  directory
+                  "(defclass check-only-policy (coppice:layout) ())
+
+(coppice:define-layout :check-only (options)
+  \"A policy only this file has.\"
+  (declare (ignore options))
+  nil)
+
+(layout :default :check-only :margin 8)
+"))
+           (config (coppice:parse-config path :allow-code t)))
+      (ok (equal '(:type :check-only :margin 8)
+                 (coppice:config-default-layout config))
+          "the layout section is checked against the name the file declared")
+      (ok (equal before (coppice:layout-types))
+          "and the name lives only for the check")))
+  (let ((condition (check-fails "(layout :default :never-defined-policy)")))
+    (ok (eq :never-defined-policy (coppice:config-error-got condition))
+        "a name no form declared is still an unknown layout type")))
+
 (deftest an-unknown-section-names-the-ones-that-exist
   (let ((condition (check-fails "(layuot :default :master)")))
     (ok (search "LAYOUT" (or (coppice:config-error-hint condition) "") :test #'char-equal)

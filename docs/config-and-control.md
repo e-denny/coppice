@@ -101,9 +101,9 @@ $ printf '(coppice:dispatch :spawn "kitty")' | socat - UNIX-CONNECT:$COPPICE_SOC
   changes configuration logs at `:info`.
 
 Since the transport is just Lisp text, there is no client library to write or version:
-`socat`, `nc`, `emacsclient --eval`, or a five-line Lisp script all work. A small
-`coppice-cmd` wrapper exists for convenience (`coppice-cmd '(coppice:focus :down)'`), and is
-nothing more than a socket and a `prin1`.
+`socat`, `nc`, `emacsclient --eval`, or a five-line Lisp script all work. There is no
+wrapper program: a script writes `(coppice:focus-window :direction :down)` as one line and
+reads the printed value.
 
 ### 2.3 Wayland clients (bars, launchers, lockers)
 
@@ -136,14 +136,22 @@ request, only as far as a real tool needs. It is not the architecture.
 
 Functions are the API, so the API is discoverable and documented in the ordinary way:
 
-- Package `coppice` exports the stable command and query functions, each with a docstring and
-  a real lambda list: `focus`, `move`, `resize`, `close`, `workspace`, `move-to-workspace`,
-  `workspaces`, `windows`, `outputs`, `spawn`, `reload-config`, `screenshot`, `subscribe`,
-  `defer`.
-- `(documentation 'coppice:focus 'function)` and `(apropos "WORKSPACE")` answer "what can I
-  call?" without reading a protocol document.
-- Internal modules (`coppice.layout`, `coppice.scene`, …) are not exported; scripts that reach
-  into them are on their own, which is a much smaller promise than a versioned IPC schema and
+- Package `coppice` exports the stable commands, queries and layout protocol, each with a
+  docstring and a real lambda list: the session (`start`, `run`, `advance`, `stop`), the
+  model (`workspaces`, `workspace-windows`, `workspace-frames`, `outputs`, the region and
+  frame accessors), the commands a key calls (`focus-window`, `move-window`,
+  `switch-workspace`, `set-layout`, `move-window-to-workspace`, `close-window`,
+  `maximize-window`, `overview-toggle`), the configuration surface (`current-config`,
+  `config-schema`, `commands`, `reload-config`), and the four layout generics with the
+  geometry helpers a policy builds on.  §5.5 is the table of which package holds what.
+- `(documentation 'coppice:focus-window 'function)` and `(apropos "WORKSPACE")` answer
+  "what can I call?" without reading a protocol document.  A test holds the promise: every
+  exported function answers `DOCUMENTATION` (slot accessors included -- a `DEFSTRUCT`
+  accessor's docstring is attached to its name by the file that defines it), every command
+  in `(commands)` carries a docstring and its positional arguments, and an advised command
+  keeps the docstring advice would otherwise cover with its dispatcher.
+- Internal functions and modules are not exported; a script that reaches into them with
+  `::` is on its own, which is a much smaller promise than a versioned IPC schema and
   costs nothing to make.
 - Deprecation is a warning from a function, not a protocol version bump.
 
@@ -401,8 +409,12 @@ risk.
   it runs.  A command is callable from a binding, the eval channel, a REPL and another
   command: one path, no registry protocol (D14).  `(commands)` answers a list of plists
   with `:name`, `:function`, `:doc`, `:arguments`, `:keys` and `:user`.
-- **Define a layout.**  Subclass `coppice:layout` and specialize `layout-rectangles`; name
-  the class in the layout section.  The geometry is testable without a screen.
+- **Define a layout.**  Subclass `coppice:layout`, specialize `layout-frame-rects` (and,
+  when it differs, `layout-insertion`, `layout-display` or `layout-boundaries`), and
+  register a name with `coppice:define-layout`; the name is then a `(layout ...)`
+  section's `:type`, and `--check-config` learns it from the `define-layout` form it
+  sees.  The geometry is arithmetic, so it is testable without a screen.  §5.7 is the
+  whole story, and the shipped example plugin carries one.
 - **React through hooks and advice** instead of patching a function that already has a name.
 - **Redefine a built-in function or method**, including `coppice:focus-window` or a layout
   method.  It is supported and it is how the compositor itself is developed; policy is
@@ -410,6 +422,31 @@ risk.
   event.  A different lambda list works where the call sites still fit and fails where they
   do not.  Redefinition is the last resort; a command, a hook or a layout is what to write
   when the behaviour has a name.
+
+**The extension API, in one table.**  Everything a configuration or a plugin may rely on
+is exported from one of three packages: `COPPICE.CONFIG` holds the section macros,
+`COPPICE.INIT` the hooks, advice and plugin loader, and `COPPICE` the compositor -- its
+queries, its commands and the layout protocol.  A plugin's package uses `CL`,
+`COPPICE.CONFIG` and `COPPICE.INIT`, so `COPPICE` is written with its prefix there, and a
+configuration evaluated in `COPPICE-USER` is the same.  Anything not in this table is
+internal and moves between releases; the four extension points above are the promise.
+
+| To | Call | Package |
+|---|---|---|
+| describe the session | `layout`, `workspace-layout`, `region`, `split`, `group`, `output`, `decoration`, `rule`, `layer-rule`, `bind`, `idle`, `keyboard`, `pointer`, `gaps`, `cursor`; `section`; `record-section` | `coppice.config`, `coppice.init` |
+| define a command | `define-command`, `commands` | `coppice.init`, `coppice` |
+| react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
+| change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
+| load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
+| define a layout | `layout` (the class), `layout-frame-rects`, `layout-insertion`, `layout-display`, `layout-boundaries`, `define-layout`, `register-layout`, `layout-types`, `layout-documentation`, `make-layout` | `coppice` |
+| build geometry for a layout | `inset-rect`, `split-rects`, `tile-sizes`, `cascade-rect`, `clamp-frame-rect`, `pair-frames-with-rects` | `coppice` |
+| read the model | `workspaces`, `workspace-name`, `workspace-windows`, `workspace-frames`, `workspace-shown-windows`, `workspace-layout-setting`, `workspace-focused`, `focused-window`, `window-context`, `current-config`, `config-schema` | `coppice` |
+| drive the session | `focus-window`, `move-window`, `switch-workspace`, `move-window-to-workspace`, `set-layout`, `cycle-layout`, `adjust-master-ratio`, `cycle-extent`, `maximize-window`, `minimize-window`, `close-window`, `overview-toggle` | `coppice` |
+| start a program | `spawn`, `spawn-command`, `program-found-p` | `coppice.init` |
+
+`layout-rectangles` is deliberately not in the required set: it is the count-based
+arithmetic the built-in policies also implement so their geometry can be tested without a
+group.  A policy needs one method, `layout-frame-rects`.
 
 **When it runs.**  Command-line flags choose what must exist before anything else -- the
 output, its size, the workspace count -- and the session is created first.  The file is then
@@ -926,28 +963,38 @@ just its frame tree, so a policy can read the focused client and the group's own
 settings -- `(workspace-layout-setting group :column-width)`, which is where per-group
 state goes, because a region's layout object is shared by its groups.
 
-Here is a policy in full, the way a user writes one:
+Here is a policy in full, the way a user writes one -- the shipped example plugin carries
+exactly this class in `coppice/config/plugins/example.lisp`, so it is a file to copy rather
+than code to reconstruct:
 
 ```lisp
-;; ~/.config/coppice/layouts/centred.lisp, after (load-plugin "layouts/centred") or
-;; straight in init.lisp.
+;; ~/.config/coppice/plugins/centred.lisp, after (load-plugin "centred") or straight in
+;; init.lisp.  A file dropped there is read into COPPICE.PLUGIN/CENTRED.
 (defclass centred (coppice:layout) ())
 
 (defmethod coppice:layout-frame-rects ((layout centred) group x y width height)
-  "One frame in the middle, the others in a strip below it."
-  (let* ((frames (coppice:container-frames (coppice:workspace-frames group)))
-         (main (first frames))
-         (rest (rest frames))
-         (main-height (floor (* height 3/4))))
-    (append (list (list main (+ x (floor width 4)) y (floor width 2) main-height))
-            (loop for frame in rest
-                  for index from 0
-                  collect (list frame x (+ y main-height (* index 40))
-                                width 40)))))
+  "The first frame two thirds of the region, the others sharing the strip below it."
+  (multiple-value-bind (x y width height)
+      (coppice:inset-rect x y width height (coppice:layout-margin layout))
+    (let* ((frames (coppice:container-frames (coppice:workspace-frames group)))
+           (main (first frames))
+           (rest (rest frames))
+           (gap (coppice:layout-gap layout))
+           (main-height (if rest (max 1 (- height (floor height 3))) height))
+           (strip-y (+ y main-height (if rest gap 0)))
+           (strip-height (max 1 (- height main-height (if rest gap 0))))
+           (strip (when rest (coppice:tile-sizes width (length rest) gap))))
+      (coppice:pair-frames-with-rects
+       frames
+       (append (when main (list (list x y width main-height)))
+               (loop for column in strip
+                     for offset = 0 then (+ offset column gap)
+                     collect (list (+ x offset) strip-y column strip-height)))))))
 
 (coppice:define-layout :centred (options)
-  "One big frame, the rest in a strip under it."
+  "One big frame, the rest in a row under it."
   (make-instance 'centred
+                 :name :centred
                  :gap (getf options :gaps 0)
                  :margin (getf options :margin 0)))
 ```
@@ -957,6 +1004,14 @@ Here is a policy in full, the way a user writes one:
 ```lisp
 (layout :default :centred :margin 8)
 ```
+
+`--check-config` cannot evaluate the class, but it reads the `(coppice:define-layout
+:centred ...)` form it sees and registers the name for the length of the check, the same
+way it registers a `define-command` for a binding below it.  So a file that defines its
+policy and then names it checks clean.  A layout that arrives from a plugin loaded at
+runtime is invisible to `--check-config` -- the check is of the file, not of the image --
+so check the file that defines the layout, or put the definition in the file the checker
+reads.
 
 The options a section may carry are shared by every policy: `:master-count`,
 `:master-ratio`, `:gaps`, `:margin`, `:column-width`, `:step`.  A policy reads the ones it
