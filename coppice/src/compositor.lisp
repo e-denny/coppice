@@ -438,6 +438,32 @@ region is showing when the name is not there."
                     (and region (region-selection region)))))
     (values region group)))
 
+(defun size-floating-window (client size &optional (compositor *compositor*))
+  "Give the floating frame holding CLIENT the SIZE, keeping its place, and return the rect.
+
+A rule that names a size is a rule about a floating window: a tiled window's size is the
+arrangement's, which is why the configuration refuses :SIZE without :FLOAT.  The frame keeps
+the position the cascade gave it and takes the rule's size, clamped inside the region its
+group is on; a client that is not floating, or has gone, answers NIL.  Applying the layout
+is what makes the next frame draw at the new size, since the rectangle is the state D156
+established."
+  (when (and client (live-window-p client))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (leaf (region-leaves (first (output-regions output))))
+        (dolist (group (coerce (region-groups leaf) 'list))
+          (dolist (frame (workspace-floating-frames group))
+            (when (member client (frame-stack frame) :test #'eq)
+              (let* ((current (frame-rect frame))
+                     (x (or (first current) (region-x leaf)))
+                     (y (or (second current) (region-y leaf)))
+                     (rect (clamp-frame-rect (list x y (first size) (second size))
+                                             (region-x leaf) (region-y leaf)
+                                             (region-width leaf) (region-height leaf))))
+                (setf (frame-rect frame) rect)
+                (apply-layout compositor)
+                (return-from size-floating-window rect))))))))
+  nil)
+
 (defun place-new-window (compositor surface)
   "Put SURFACE where COMPOSITOR's rules say, and return it.
 
@@ -455,7 +481,9 @@ way.  Returns SURFACE."
       (when region
         (assign-client :client surface :region region :group group
                        :float (and rule (getf rule :float))
-                       :compositor compositor))))
+                       :compositor compositor))
+      (when (and rule (getf rule :size))
+        (size-floating-window surface (getf rule :size) compositor))))
   surface)
 
 (defun output-primary-region (&optional (output (focused-output *compositor*)))

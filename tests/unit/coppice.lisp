@@ -4370,6 +4370,29 @@ tests below create."
                                 (coppice:workspace-named "2" compositor))))
           "because the rule is about the next window, not this one"))))
 
+(deftest a-rule-gives-a-floating-window-the-size-it-names
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-config-text compositor "(rule :app-id \"player\" :float t :size \"320x200\")")
+    (multiple-value-bind (surface node) (fake-window compositor :app-id "player"
+                                                       :width 640 :height 480)
+      (declare (ignore node surface))
+      (let ((frame (first (coppice:workspace-floating-frames
+                           (coppice:current-workspace compositor)))))
+        (ok (equal '(320 200) (cddr (coppice:frame-rect frame)))
+            "the floating frame is the size the rule names, not the client's request")))))
+
+(deftest a-reapply-rule-resizes-a-window-already-floating
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-config-text compositor "(rule :app-id \"player\" :float t)")
+    (fake-window compositor :app-id "player" :width 640 :height 480)
+    (apply-config-text
+     compositor
+     "(rule :app-id \"player\" :float t :size (400 300) :reapply t)")
+    (let ((frame (first (coppice:workspace-floating-frames
+                         (coppice:current-workspace compositor)))))
+      (ok (equal '(400 300) (cddr (coppice:frame-rect frame)))
+          "a reapply rule resizes the window that is already floating"))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Layer rules that name an output, refuse a zone, or hide the bar
 ;;;

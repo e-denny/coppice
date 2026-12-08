@@ -686,7 +686,12 @@ client, or NIL when it has gone."
 ;;; ---------------------------------------------------------------------------
 
 (defun overview-press (compositor view x y)
-  "Begin a click or a drag at (X, Y), or close a window when the press is on its close box."
+  "Begin a click or a drag at (X, Y), or close a window when the press is on its close box.
+
+COMPOSITOR is part of the pointer handler's shape rather than used here: a press writes the
+view's own pointer state, and the close it may ask for leaves the overview up, so there is
+nothing on the compositor to change."
+  (declare (ignore compositor))
   (let ((hit (overview-hit view x y)))
     (if (eq (getf hit :kind) :close)
         (overview-close-entry (getf hit :entry))

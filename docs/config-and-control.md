@@ -730,12 +730,17 @@ decides and a later one never overrides it, so a specific rule belongs above a g
 `:workspace` names a group of the destination region and falls back to the group the region is
 showing; `:layout` is given to that group, which is per-group state, so the next window the rule
 sends there is arranged the same way; `:float t` puts the window in a floating frame of the
-group instead of a tile.  Both matchers compare the whole string case-insensitively -- there are
+group instead of a tile, and `:size` gives that frame the size the rule names -- `:size
+"800x600"` or `:size (800 600)` -- so a dialog opens at the size it is meant to have.  A rule
+with a size must also say `:float t`: a tiled window's size is the arrangement's, and the
+checker says so rather than accepting a key that could never apply.  Both matchers compare the
+whole string case-insensitively -- there are
 no patterns yet -- and a rule must give at least one of them, because a rule that names no
 window would take every launch.  A name the running tree does not have is ignored rather than
 refusing the launch, so a rule that outlives a configuration change still places the window.  A
-rule is about a **new** window: applying a configuration does not move what is already on
-screen, and `:reapply` does not exist yet (D157).
+rule is about a **new** window unless it says `:reapply t`, in which case applying a
+configuration puts the windows it names where it says -- the same region, group, layout, float
+and size a launch gets -- with the keyboard left where it was (D157, D188, D207).
 
 **A layer rule names a layer surface and the layer it is drawn in.**  Layers are not
 windows and do not map, so their placement has its own section: a `(layer-rule ...)`
@@ -965,8 +970,7 @@ snap while a pointer drag is in flight (a continuous gesture that jumps fights t
 snapping is what a key press does), a
 tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame, an
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
-closes behind it, `:reapply`,
-a rule that names a size or a layer surface, and a state file that remembers a region
+closes behind it, a rule that names a layer surface, and a state file that remembers a region
 tree -- structure belongs to the configuration, so a restart rebuilds it from the file, and
 the windows a vanished output held are remembered in the image rather than in the file,
 because they last only as long as their clients (D143, D205).

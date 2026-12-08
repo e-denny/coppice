@@ -340,6 +340,7 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
             (:region . region-name)
             (:workspace . group-name)
             (:float . boolean)
+            (:size . window-size)
             (:reapply . boolean)
             (:layout . layout-form)
             ,@*layout-keys*
@@ -656,6 +657,25 @@ an unknown modifier, a repeated modifier and an empty key name are CONFIG-ERRORS
         (setf mask (logior mask (cdr entry)))))
     (values mask key)))
 
+(defun parse-size-value (value)
+  "VALUE as (WIDTH HEIGHT) from a string such as \"800x600\" or a two-element list.
+
+Both numbers must be positive integers, so a size of zero or a fraction is not a size.
+Returns NIL when VALUE is neither form, which is what lets a checker report its own
+message for the section it is reading."
+  (let ((size (if (stringp value)
+                  (let* ((text (string-trim " " value))
+                         (at (position #\x text)))
+                    (and at
+                         (list (parse-integer text :end at :junk-allowed t)
+                               (parse-integer text :start (1+ at) :junk-allowed t))))
+                  (and (config:proper-list-p value) (= 2 (length value))
+                       (copy-list value)))))
+    (and size
+         (every (lambda (dimension) (and (integerp dimension) (plusp dimension)))
+                size)
+         size)))
+
 (defun check-value (type value section key file line)
   "Check VALUE against TYPE and return it, or signal a CONFIG-ERROR.
 
@@ -745,22 +765,22 @@ was found, and FILE and LINE locate it for the report."
            (wrong "a region name such as :left"))
          (string-downcase name)))
       (output-mode
-       (let ((size (if (stringp value)
-                       (let* ((text (string-trim " " value))
-                              (at (position #\x text)))
-                         (and at
-                              (list (parse-integer text :end at :junk-allowed t)
-                                    (parse-integer text :start (1+ at) :junk-allowed t))))
-                       (and (config:proper-list-p value) (= 2 (length value))
-                            (copy-list value)))))
-         (unless (and size
-                      (every (lambda (dimension) (and (integerp dimension) (plusp dimension)))
-                             size))
+       (let ((size (parse-size-value value)))
+         (unless size
            (config-fail (format nil "~A ~A must be a size such as \"1920x1080\" or (1920 1080), not ~S"
                                 key section value)
                         :file file :line line
                         :expected "a size such as \"1920x1080\"" :got value))
          (list :width (first size) :height (second size))))
+      (window-size
+       (let ((size (parse-size-value value)))
+         (unless size
+           (config-fail (format nil "~A ~A must be a size such as \"800x600\" or (800 600), not ~S"
+                                key section value)
+                        :file file :line line
+                        :expected "a size such as \"800x600\" or (800 600)" :got value
+                        :hint "both numbers are layout pixels, and a floating window takes them"))
+         size))
       (xkb-name
        (let ((name (name-string value)))
          (unless name
@@ -1377,13 +1397,20 @@ for anything the schema does not allow."
           (:rule
            (let ((app-id (getf options :app-id))
                  (title (getf options :title))
-                 (workspace (getf options :workspace)))
+                 (workspace (getf options :workspace))
+                 (size (getf options :size)))
              (unless (or app-id title)
                (config-fail "a rule needs :app-id or :title to say which window it means"
                             :file file :line line :form form
                             :expected "at least one of :app-id, :title"
                             :got (list :app-id app-id :title title)
                             :hint "a rule that names no window would take every launch"))
+             (when (and size (not (getf options :float)))
+               (config-fail "a rule with :size needs :float t"
+                            :file file :line line :form form
+                            :expected "both :size and :float t"
+                            :got (list :size size :float (getf options :float))
+                            :hint "a tiled window's size is the layout's; :size is for a floating window"))
              (when (and workspace known-workspaces
                         (not (member workspace known-workspaces :test #'string=)))
                (config-fail (format nil "there is no workspace named ~S" workspace)
@@ -1397,6 +1424,7 @@ for anything the schema does not allow."
                    :region (getf options :region)
                    :workspace workspace
                    :float (getf options :float)
+                   :size size
                    :reapply (and (getf options :reapply) t)
                    :decoration (decoration-options options)
                    :spec (merged-layout-spec (getf options :layout) options
@@ -2548,6 +2576,8 @@ windows were moved."
               (assign-client :client window :region region :group group
                              :float (getf rule :float) :focus nil
                              :compositor compositor)
+              (when (getf rule :size)
+                (size-floating-window window (getf rule :size) compositor))
               (incf moved))))))
     moved))
 

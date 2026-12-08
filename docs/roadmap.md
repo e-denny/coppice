@@ -684,7 +684,11 @@ Window management
 - [x] window rules (app-id/title → region/group/layout/float): checked with the schema's
       suggestions, applied when a window maps, first match wins, and a rule's layout goes to
       the destination group (D157)
-- [ ] window rules that name an output or a size, and `:reapply` for windows already on screen
+- [x] window rules that name an output or a size, and `:reapply` for windows already on
+      screen: `:output` and `:region` were already there (D162) and `:reapply` came with the
+      reload work (D188), so the slice's remainder was `:size` -- a floating window's frame
+      takes the size the rule names, the checker refuses `:size` without `:float t`, and a
+      `:reapply` rule resizes a window that is already floating (D207)
 - [x] layer rules and exclusive zones (D180): a `(layer-rule :namespace ... :layer ...)`
       section overrides the layer a layer surface asked for, and the region tree is rebuilt
       around the area the exclusive zones leave, so tiling, the cascade and fullscreen stop

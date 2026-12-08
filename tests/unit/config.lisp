@@ -887,6 +887,18 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
     (ok (equal "t or nil" (coppice:config-error-expected condition))
         "the error says what a boolean looks like")))
 
+(deftest a-rule-may-give-a-floating-window-a-size
+  (ok (parse-text "(rule :app-id \"player\" :float t :size \"320x200\")")
+      "a size is a string the same way a mode is")
+  (ok (parse-text "(rule :app-id \"player\" :float t :size (320 200))")
+      "or a list of two numbers")
+  (let ((condition (check-fails "(rule :app-id \"player\" :size \"320x200\")")))
+    (ok (search "floating" (or (coppice:config-error-hint condition) "")
+                :test #'char-equal)
+        "a size without :float says a tiled window's size is the layout's"))
+  (check-fails "(rule :app-id \"player\" :float t :size \"wide\")")
+  (check-fails "(rule :app-id \"player\" :float t :size (320 0))"))
+
 (deftest a-rule-names-a-workspace-that-exists
   (check-fails "(rule :app-id \"x\" :workspace \"9\")"
                :known-workspaces '("1" "2" "3")
