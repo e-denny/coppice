@@ -823,7 +823,13 @@ A binding names a command and its arguments, positionally and by keyword:
 `(rotate-frame :direction :next)`, `(split-region :direction :row :ratio 1/2)`,
 `(focus-window :direction :previous)`, `(switch-workspace "3")`, `(quit)`.  A region, a
 group and a step are how a key says where and how much: `(switch-workspace "code" :region
-:left)` shows a group on the side of a split a binding names, and
+:left)` shows a group on the side of a split a binding names, and `:output` says which
+screen that region is on -- `(switch-workspace "code" :region "left" :output "HDMI-A-1")`
+-- because two outputs may both call a side "left".  With no `:region` the output's primary
+region is meant, so `(switch-workspace "code" :output "HDMI-A-1")` shows a group on the
+second monitor without knowing how its tree is divided.  A file that describes its outputs
+with `(output ...)` blocks is checked pair by pair: the region must be one that block
+declares, and a block with only settings gives its output one region with no name to reach.
 `(adjust-master-ratio -0.05)` or `(resize-column 40)` move a divider's value by a step,
 clamped to the range the layout accepts, and `(move-floating :left :step 24)`,
 `(resize-floating :right :snap nil)` or `(move-floating :left :grid 16)` nudge a floating
@@ -945,8 +951,7 @@ snapping is what a key press does), a
 tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame, an
 animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, `:reapply`,
-a rule that names a size or a layer surface, a region name that a binding can qualify by
-output, and a state file that remembers a region
+a rule that names a size or a layer surface, and a state file that remembers a region
 tree -- structure belongs to the configuration, so a restart rebuilds it from the file.
 A second screen on a card has its own target, its own frame and its own regions, but the
 pointer is drawn into its frames rather than moved by a cursor plane of its own, and its

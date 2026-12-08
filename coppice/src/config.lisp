@@ -390,7 +390,7 @@ does not matter; the last name in a key specification is the key itself.")
 (defparameter *command-schema*
   '(("QUIT" :function coppice:quit :arguments () :keys ())
     ("SWITCH-WORKSPACE" :function coppice:switch-workspace
-     :arguments (workspace) :keys ((:region . region-name)))
+     :arguments (workspace) :keys ((:region . region-name) (:output . output-name)))
     ("FOCUS-NEXT-WINDOW" :function coppice:focus-next-window :arguments () :keys ())
     ("FOCUS-PREVIOUS-WINDOW" :function coppice:focus-previous-window :arguments () :keys ())
     ("FOCUS-WINDOW" :function coppice:focus-window
@@ -411,7 +411,7 @@ does not matter; the last name in a key specification is the key itself.")
      :arguments () :keys ((:direction . step-direction)))
     ("SPLIT-REGION" :function coppice:split-region
      :arguments ()
-     :keys ((:region . region-name)
+     :keys ((:region . region-name) (:output . output-name)
             (:direction . split-direction) (:ratio . ratio) (:grouping . grouping)))
     ("RESIZE-COLUMN" :function coppice:resize-column
      :arguments (delta) :keys ((:group . group-name)))
@@ -1997,7 +1997,8 @@ and the referential checks are therefore the same code in both cases."
                     (setf layer-rules (append layer-rules (list section))))
                    (:rule
                     (when (getf section :region)
-                      (push (cons (getf section :region) line) region-references))
+                      (push (list (getf section :region) (getf section :output) line)
+                            region-references))
                     (when (find-if (lambda (rule)
                                      (and (equal (getf section :app-id) (getf rule :app-id))
                                           (equal (getf section :title) (getf rule :title))))
@@ -2012,7 +2013,8 @@ and the referential checks are therefore the same code in both cases."
                    (:bind
                     (let ((named (getf (getf section :keys) :region)))
                       (when named
-                        (push (cons named line) region-references)))
+                        (push (list named (getf (getf section :keys) :output) line)
+                              region-references)))
                     (let ((key (getf section :key))
                           (modifiers (getf section :modifiers)))
                       (when (find-if (lambda (binding)
@@ -2068,17 +2070,43 @@ and the referential checks are therefore the same code in both cases."
             ;; A binding or a rule may name a region because a region tree is configuration
             ;; (D143), so the names it may use are the ones the file declares, on whichever
             ;; output it declares them; with no region section there is nothing to check and
-            ;; a name resolves when it runs.
+            ;; a name resolves when it runs.  An :OUTPUT beside the name is checked the same
+            ;; way, against that output's own block, because two screens may both call a
+            ;; side "main" and the pair is what a binding means.
             (let ((declared (append (sections-of regions nil)
                                     (loop for description in output-descriptions
                                           append (getf description :regions)))))
               (dolist (reference region-references)
-                (when (and declared
-                           (not (region-description declared (car reference))))
-                  (config-fail (format nil "there is no region named ~S" (car reference))
-                               :file file :line (cdr reference)
-                               :expected (region-names declared)
-                               :hint (closest-from (car reference) (region-names declared))))))
+                (destructuring-bind (name output line) reference
+                  (let ((block (and output
+                                    (find output output-descriptions
+                                          :key (lambda (description)
+                                                 (getf description :name))
+                                          :test #'string-equal))))
+                    (cond
+                      ((and output output-descriptions (null block))
+                       (config-fail
+                        (format nil "there is no output ~S described by this file" output)
+                        :file file :line line
+                        :expected (mapcar (lambda (description)
+                                            (getf description :name))
+                                          output-descriptions)
+                        :got output
+                        :hint "an output with no (output ...) block keeps one unnamed region"))
+                      ((and block
+                            (not (region-description (getf block :regions) name)))
+                       (config-fail
+                        (format nil "there is no region named ~S on output ~S" name output)
+                        :file file :line line
+                        :expected (region-names (getf block :regions))
+                        :hint (or (closest-from name (region-names (getf block :regions)))
+                                  "name the region in that output's block")))
+                      ((and (null block) declared
+                            (not (region-description declared name)))
+                       (config-fail (format nil "there is no region named ~S" name)
+                                    :file file :line line
+                                    :expected (region-names declared)
+                                    :hint (closest-from name (region-names declared)))))))))
             (make-instance 'config
                            :path (pathname file)
                            :default-layout default-layout

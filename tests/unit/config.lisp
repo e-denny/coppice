@@ -763,6 +763,39 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
 (bind \"Super+2\" (switch-workspace \"1\" :region :rght))"
                :hint "right"))
 
+(deftest a-binding-may-qualify-a-region-name-by-output
+  (ok (parse-text
+       "(output \"eDP-1\" (region main :groups (\"1\")))
+(output \"HDMI-A-1\" (region main :groups (\"1\")))
+(bind \"Super+2\" (switch-workspace \"2\" :region \"main\" :output \"HDMI-A-1\"))")
+      "a region name and an output name are checked together")
+  (ok (parse-text
+       "(output \"eDP-1\" (region main :groups (\"1\")))
+(bind \"Super+2\" (switch-workspace \"2\" :output \"eDP-1\"))")
+      "an output alone needs no region name, because its primary one is meant")
+  (ok (parse-text
+       "(output \"eDP-1\" (region main :groups (\"1\")))
+(output \"HDMI-A-1\" (region main :groups (\"1\")))
+(rule :app-id \"video\" :region \"main\" :output \"HDMI-A-1\")")
+      "a rule's region is checked against the output it names too")
+  (let ((condition (check-fails
+                    "(output \"eDP-1\" (region main :groups (\"1\")))
+(output \"HDMI-A-1\" (region aux :groups (\"1\")))
+(bind \"Super+2\" (switch-workspace \"2\" :region \"main\" :output \"HDMI-A-1\"))")))
+    (ok (equal '("aux") (coppice:config-error-expected condition))
+        "the region must be one of that output's, not one of another's"))
+  (let ((condition (check-fails
+                    "(output \"eDP-1\" (region main :groups (\"1\")))
+(bind \"Super+2\" (switch-workspace \"2\" :region \"main\" :output \"DP-9\"))")))
+    (ok (equal '("eDP-1") (coppice:config-error-expected condition))
+        "an output the file does not describe cannot have a named region"))
+  (let ((condition (check-fails
+                    "(output \"eDP-1\" :mode \"1920x1080\")
+(bind \"Super+2\" (switch-workspace \"2\" :region \"main\" :output \"eDP-1\"))")))
+    (ok (search "name the region" (or (coppice:config-error-hint condition) "")
+                :test #'char-equal)
+        "and a settings-only block names no region to reach")))
+
 (deftest a-delta-is-a-non-zero-number
   (ok (parse-text "(bind \"Super+h\" (adjust-master-ratio -0.05))"))
   (ok (parse-text "(bind \"Super+l\" (resize-column 40))"))

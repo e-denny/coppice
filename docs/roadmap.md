@@ -639,10 +639,13 @@ Layouts
 - [x] per-output regions: an `(output "eDP-1" ...)` block gives one output its own tree,
       named after the connector a VT session programmed; an output the file does not name
       keeps a one-region screen, and a rule may name an output (D162)
-- [ ] an output name a binding can use, and hotplug: a second output added to a running
-      session gets a tree when the configuration is applied again, not when it appears.
-      The protocol announcement/withdrawal is done (D170); the second output is not yet a
-      place windows are rendered, so this remains open
+- [x] an output name a binding can use: `:region` with `:output` means that screen's region,
+      `:output` alone means its primary region, and the pair is checked against the file's
+      `(output ...)` blocks (D204).  Hotplug renders: an output is announced and withdrawn
+      (D170), a running session can be given another output with its own tree and have it
+      taken away (D181), and a VT session adds and removes a screen as a cable moves, with
+      the tree the file describes for it (D192); a second physical monitor's walk stays a
+      live harness
 - [ ] hotplug restore of group→output mapping, and a region tree in the state file
 - [x] config sections for a split screen and for a tag set: `(region ...)`, `(split ...)` and
       `(group ...)`, checked together as one tree (D149)

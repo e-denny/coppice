@@ -3265,6 +3265,43 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
           (ok (= 1 (length (coppice:region-clients hdmi-right)))
               "and only there"))))))
 
+(deftest a-binding-switches-a-group-on-the-output-it-names
+  (with-coppice (compositor :width 800 :height 600)
+    (let ((second (add-second-output compositor)))
+      (apply-rule-config
+       compositor
+       "(output \"output-1\"
+  (region main :groups (\"1\" \"2\")))
+(output \"HDMI-A-1\"
+  (region main :groups (\"1\" \"2\")))
+(bind \"Super+F1\" (switch-workspace \"2\" :region \"main\" :output \"HDMI-A-1\"))
+(bind \"Super+F2\" (switch-workspace \"2\" :output \"output-1\"))")
+      (let* ((first-main
+               (first (coppice:region-leaves
+                       (first (coppice:output-regions
+                               (first (coppice:compositor-outputs compositor)))))))
+             (hdmi-main (first (coppice:region-leaves
+                                (first (coppice:output-regions second))))))
+        (flet ((shown (region)
+                 (coppice:workspace-name (coppice:region-selection region))))
+          (ok (string= "1" (shown first-main)) "both screens start on group 1")
+          (ok (string= "1" (shown hdmi-main)))
+          (cf:inject-key compositor "Super_L" :pressed)
+          (ok (eq t (cf:inject-key compositor "F1" :pressed))
+              "the binding consumed the key")
+          (cf:inject-key compositor "F1" :released)
+          (cf:inject-key compositor "Super_L" :released)
+          (ok (string= "2" (shown hdmi-main))
+              "the region name is looked up on the output the binding names")
+          (ok (string= "1" (shown first-main))
+              "and the first screen is left alone")
+          (cf:inject-key compositor "Super_L" :pressed)
+          (cf:inject-key compositor "F2" :pressed)
+          (cf:inject-key compositor "F2" :released)
+          (cf:inject-key compositor "Super_L" :released)
+          (ok (string= "2" (shown first-main))
+              "an output with no region name means its primary region"))))))
+
 (deftest a-rule-that-names-an-output-nobody-has-goes-where-it-would-have
   (with-coppice (compositor :width 800 :height 600)
     (apply-rule-config compositor "(rule :app-id \"video\" :output \"DP-9\")")

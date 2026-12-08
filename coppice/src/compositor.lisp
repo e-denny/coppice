@@ -512,23 +512,48 @@ case-insensitively, because a connector name is a label rather than a symbol."
        (find name (compositor-outputs compositor)
              :key #'output-name :test #'string-equal)))
 
-(defun region-designator (region &optional (compositor *compositor*))
+(defun output-designator (output &optional (compositor *compositor*))
+  "OUTPUT as a COPPICE-OUTPUT: the object itself, or its name.
+
+NIL stays NIL, so a caller can write (and output ...) or hand it straight to
+REGION-DESIGNATOR.  A name with no output behind it is an error that lists the outputs,
+because a binding that names a monitor the session does not have has made a mistake worth
+hearing about."
+  (cond
+    ((null output) nil)
+    ((typep output 'coppice-output) output)
+    (t (let ((name (typecase output
+                     (string output)
+                     (symbol (string output))
+                     (t (error "~S is not an output or an output name" output)))))
+         (or (output-named name compositor)
+             (error "no output named ~S; the outputs are ~{~A~^, ~}"
+                    name (mapcar #'output-name (compositor-outputs compositor))))))))
+
+(defun region-designator (region &optional (compositor *compositor*) output)
   "REGION as a region object: the object itself, or the name of a leaf.
 
 NIL stays NIL, so a caller can write (or (region-designator ...) (current-region ...)).
 A name with no region behind it is an error that names the regions there are, because a
-binding that names the wrong side of a split has made a mistake worth hearing about."
+binding that names the wrong side of a split has made a mistake worth hearing about.
+OUTPUT, an output or its name, narrows a name to that output's regions: two screens may
+both call a side of a split \"main\", and a binding that means the HDMI one says so with
+:OUTPUT, which is what makes the name mean one region rather than the first of two."
   (cond
     ((null region) nil)
     ((typep region 'region-node) region)
-    (t (let ((name (typecase region
-                     (string region)
-                     (symbol (string region))
-                     (t (error "~S is not a region or a region name" region)))))
-         (or (region-named name compositor)
-             (error "no region named ~S; the regions are ~{~A~^, ~}"
-                    name (loop for leaf in (screens compositor)
-                               collect (or (region-name leaf) "unnamed"))))))))
+    (t (let* ((name (typecase region
+                      (string region)
+                      (symbol (string region))
+                      (t (error "~S is not a region or a region name" region))))
+              (output (output-designator output compositor)))
+         (or (region-named name compositor output)
+             (error "no region named ~S~@[ on output ~S~]; the regions are ~{~A~^, ~}"
+                    name (and output (output-name output))
+                    (loop for leaf in (if output
+                                          (region-leaves (first (output-regions output)))
+                                          (screens compositor))
+                          collect (or (region-name leaf) "unnamed"))))))))
 
 (defun group-designator (group &optional (compositor *compositor*))
   "GROUP as a WORKSPACE: the object itself, or the name of one, or NIL.
@@ -1301,18 +1326,24 @@ region always wraps, because its groups were decided when it was made.  Returns 
       (return-from switch-group-by (region-add-group region)))
     (aref groups target)))
 
-(defun switch-workspace (target &key region (compositor *compositor*))
+(defun switch-workspace (target &key region output (compositor *compositor*))
   "Show TARGET on REGION of COMPOSITOR and return the group.
 
 TARGET is a WORKSPACE, a name or a symbol naming one, a zero-based index into the
 region's groups, or :NEXT or :PREVIOUS to step from the group that is shown.  REGION is
 a region or the name of one and defaults to the focused region, so (switch-workspace \"code\" :region :left) is a binding that shows the group
-called code on the left of a split.  The clients of the group being left are hidden, the
+called code on the left of a split.  OUTPUT, an output or its name, says which screen the
+region is on -- two outputs may both call a side \"main\" -- and with no REGION it means
+that output's primary region, so a two-monitor file can put a group on the second screen
+without repeating the region's name; with neither, the focused region is the answer.  The
+clients of the group being left are hidden, the
 new ones are shown and laid out, and the new group's remembered window takes the
 keyboard; an empty group clears it.  Signals an error for a name or index that does not
 exist, because a binding or a script that asks for group 12 on a nine-group region has
 made a mistake worth hearing about."
-  (let* ((region (or (region-designator region compositor)
+  (let* ((output (output-designator output compositor))
+         (region (or (region-designator region compositor output)
+                     (and output (output-primary-region output))
                      (current-region compositor)))
          (group (region-target-group region target)))
     (select-group region group compositor)))
@@ -1357,16 +1388,20 @@ already shown does nothing and is not an error.  Returns GROUP."
         (ignore-errors (save-state compositor))))
     group))
 
-(defun split-region (&key region (direction :row) (ratio 1/2) grouping layout groups
+(defun split-region (&key region output (direction :row) (ratio 1/2) grouping layout groups
                           (compositor *compositor*))
   "Split REGION in two, give each side its own groups and return the new tree.
 
 REGION defaults to the focused one, which is what a binding means by splitting the screen
-when it names no side.  This is the ultra-wide arrangement: a DWINDLE region on the left, a
+when it names no side.  OUTPUT, an output or its name, says which screen REGION is on,
+as SWITCH-WORKSPACE's does, and with no REGION it means that output's primary region.
+This is the ultra-wide arrangement: a DWINDLE region on the left, a
 FLOATING one on the right, each with its own groups and its own selection.  The new side
 copies REGION's group names (empty), or takes GROUPS, GROUPING and LAYOUT when given.  The
 focused output's region tree is replaced.  Returns the new tree."
-  (let* ((region (or (region-designator region compositor)
+  (let* ((screen (output-designator output compositor))
+         (region (or (region-designator region compositor screen)
+                     (and screen (output-primary-region screen))
                      (current-region compositor)))
          (output (or (region-output region)
                      (and compositor (focused-output compositor))))
