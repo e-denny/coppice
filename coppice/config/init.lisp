@@ -164,6 +164,25 @@
 (bind "Super+Alt+Shift+Up"    (resize-floating :up))
 (bind "Super+Alt+Shift+Down"  (resize-floating :down))
 
+;;; The environment every program this session starts is given.  A toolkit that would still
+;;; rather speak X11 is told to speak Wayland -- which on a compositor with no Xwayland is
+;;; the only way the program can run at all -- and a bar's own children inherit it, because
+;;; the bar inherited it first.  Only programs this session starts are affected; nothing
+;;; outside it changes.  Remove a line whose program crashes with the variable rather than
+;;; without it; the value "wayland;xcb" lets Qt fall back to X11 when a plugin is missing.
+(env "MOZ_ENABLE_WAYLAND" "1"                 ; Firefox and Thunderbird
+     "GDK_BACKEND" "wayland"                  ; GTK 3 and GTK 4
+     "QT_QPA_PLATFORM" "wayland;xcb"          ; Qt 5 and Qt 6, with a fallback
+     "SDL_VIDEODRIVER" "wayland"              ; SDL2 games and emulators
+     "CLUTTER_BACKEND" "wayland"              ; the GNOME-era toolkits
+     "ELECTRON_OZONE_PLATFORM_HINT" "auto")   ; Electron's own way of saying "prefer Wayland"
+
+;;; The pointer gesture.  A modifier and the left button drag a floating window, resize it
+;;; from an edge or corner, or move a region split's line; Super is the default, and a
+;;; session nested inside a compositor that takes Super names another one instead.
+;;
+;; (drag :modifier :alt)
+
 ;;; A modifier and the wheel are keys too: one gesture moves one group, whether it is a
 ;;; notch of a wheel or a flick on a touchpad, and an ordinary scroll still goes to the
 ;;; window under the pointer.  ScrollLeft and ScrollRight are the horizontal axis.
@@ -214,6 +233,12 @@
 
 ;;; Where a few known programs belong.  A rule matches the application id or the title,
 ;;; the first match wins, and a rule is about the next window unless it says :reapply t.
+;;; A toolkit window that draws its own header bar and never negotiates
+;;; zxdg_decoration_manager_v1 -- GTK does not -- shows that bar *and* this file's bar.
+;;; :bar :never gives it the frame's border alone, so the window wears one title bar.
+;;
+;; (rule :app-id "pavucontrol" :bar :never)
+
 (rule :app-id "firefox" :workspace "2")
 (rule :app-id "pavucontrol" :float t)
 (rule :title "Picture-in-Picture" :float t)

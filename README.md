@@ -240,7 +240,9 @@ What exists:
   A session is
   headless, nested inside another compositor,
   or on a VT:
-  `coppice:main` nests by default when WAYLAND_DISPLAY names a live compositor, and
+  `coppice:main` nests by default when WAYLAND_DISPLAY names a live compositor -- and takes
+  the parent output's scale, so a window inside a scale-2 session draws at density 2 rather
+  than presenting a scale-1 buffer to be stretched -- and
   `--headless`/`--nested`/`--drm` choose explicitly. On a VT every connected connector
   becomes a screen of its own, placed left to right with its own frame, regions and
   `wl_output`, and a cable plugged in or pulled out is noticed within a second: the new
@@ -272,16 +274,19 @@ What exists:
   reloads it, and an edit on disk is noticed by a one-second poll -- a reload reapplies
   only the sections that changed, while `--check-config` still reads the file as data with
   every `#` reader macro disabled and checks it without evaluating anything.  `layout`,
-  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `pointer`, `gaps`,
-  `decoration`, `rule` and `bind` sections are supported, an `(output ...)` block may name
+  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `pointer`, `gaps`, `drag`,
+  `env`, `decoration`, `rule` and `bind` sections are supported, an `(output ...)` block may name
   its mode and scale, a `(gaps ...)` section is the spacing every layout takes unless it
   names its own, a `(pointer ...)` section may name the mouse's acceleration, its scrolling
   direction and whether the keyboard follows the pointer, `(decoration ... :client-side t)`
   makes the session expect its clients to draw their own decorations, a scrolling layout
   takes `:extent-presets` and `:default-extent` for its column widths, a binding may name
   `ScrollUp`, `ScrollDown`, `ScrollLeft` or `ScrollRight` so a modifier and the wheel run a
-  command, and `(cursor :size 24 :theme "Adwaita")` draws the pointer at a size and from an
-  X cursor theme's files --
+  command, `(cursor :size 24 :theme "Adwaita")` draws the pointer at a size and from an
+  X cursor theme's files, a `(drag :modifier :alt)` section moves the press-to-drag gesture
+  off Super, an `(env "GDK_BACKEND" "wayland")` section gives every program the session
+  starts the variables that make a toolkit speak Wayland, and a rule's `:bar` or
+  `:border-width` overrides the chrome one window wears --
   a region describes a leaf, a split joins two of them into the screen's tree and a group
   gives one group its own layout, with the tree checked as a whole (D149), an `(output ...)`
   block gives one output its own tree -- named after the connector a VT session programmed --

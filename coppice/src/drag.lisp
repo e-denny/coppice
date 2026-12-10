@@ -33,11 +33,12 @@
 ;;;; is its rectangle; the others' are the spaces the layout drew, with the same
 ;;;; arithmetic the layout used to draw them.
 ;;;;
-;;;; The gesture is Super and the left button within a few pixels of a line.  A
+;;;; The gesture is a modifier and the left button within a few pixels of a line.  A
 ;;;; modifier is required because a line is the edge of a client's rectangle rather
 ;;;; than a gap (a split has no gap, D143), so without one the press belongs to the
 ;;;; client -- and a compositor that takes those silently is a compositor whose windows
-;;;; cannot be clicked at their edges.
+;;;; cannot be clicked at their edges.  Which modifier is the configuration's: Super
+;;;; unless a (drag ...) section names another, because the built-in key map uses Alt.
 
 (in-package #:cl-user)
 
@@ -46,14 +47,79 @@
 (defparameter +boundary-tolerance+ 5
   "How far from a boundary a press still grabs it, in layout pixels.")
 
-(defun drag-modifier-p (&optional (compositor *compositor*))
-  "True when the modifier that turns a press into a boundary drag is held.
+(defparameter *drag-modifiers*
+  `((:super . ,input:+modifier-mod4+)
+    (:alt . ,input:+modifier-mod1+)
+    (:ctrl . ,input:+modifier-control+))
+  "The modifiers a (drag ...) section accepts, and the mask each names.
 
-Super, because the default bindings use Alt and a pointer gesture should not share a
-modifier with the keys that walk windows and groups."
+These are the same modifiers a binding may name, spelled as keywords because a section
+holds keywords and not masks; SUPER is Mod4 and ALT is Mod1, as in a key specification.
+DRAG-MODIFIER-MASK is what reads one.")
+
+(defun drag-modifier-mask (name)
+  "The xkbcommon modifier mask NAME (a keyword) names.
+
+A name the section does not list answers NIL; the checker refuses it before a session
+starts, so this is the belt to that braces."
+  (cdr (assoc name *drag-modifiers* :test #'eq)))
+
+(defun drag-modifier-p (&optional (compositor *compositor*))
+  "True when the modifier that turns a press into a drag is held.
+
+The modifier is the configuration's, from the (drag ...) section: Super unless the file
+says otherwise, because the built-in key map uses Alt and a pointer gesture should not
+share a modifier with the keys that walk windows and groups.  A file that runs nested
+inside a compositor which takes Super -- or on a keyboard with no Super key -- names
+another one instead of losing the gesture."
   (and compositor
-       (logtest input:+modifier-mod4+
+       (logtest (compositor-drag-modifier compositor)
                 (input:modifiers-depressed (cf:compositor-modifiers compositor)))))
+
+(defun tiled-window-p (client &optional (compositor *compositor*))
+  "True when CLIENT is in a frame the arrangement owns rather than a floating one.
+
+A client the model does not hold yet -- one being placed, or one that has mapped without
+a frame -- is not tiled: the arrangement has not claimed its rectangle, so a gesture on
+it is the framework's to make."
+  (and client compositor
+       (let ((frame (window-frame client compositor)))
+         (and frame (null (floating-frame-of-client compositor client))))))
+
+;;; A tiled window's rectangle is the layout's, so a client that asks to move or resize
+;;; itself is asking the compositor to take it out of the arrangement.  Running that as a
+;;; free grab is what makes a window slide out from under its frame's border and bar, and
+;;; the layout pass puts it back on release, so the gesture is refused instead: a tiled
+;;; window cannot be dragged out of its tile by its own title bar.  A floating window is
+;;; unaffected -- the grab moves it and GRAB-ENDED writes the rectangle into the frame.
+
+(defmethod srv:toplevel-move-requested :around ((surface cf:cf-surface)
+                                                toplevel serial seat)
+  "Refuse a client-requested move of a tiled window; pass everything else through."
+  (declare (ignore serial seat))
+  (let ((compositor (cf:surface-compositor surface)))
+    (if (and (typep compositor 'coppice-compositor)
+             (tiled-window-p surface compositor))
+        (progn
+          (srv:log-message :debug
+                           "toplevel ~D: a move request on a tiled window is refused; the arrangement owns its rectangle"
+                           (srv:resource-id toplevel))
+          nil)
+        (call-next-method))))
+
+(defmethod srv:toplevel-resize-requested :around ((surface cf:cf-surface)
+                                                  toplevel serial seat edges)
+  "Refuse a client-requested resize of a tiled window; pass everything else through."
+  (declare (ignore serial seat edges))
+  (let ((compositor (cf:surface-compositor surface)))
+    (if (and (typep compositor 'coppice-compositor)
+             (tiled-window-p surface compositor))
+        (progn
+          (srv:log-message :debug
+                           "toplevel ~D: a resize request on a tiled window is refused; the arrangement owns its rectangle"
+                           (srv:resource-id toplevel))
+          nil)
+        (call-next-method))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Which lines exist
@@ -824,6 +890,13 @@ pointer, so the press belongs to the drag that is carrying something."
                      (progn (begin-boundary-grab compositor boundary x y) t)
                      (call-next-method))))))
           (call-next-method))
+    ;; A press can change the keyboard focus without going through any command: the
+    ;; framework's click-to-focus runs inside CALL-NEXT-METHOD, and a command is not on
+    ;; that path.  The chrome is the focus's -- an active frame wears the active colours
+    ;; -- so it is resolved again here, where every press passes.  A press the compositor
+    ;; took for itself changes no focus and costs one walk over the frames.
+    (when (eq state :pressed)
+      (sync-decorations compositor))
     ;; A release ends the drag, so the picture goes back to what the pointer is over now;
     ;; a press that started a drag keeps the shape it started with.
     (when (eq state :released)

@@ -325,6 +325,14 @@ never blanks, so the built-in default -- no section -- leaves the session awake.
      :positional ()
      :keys ((:size . cursor-size)
             (:theme . cursor-theme)))
+    (:drag
+     :positional ()
+     :keys ((:modifier . drag-modifier)))
+    ;; (env ...) is a list of NAME VALUE pairs rather than positional arguments, so its
+    ;; body is read by CHECK-ENV-PAIRS and the schema only claims the name.
+    (:env
+     :positional ()
+     :keys ())
     (:pointer
      :positional ()
      :keys ((:accel-speed . accel-speed)
@@ -676,6 +684,57 @@ message for the section it is reading."
                 size)
          size)))
 
+(defvar *environment-name-characters*
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+  "The characters an environment variable name may contain besides its first.")
+
+(defun check-env-name (value file line)
+  "VALUE as an environment variable name, or a CONFIG-ERROR.
+
+A name is a string of letters, digits and underscores that does not start with a digit:
+the shape a shell may pass and `env' accepts.  Case is kept, because the kernel keeps it."
+  (unless (and (stringp value) (plusp (length value))
+               (not (find (char value 0) "0123456789"))
+               (every (lambda (character)
+                        (find character *environment-name-characters*))
+                      value))
+    (config-fail (format nil "~S is not an environment variable name" value)
+                 :file file :line line
+                 :expected "a name such as \"MOZ_ENABLE_WAYLAND\""
+                 :got value
+                 :hint "letters, digits and underscores, not starting with a digit"))
+  value)
+
+(defun check-env-pairs (arguments file line)
+  "ARGUMENTS as an alist of (NAME . VALUE) environment pairs.
+
+ARGUMENTS is the rest of an (env ...) form: alternating names and values, so an odd count
+is one word without its partner.  A name appears once, because two values for one variable
+is a file disagreeing with itself rather than a last-one-wins overlay; the value may be
+any string, including an empty one, which unsets nothing but sets nothing either."
+  (unless (evenp (length arguments))
+    (config-fail "an (env ...) section takes NAME VALUE pairs"
+                 :file file :line line
+                 :expected "an even number of strings, such as \"MOZ_ENABLE_WAYLAND\" \"1\""
+                 :got (length arguments)
+                 :hint "the last name has no value"))
+  (let ((pairs '()))
+    (loop for (name value) on arguments by #'cddr
+          do (let ((name (check-env-name name file line)))
+               (unless (stringp value)
+                 (config-fail (format nil "the value of ~A must be a string" name)
+                              :file file :line line
+                              :expected "a string, such as \"1\" or \"wayland;xcb\""
+                              :got value))
+               (when (assoc name pairs :test #'string=)
+                 (config-fail (format nil "the variable ~A is set twice" name)
+                              :file file :line line
+                              :expected "one value per name"
+                              :got name
+                              :hint "delete the earlier pair"))
+               (push (cons name value) pairs)))
+    (nreverse pairs)))
+
 (defun check-value (type value section key file line)
   "Check VALUE against TYPE and return it, or signal a CONFIG-ERROR.
 
@@ -813,6 +872,16 @@ was found, and FILE and LINE locate it for the report."
                         :expected "a name such as \"Adwaita\"" :got value
                         :hint "a directory under ~/.icons or /usr/share/icons, with no path in it"))
          (string-trim " " name)))
+      (drag-modifier
+       (let ((keyword (and (name-string value)
+                           (intern (string-upcase (name-string value)) :keyword))))
+         (unless (member keyword '(:super :alt :ctrl))
+           (config-fail (format nil "~A ~A must be :SUPER, :ALT or :CTRL, not ~S"
+                                key section value)
+                        :file file :line line
+                        :expected "one of :SUPER, :ALT, :CTRL" :got value
+                        :hint (enumeration-hint value '(":SUPER" ":ALT" ":CTRL"))))
+         keyword))
       (accel-speed
        (unless (and (realp value) (<= -1 value 1))
          (config-fail (format nil "~A ~A must be a number from -1 to 1, not ~S"
@@ -1313,6 +1382,10 @@ for anything the schema does not allow."
                                                               (symbol-name (first e)))
                                                             *schema*))))
                            (and close (format nil "did you mean (~A ...)?" close)))))
+    (when (string-equal section-name "env")
+      (return-from validate-form
+        (list :kind :env :line line
+              :pairs (check-env-pairs (rest form) file line))))
     (when (string-equal section-name "output")
       (config-fail
        "an (output ...) block belongs at the top level, not inside another section"
@@ -1394,6 +1467,8 @@ for anything the schema does not allow."
            (list :kind :pointer :line line :keys options))
           (:cursor
            (list :kind :cursor :line line :cursor options))
+          (:drag
+           (list :kind :drag :line line :drag options))
           (:rule
            (let ((app-id (getf options :app-id))
                  (title (getf options :title))
@@ -1650,6 +1725,12 @@ named a layout."
    ;; The (cursor ...) section's checked plist, or NIL: the cursor's size in layout pixels
    ;; and the X cursor theme it is drawn from.
    (cursor :initarg :cursor :initform nil :reader config-cursor)
+   ;; The (drag ...) section's checked plist, or NIL: which modifier turns a press into a
+   ;; drag of a window or a region boundary (:MODIFIER, one of :SUPER, :ALT, :CTRL).
+   (drag :initarg :drag :initform nil :reader config-drag)
+   ;; The (env ...) section's checked pairs, as an alist of (NAME . VALUE), or NIL: the
+   ;; variables every program this session starts is given (D212).
+   (environment :initarg :environment :initform nil :reader config-environment)
    (bindings :initarg :bindings :initform nil :reader config-bindings)
    (section-count :initarg :section-count :initform 0 :reader config-section-count))
   (:documentation
@@ -1678,6 +1759,11 @@ layout: :RULES, :MODEL, :LAYOUT, :VARIANT and :OPTIONS are XKB names, and
 :REPEAT-RATE and :REPEAT-DELAY are the keyboard's repeat settings.
 CURSOR is the (cursor ...) section's checked plist, or NIL for the built-in pointer
 picture: :SIZE is its side in layout pixels and :THEME an X cursor theme name.
+ENVIRONMENT is the (env ...) section's checked alist of (NAME . VALUE), or NIL for none:
+the variables every program this session starts is given.
+DRAG is the (drag ...) section's checked plist, or NIL for the built-in gesture:
+:MODIFIER is the one -- :SUPER, :ALT or :CTRL -- that turns a press into a drag of a
+window or a region boundary.
 POINTER is the (pointer ...) section's checked plist, or NIL for the built-in pointer
 behaviour: :ACCEL-SPEED and :ACCEL-PROFILE are libinput's acceleration, :NATURAL-SCROLL is
 whether every pointer scrolls with the content, and :FOCUS-FOLLOWS-MOUSE and :FOCUS-DELAY
@@ -1944,6 +2030,10 @@ and the referential checks are therefore the same code in both cases."
            (pointer-seen nil)
            (cursor nil)
            (cursor-seen nil)
+           (drag nil)
+           (drag-seen nil)
+           (environment nil)
+           (environment-seen nil)
            (region-references '())
            (bindings '())
            (count 0))
@@ -2012,6 +2102,18 @@ and the referential checks are therefore the same code in both cases."
                                    :file file :line line :form form))
                     (setf cursor-seen t
                           cursor (getf section :cursor)))
+                   (:drag
+                    (when drag-seen
+                      (config-fail "the drag modifier is configured more than once"
+                                   :file file :line line :form form))
+                    (setf drag-seen t
+                          drag (getf section :drag)))
+                   (:env
+                    (when environment-seen
+                      (config-fail "the environment is configured more than once"
+                                   :file file :line line :form form))
+                    (setf environment-seen t
+                          environment (getf section :pairs)))
                    (:layer-rule
                     (when (find-if (lambda (rule)
                                      (equal (getf section :namespace)
@@ -2152,6 +2254,8 @@ and the referential checks are therefore the same code in both cases."
                            :keyboard keyboard
                            :pointer pointer
                            :cursor cursor
+                           :drag drag
+                           :environment environment
                            :bindings (nreverse bindings)
                            :section-count count))))))
 
@@ -2513,6 +2617,37 @@ applied."
                                  :delay (getf options :focus-delay)))
       t)))
 
+(defun apply-drag (compositor config)
+  "Give COMPOSITOR the drag modifier CONFIG names, and return true when it did.
+
+A (drag ...) section says which modifier turns a press into a drag of a floating window
+or a region boundary (:MODIFIER, one of :SUPER, :ALT and :CTRL).  It is one mask on the
+compositor, which DRAG-MODIFIER-P reads for the press, the floating grab, the boundary
+grab and the gesture cursor shape alike, so changing the file changes the whole gesture.
+A section that is absent leaves the modifier alone, which is the rule every session-wide
+section follows.  Returns true when a section was applied."
+  (let ((options (and config (config-drag config))))
+    (when options
+      (let ((mask (drag-modifier-mask (or (getf options :modifier) :super))))
+        ;; The checker refuses a name the table does not carry; a NIL here would turn the
+        ;; gesture off for the whole session, which is worse than the default.
+        (when mask
+          (setf (compositor-drag-modifier compositor) mask)))
+      t)))
+
+(defun apply-environment (compositor config)
+  "Give COMPOSITOR the variables CONFIG's (env ...) section names, and return true.
+
+The variables are the session's, not the process's: SPAWN and the lock launcher put them
+in the environment of every program they start, so a toolkit that would rather speak X11
+is told to speak Wayland without this image's own environment being rewritten under it.  A
+section that is absent leaves the list alone, which is the rule every session-wide section
+follows.  Returns true when a section was applied."
+  (let ((pairs (and config (config-environment config))))
+    (when pairs
+      (setf (compositor-environment compositor) (copy-tree pairs))
+      t)))
+
 (defun apply-cursor (compositor config)
   "Give COMPOSITOR the cursor CONFIG names, and return true when it did.
 
@@ -2642,7 +2777,14 @@ them."
                            (config-client-side-decorations previous)))))
         (cursor-changed
           (not (and config previous
-                    (equal (config-cursor config) (config-cursor previous))))))
+                    (equal (config-cursor config) (config-cursor previous)))))
+        (drag-changed
+          (not (and config previous
+                    (equal (config-drag config) (config-drag previous)))))
+        (environment-changed
+          (not (and config previous
+                    (equal (config-environment config)
+                           (config-environment previous))))))
     ;; A decoration's font may have changed, and the shaped-text cache is keyed by
     ;; font, so this is memory rather than correctness: the old font's rasters are
     ;; no longer reachable by any title.
@@ -2669,6 +2811,12 @@ them."
       (apply-pointer compositor config))
     (when (or (null previous) cursor-changed)
       (apply-cursor compositor config))
+    (when (or (null previous) drag-changed)
+      (apply-drag compositor config))
+    ;; Before the startup hook's programs are spawned: a toolkit variable is worth
+    ;; nothing to a program that has already started.
+    (when (or (null previous) environment-changed)
+      (apply-environment compositor config))
     (when bindings-changed
       (dolist (binding (compositor-config-bindings compositor))
         (cf:remove-keybinding compositor (car binding) :modifiers (cdr binding)))

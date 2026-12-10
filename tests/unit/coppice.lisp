@@ -760,27 +760,6 @@ to go out."
                (srv:close-display (cf:compositor-display compositor)))))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
-(deftest stopping-a-session-writes-what-it-was-showing
-  (let* ((directory (make-test-directory))
-         (path (merge-pathnames "state.sexp" directory))
-         (srv:*log-level* :warn)
-         (session nil))
-    (unwind-protect
-         (progn
-           (setf session (coppice:start :mode :headless :width 400 :height 300
-                                        :workspace-count 3
-                                        :display-name "coppice-stop-test"
-                                        :runtime-dir directory
-                                        :state-file path
-                                        :config-path nil))
-           (coppice:switch-workspace "3" :compositor (coppice:session-compositor session))
-           (coppice:stop session)
-           (ok (equal "3" (coppice:state-output-workspace
-                           (coppice:read-state path) "output-1"))
-               "the state written on the way out is the last workspace"))
-      (when session (ignore-errors (coppice:stop session)))
-      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
-
 ;;; ---------------------------------------------------------------------------
 ;;; Grouping models: desktops and tags
 ;;; ---------------------------------------------------------------------------
@@ -1916,19 +1895,63 @@ WIDTH and HEIGHT are the size the client asks for."
       (ok (equal '(0 0 302 252) (coppice:frame-rect frame))
           "the size the drag asked for is the frame's rectangle"))))
 
-(deftest a-client-move-request-of-a-tiled-window-is-undone-by-the-layout
+(deftest a-client-move-request-of-a-tiled-window-is-refused
   (with-coppice (compositor :width 800 :height 600)
     (multiple-value-bind (surface node toplevel) (fake-window compositor)
       (declare (ignore node))
       (cf:inject-pointer-motion compositor 100 75)
       (cf:inject-pointer-button compositor :left :pressed)
-      (ok (srv:toplevel-move-requested surface toplevel 1
-                                       (cf:compositor-seat compositor))
-          "a tiled client may ask to move as well")
+      (ok (null (srv:toplevel-move-requested surface toplevel 1
+                                             (cf:compositor-seat compositor)))
+          "a tiled client's own move request starts no drag")
+      (ok (null (cf:compositor-grab compositor)) "the compositor is in no grab")
       (cf:inject-pointer-motion compositor 300 300)
-      (cf:inject-pointer-button compositor :left :released)
       (ok (equal '(0 0) (node-position surface))
-          "but the layout owns a tile's place, so the pass puts it back"))))
+          "the window stayed in its tile rather than sliding out of its frame")
+      (cf:inject-pointer-button compositor :left :released))))
+
+(deftest a-client-resize-request-of-a-tiled-window-is-refused
+  (with-coppice (compositor :width 800 :height 600)
+    (multiple-value-bind (surface node toplevel) (fake-window compositor)
+      (declare (ignore node))
+      (cf:inject-pointer-motion compositor 398 298)
+      (cf:inject-pointer-button compositor :left :pressed)
+      (ok (null (srv:toplevel-resize-requested
+                 surface toplevel 1
+                 (cf:compositor-seat compositor)
+                 (logior cf.grab:+edge-right+ cf.grab:+edge-bottom+)))
+          "a tiled client's own resize request starts no drag either")
+      (cf:inject-pointer-motion compositor 500 400)
+      (cf:inject-pointer-button compositor :left :released)
+      (ok (null (cf:compositor-grab compositor)) "and no grab was left behind"))))
+
+(deftest a-drag-modifier-section-moves-the-gesture-to-another-modifier
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)
+(drag :modifier :alt)")
+    (ok (= 8 (coppice:compositor-drag-modifier compositor))
+        "the section puts Alt (Mod1) on the gesture")
+    (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
+      (declare (ignore surface))
+      (cf:inject-key compositor "Super_L" :pressed)
+      (cf:inject-pointer-motion compositor 100 75)
+      (cf:inject-pointer-button compositor :left :pressed)
+      (ok (null (cf:compositor-grab compositor))
+          "a press with Super no longer starts a drag")
+      (cf:inject-pointer-motion compositor 150 100)
+      (ok (equal '(0 0 200 150) (coppice:frame-rect frame))
+          "so the window stays where it was")
+      (cf:inject-pointer-button compositor :left :released)
+      (cf:inject-key compositor "Super_L" :released)
+      (cf:inject-key compositor "Alt_L" :pressed)
+      (cf:inject-pointer-motion compositor 100 75)
+      (ok (eq t (cf:inject-pointer-button compositor :left :pressed))
+          "and a press with Alt starts one")
+      (cf:inject-pointer-motion compositor 150 100)
+      (ok (equal '(50 25 200 150) (coppice:frame-rect frame))
+          "the rectangle follows the pointer")
+      (cf:inject-pointer-button compositor :left :released)
+      (cf:inject-key compositor "Alt_L" :released))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Nudging a floating window from the keyboard
@@ -3496,6 +3519,23 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
           (format nil "and is asked for the inner size, got ~S"
                   (configure-shapes toplevel))))))
 
+(deftest a-new-window-is-placed-inside-its-chrome-at-once
+  ;; The frame's decoration is the client's inset, so the map path has to resolve it
+  ;; before the layout that places the client: otherwise the new window is given the whole
+  ;; frame rectangle, covers the border the compositor then draws, and shows square
+  ;; corners until the *next* layout -- which is a second window's map, so the window
+  ;; that was already there got its chrome and the new one never did (D214).
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(decoration :border-width 2 :radius 6 :bar :never)")
+    (multiple-value-bind (surface) (fake-window compositor)
+      (let ((frame (coppice:window-frame surface compositor)))
+        (ok (eq :never (coppice:decoration-bar (coppice:frame-decoration frame)))
+            "the frame's decoration is resolved when the client joins it")
+        (ok (= 2 (coppice:decoration-border-width (coppice:frame-decoration frame)))
+            "with the session's border width")
+        (ok (equal '(2 2) (node-position surface))
+            "so the client is inset by the border on the very first layout")))))
+
 (deftest a-rule-overrides-the-decoration-of-the-window-it-names
   (with-coppice (compositor :width 800 :height 600)
     (apply-rule-config compositor "(decoration :border-width 2 :bar :never)
@@ -3508,6 +3548,58 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
             "the rule's width is the frame's")
         (ok (equal '(6 6) (node-position surface))
             "and the client is inset by it")))))
+
+(deftest a-rule-can-take-a-window-s-title-bar-away
+  ;; GTK draws its own header bar and never negotiates zxdg-decoration, so :bar :auto has
+  ;; nothing to agree with and draws a second title bar; the rule is the answer (D209).
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(decoration :border-width 2 :bar :always :bar-height 26)
+(rule :app-id \"pavucontrol\" :bar :never)")
+    (multiple-value-bind (plain) (fake-window compositor :app-id "kitty")
+      (multiple-value-bind (ruled) (fake-window compositor :app-id "pavucontrol")
+        (coppice:apply-layout compositor)
+        (let ((plain-frame (coppice:window-frame plain compositor))
+              (ruled-frame (coppice:window-frame ruled compositor)))
+          (ok (eq :never (coppice:decoration-bar
+                          (coppice:frame-decoration ruled-frame)))
+              "the rule's bar mode is the frame's")
+          (ok (eq :always (coppice:decoration-bar
+                           (coppice:frame-decoration plain-frame)))
+              "and a window the rule does not name keeps the session's")
+          (ok (= 2 (second (node-position ruled)))
+              "so the ruled client is inset by the border alone")
+          (ok (= 28 (second (node-position plain)))
+              "while the other keeps the bar's row above it"))))))
+
+(deftest clicking-a-window-colours-its-border-active
+  ;; A click focuses through the framework's own path, not a command, so the chrome has to
+  ;; be resolved where every press passes: without that the clicked window keeps the
+  ;; inactive colours until some other event lays the screen out (D215).
+  (with-coppice (compositor :width 1000 :height 600)
+    (apply-rule-config compositor
+                       "(decoration :border-width 4 :bar :never
+  :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
+    (fake-window compositor)
+    (multiple-value-bind (first-surface) (fake-window compositor)
+      (declare (ignore first-surface))
+      (coppice:apply-layout compositor)
+      ;; The pointer starts at the origin and its own picture is drawn over the corner
+      ;; pixel; park it away from both frames before reading pixels.
+      (cf:inject-pointer-motion compositor 950 550)
+      (cf:render-frame compositor)
+      (ok (= #xFFFF0000 (cf:frame-pixel compositor 550 0))
+          "the window that mapped last starts with the active border")
+      (ok (= #xFF0000FF (cf:frame-pixel compositor 0 0))
+          "and the other is inactive")
+      ;; A press on the first window, with no modifier: the framework focuses it.
+      (cf:inject-pointer-motion compositor 100 100)
+      (cf:inject-pointer-button compositor :left :pressed)
+      (cf:inject-pointer-button compositor :left :released)
+      (cf:render-frame compositor)
+      (ok (= #xFFFF0000 (cf:frame-pixel compositor 0 0))
+          "the clicked window's border is the active colour")
+      (ok (= #xFF0000FF (cf:frame-pixel compositor 550 0))
+          "while the one it left is inactive"))))
 
 (deftest the-focused-frame-uses-the-active-colours
   (with-coppice (compositor :width 1000 :height 600)

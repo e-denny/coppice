@@ -400,7 +400,7 @@ draw into -- and waits for its own socket instead of taking another screen's."
     changed))
 
 (defun start (&key (mode :headless)
-                   width height (scale 1) (workspace-count 9)
+                   width height (scale nil) (workspace-count 9)
                    (grouping :desktops) (lifecycle :fixed) (minimum 1)
                    (background #xFF000000)
                    (output-name "output-1")
@@ -420,8 +420,9 @@ draw into -- and waits for its own socket instead of taking another screen's."
   "Start coppice and return its SESSION.
 
 MODE is :HEADLESS (the default), :NESTED or :DRM.  WIDTH and HEIGHT are the output's
-layout size and SCALE is device pixels per layout coordinate; each mode supplies a
-default when they are NIL.  WORKSPACE-COUNT is how many groups the output starts with, GROUPING is the output's
+layout size and SCALE is device pixels per layout coordinate; a mode supplies a default
+when they are NIL -- 1 for a headless session and a VT, and the parent output's own scale
+for a nested one, so a window inside a scale-2 compositor is not stretched.  WORKSPACE-COUNT is how many groups the output starts with, GROUPING is the output's
 grouping model (:DESKTOPS or :TAGS), and LIFECYCLE with MINIMUM says whether that set is
 fixed or grown and pruned as clients come and go (D142, D147).
 BACKGROUND is the premultiplied 0xAARRGGBB colour the frame is cleared to.
@@ -466,7 +467,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
       (:headless
        (let ((compositor (make-coppice
                           :width (or width 1280) :height (or height 800)
-                          :scale scale :workspace-count workspace-count
+                          :scale (or scale 1) :workspace-count workspace-count
                           :grouping grouping :lifecycle lifecycle :minimum minimum
                           :output-name output-name
                           :background background
@@ -534,12 +535,13 @@ is missing, the seat is refused, or the screen cannot be programmed."
                  (setf (vt:vt-output-connector-explicit-p output) t))
                (let* ((device-width (vt:vt-output-width output))
                       (device-height (vt:vt-output-height output))
-                      (layout-width (or width (max 1 (floor device-width scale))))
-                      (layout-height (or height (max 1 (floor device-height scale)))))
+                      (layout-scale (or scale 1))
+                      (layout-width (or width (max 1 (floor device-width layout-scale))))
+                      (layout-height (or height (max 1 (floor device-height layout-scale)))))
                  (setf compositor
                        (make-coppice
                         :width layout-width :height layout-height
-                        :scale scale :workspace-count workspace-count
+                        :scale layout-scale :workspace-count workspace-count
                         :grouping grouping :lifecycle lifecycle :minimum minimum
                         :output-name (or (vt:vt-output-connector-name output)
                                          output-name)

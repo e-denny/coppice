@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Edgar Denny
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Start coppice from this checkout: load the system and hand the command line to
+# COPPICE:MAIN, which is where the modes, the flags and their defaults live.
+#
+#   ./scripts/coppice.sh                    a session -- nested when WAYLAND_DISPLAY
+#                                           names a live compositor, headless otherwise
+#   ./scripts/coppice.sh --nested           a window inside the session you are in
+#   ./scripts/coppice.sh --drm --gl         take a VT and draw with the GPU
+#   ./scripts/coppice.sh --check-config     validate the configuration and exit
+#   ./scripts/coppice.sh --drm --gl --eval-socket --slynk
+#
+# Every argument is coppice's own (`./scripts/coppice.sh --help` prints the list);
+# none is interpreted here.  The one thing this script decides is where the Lisp
+# comes from -- this checkout on ASDF's source registry, and CFFI from Quicklisp,
+# found by scripts/lib.sh -- which is the same image the test scripts load -- and
+# which configuration file a session reads: $XDG_CONFIG_HOME/coppice/init.lisp,
+# the user's own copy, named here so the file this launcher uses is one line you
+# can read (COPPICE_CONFIG overrides it).  coppice's own default resolves to the
+# same path; passing it explicitly means an installed copy under $XDG_DATA_DIRS
+# cannot quietly take its place.  When the user file is absent, no --config is
+# passed at all, so the shipped coppice/config/init.lisp is used exactly as it
+# would be without this script.
+#
+# It is not fast startup: each launch loads and (on the first one) compiles the
+# protocol system into SBCL's fasl cache.  A saved image is the fix, and it is a
+# packaging item (docs/roadmap.md), not something this wrapper should hide.
+#
+# CL_WAYLAND_HEAP_MB overrides the heap (default 4096), because a cold image
+# compiles the vendored protocols and that is a sharp allocation peak -- the same
+# variable and the same reason as scripts/run-tests.sh.
+
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+heap_mb="${CL_WAYLAND_HEAP_MB:-4096}"
+
+# The configuration a session reads.  COPPICE_CONFIG names another file; a run that
+# passes --config or --check-config already says which file it means, so it wins and
+# nothing is added.
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+config_file="${COPPICE_CONFIG:-$config_home/coppice/init.lisp}"
+arguments=("$@")
+names_config=0
+for argument in "${arguments[@]}"; do
+  case "$argument" in
+    --config | --check-config) names_config=1 ;;
+  esac
+done
+if [ "$names_config" -eq 0 ] && [ -f "$config_file" ]; then
+  arguments+=(--config "$config_file")
+fi
+
+# --help and --check-config open no socket, so they must work on a machine with no
+# runtime directory at all: a bare VT, a container, a terminal on a fresh install.
+needs_socket=1
+for argument in "$@"; do
+  case "$argument" in
+    --help | -h | --check-config) needs_socket=0 ;;
+  esac
+done
+
+if [ "$needs_socket" -eq 1 ]; then
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    cat >&2 <<'MESSAGE'
+error: XDG_RUNTIME_DIR is not set, so the Wayland socket has nowhere to go.
+       A session manager normally sets it; started by hand on a VT:
+         export XDG_RUNTIME_DIR="/run/user/$(id -u)"    # what logind creates
+       or a private one of your own (the socket refuses a directory others can
+       read, so mode 0700).
+MESSAGE
+    exit 1
+  fi
+  if [ ! -d "$XDG_RUNTIME_DIR" ]; then
+    printf 'error: XDG_RUNTIME_DIR (%s) is not a directory\n' "$XDG_RUNTIME_DIR" >&2
+    exit 1
+  fi
+fi
+
+# The `--` is what makes the arguments the script's own: SBCL ends its option
+# processing there and `uiop:command-line-arguments` keeps them verbatim, leading
+# "--" and all -- hence the REST, which is the tail COPPICE:MAIN parses.
+exec sbcl --noinform --dynamic-space-size "$heap_mb" \
+  --non-interactive --no-userinit --no-sysinit \
+  "${sbcl_evals[@]}" \
+  --eval '(asdf:load-system "coppice")' \
+  --eval '(uiop:quit (coppice:main (rest (uiop:command-line-arguments))))' \
+  -- "${arguments[@]}"

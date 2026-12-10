@@ -293,7 +293,16 @@ compositor is open below.
       queued; `wl_buffer.release` re-arms
 - [x] teardown: destroy the parent's window, unmap, close both displays, no descriptor leak
 - [x] resize when the parent configures (D37: output, scene and buffers follow it)
-- [ ] scale from the parent output; more than two buffers; a merged reactor wait
+- [x] scale from the parent output: its `wl_output.scale` is read after the first
+      roundtrip and becomes the inner output's scale, so a nested session on a scale-2
+      parent draws at density 2 instead of presenting a scale-1 buffer to be stretched
+      (the "blurry nested window", D208).  The adopted scale is told to the parent's
+      `wl_surface` before the buffers are made, which is what keeps the window the size
+      it was configured at and its damage whole -- missing that was D213's two
+      regressions, a doubled waybar and cursor trails -- and the registry is read to the
+      end before the binds are chosen, so a parent that announces `wl_output` late still
+      yields a scale and a seat.  Still open: more than two buffers; a merged reactor
+      wait; fractional scale from the parent
 
 `cl-tinywl` (the exit slice, D36)
 - [x] the parity table in `PLAN.md` §7, as built — the table now records the real names
@@ -601,7 +610,12 @@ Layouts
       window it was made for (D156)
 - [x] a floating window opens at the size its client asked for, is moved by Super and the
       left button, and is resized from an edge or corner; a client's own `xdg_toplevel.move`
-      or `.resize` ends as the same rectangle (D158)
+      or `.resize` ends as the same rectangle (D158).  Which modifier it is, is the file's:
+      a `(drag :modifier :alt)` section moves the whole gesture, so a session nested inside
+      a compositor that takes Super keeps it (D210)
+- [x] a client's own move or resize request on a *tiled* window is refused rather than run
+      as a free grab: the arrangement owns a tile's rectangle, and a grab let the window
+      slide out from under its frame's border until the release snapped it back (D211)
 - [x] a dragged region boundary: Super and the left button on a split's line resizes the
       two sides as the pointer moves; the ratio is a proportion, so an output resize keeps
       it, and it is not saved because a region tree is configuration (D150)
@@ -822,7 +836,10 @@ Decorations and text
       tab it lands on (D163)
 - [x] `zxdg_decoration_manager_v1` in the server and advertised by the compositor, with
       `:bar :auto` reading the client's answer and laying the frame out again when it
-      changes (D163)
+      changes (D163).  What the protocol cannot do is make a toolkit drop the header bar it
+      draws: GTK 3.24 sees the global and never binds it, so a window shows the compositor's
+      bar and its own at once.  The answer is a rule -- `(rule :app-id "pavucontrol" :bar
+      :never)` -- or `(decoration ... :bar :never)` for the whole session (D209)
 - [x] rounded rectangle primitives in pixman and GLES2, antialiased and cached per size and
       radius, with radius 0 on the existing rectangle path (D163)
 - [x] `cf.text`: Pango/PangoCairo shaped text as a cached image, at the output's scale, with

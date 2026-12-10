@@ -66,6 +66,25 @@ started with --runtime-dir hands its client the same directory it is using."
     (list (format nil "WAYLAND_DISPLAY=~A" (srv:display-name display))
           (format nil "XDG_RUNTIME_DIR=~A" directory))))
 
+(defun spawn-environment (compositor)
+  "The environment words a program started for COMPOSITOR is given, as a list of strings.
+
+The session's own two variables come last, so a configuration that sets WAYLAND_DISPLAY by
+mistake still gets a client that connects to this session, and every variable the file's
+(env ...) section names comes before them.  A compositor with no section answers just the
+two, which is what every spawn had before the section existed."
+  (append (loop for (name . value) in (compositor-environment compositor)
+                collect (format nil "~A=~A" name value))
+          (lock-client-environment compositor)))
+
+(defun current-spawn-environment ()
+  "The environment words for a program started now, or NIL outside a session.
+
+The no-argument face of SPAWN-ENVIRONMENT, so a caller that just wants the current
+session's words does not have to reach for the dynamic variable: NIL outside a session
+means the child inherits this image's environment unchanged."
+  (and *compositor* (spawn-environment *compositor*)))
+
 (defun launch-lock-client (compositor command)
   "Start COMMAND, a program and its arguments, as COMPOSITOR's lock client.
 
@@ -76,7 +95,7 @@ diagnostics reach the same place the compositor's do.  Returns the process objec
 LOCK-CLIENT-ALIVE-P and LOCK-CLIENT-EXIT-CODE answer for; signals an error when the
 program cannot be started at all."
   (uiop:launch-program
-   (append (list "/usr/bin/env") (lock-client-environment compositor) command)
+   (append (list "/usr/bin/env") (spawn-environment compositor) command)
    :wait nil :output :interactive :error-output :interactive))
 
 (defmethod cf:request-session-lock ((compositor coppice-compositor))

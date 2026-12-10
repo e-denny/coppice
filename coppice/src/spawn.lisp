@@ -11,7 +11,10 @@
 ;;;;
 ;;;; The environment is the lock client's -- this session's WAYLAND_DISPLAY and
 ;;;; XDG_RUNTIME_DIR -- so a nested session's terminal connects to the inner compositor
-;;;; rather than to the parent it was started from.  A program that cannot be started is
+;;;; rather than to the parent it was started from -- plus whatever the configuration's
+;;;; (env ...) section adds: a program started by a binding or a bar inherits the
+;;;; variables that tell its toolkit to speak Wayland, which on a compositor with no
+;;;; Xwayland is the only way it can run at all.  A program that cannot be started is
 ;;;; logged and answered with NIL: a bar that is not installed must not stop a startup
 ;;;; hook that also starts other things.
 
@@ -55,7 +58,7 @@ failure to start is logged at warning level and answered with NIL, because one m
 program must not stop the rest of a startup hook."
   (handler-case
       (let ((launcher (or *spawner* #'uiop:launch-program))
-            (environment (and *compositor* (lock-client-environment *compositor*))))
+            (environment (current-spawn-environment)))
         ;; The whole word list is one argument: UIOP's launcher takes its command first
         ;; and its keywords after it, so a flattened list would read ENV's words as
         ;; keywords and refuse the call.

@@ -285,6 +285,8 @@ Reading and evaluation are separate steps, and that is what keeps the checker ho
          :focus-follows-mouse t :focus-delay 0.15)
 
 (cursor :size 24 :theme "Adwaita")               ; the pointer's picture
+(drag :modifier :alt)                            ; what a press drags with (Super default)
+(env "MOZ_ENABLE_WAYLAND" "1" "GDK_BACKEND" "wayland")  ; every program this session starts
 (output "eDP-1" :mode "1920x1200" :scale 1)      ; a panel's size, if not its preferred
 (output "HDMI-A-1" :mode "1920x1080" :scale 1 (region main :groups ("1" "2")))
 
@@ -319,14 +321,14 @@ the same code path.
 **Implemented (D139, D149, D157, D188, D190).**  The safe reader refuses every `#` dispatch
 macro, caps the file at 512 KiB and a form at 32 levels, and reports the line a form starts
 on.  The schema covers `layout`, `workspace-layout`, `region`, `split`, `group`, `output`,
-`keyboard`, `pointer`, `cursor`, `gaps`, `decoration`, `rule`, `layer-rule`, `idle`,
-`bind` and `record-section`, with
+`keyboard`, `pointer`, `cursor`, `drag`, `env`, `gaps`, `decoration`, `rule`,
+`layer-rule`, `idle`, `bind` and `record-section`, with
 suggestions for
 unknown sections and keys and referential checks against the session's workspace names and
 the regions and groups the file itself declares; binding actions are checked command forms,
 including the ones a file defines with `define-command`.  Evaluation, hooks, advice,
 plugins, reload, `(current-config)`, `(config-schema)` and `(commands)` all exist.  What is
-not implemented is the four sections this list never had: `device`, `startup`, `env` and
+not implemented is the three sections this list never had: `device`, `startup` and
 `control` -- a startup program is an `add-hook *startup-hook*` with `spawn`, which the
 shipped file shows (D190), and the keyboard is the `(keyboard ...)` section rather than a
 `(device ...)` entry.
@@ -453,7 +455,7 @@ internal and moves between releases; the four extension points above are the pro
 
 | To | Call | Package |
 |---|---|---|
-| describe the session | `layout`, `workspace-layout`, `region`, `split`, `group`, `output`, `decoration`, `rule`, `layer-rule`, `bind`, `idle`, `keyboard`, `pointer`, `gaps`, `cursor`; `section`; `record-section` | `coppice.config`, `coppice.init` |
+| describe the session | `layout`, `workspace-layout`, `region`, `split`, `group`, `output`, `decoration`, `rule`, `layer-rule`, `bind`, `idle`, `keyboard`, `pointer`, `gaps`, `cursor`, `drag`, `env`; `section`; `record-section` | `coppice.config`, `coppice.init` |
 | define a command | `define-command`, `commands` | `coppice.init`, `coppice` |
 | react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
@@ -626,6 +628,44 @@ lets a client name.
 ```lisp
 (cursor :size 24 :theme "Adwaita")   ; 16 pixels and the built-in art without a section
 ```
+
+**A `(drag ...)` section names the modifier a press drags with.**  The gesture is a
+modifier and the left button: inside a floating window it moves it, on its edge or corner it
+resizes it, and within a few pixels of a region split's line it resizes the two sides.  The
+modifier is Super unless the section says otherwise, because the built-in key map uses Alt
+and a pointer gesture should not share a modifier with the keys that walk windows and
+groups.  A session nested inside a compositor that takes Super -- or on a keyboard with no
+Super key -- names another one instead of losing the gesture.  The same modifier draws the
+resize arrow while it is held over a line or an edge, so what the pointer says and what the
+press does cannot disagree.
+
+```lisp
+(drag :modifier :alt)   ; :super (the default), :alt or :ctrl
+```
+
+**An `(env ...)` section names the environment every program the session starts is given.**
+It is a list of NAME VALUE pairs, checked when the file is read: a name is letters, digits
+and underscores not starting with a digit, each name appears once, and a value is any
+string.  The variables are the *session's*, not the process's -- `spawn`, the lock launcher
+and everything they start (a bar's own children included) get them, and `coppice`'s own
+environment is left alone.  It exists because a toolkit that would rather speak X11 has to
+be told otherwise, and a compositor with no Xwayland is a session where the wrong default
+means the program cannot run:
+
+```lisp
+(env "MOZ_ENABLE_WAYLAND" "1" "GDK_BACKEND" "wayland"
+     "QT_QPA_PLATFORM" "wayland;xcb" "SDL_VIDEODRIVER" "wayland")
+```
+
+The session's own `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are set last, so a file cannot
+point a child at the wrong socket by accident.  A program started from another terminal --
+not by this session -- does not see them.
+
+A tiled window's rectangle is the layout's, so a client that asks to move or resize itself
+while it is tiled is refused rather than dragged out of its frame: the request is logged and
+the arrangement keeps the geometry.  A floating window is unaffected -- the drag is written
+into the frame's rectangle on release -- and a drag of the compositor's own bar or a
+boundary is the same gesture.
 
 With no `(output ...)` block the top-level regions are one tree that describes every output,
 as before; a file may not describe trees both ways, because this dialect has one answer per

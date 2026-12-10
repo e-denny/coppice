@@ -1146,6 +1146,42 @@ stopped and the directory removed when BODY exits.  Returns the values of BODY."
   (check-fails "(cursor :colour \"red\")")
   (check-fails "(cursor :size 24) (cursor :size 32)"))
 
+(deftest a-drag-section-is-checked-and-kept
+  (let ((config (parse-text "(drag :modifier :alt)")))
+    (ok (eq :alt (getf (coppice:config-drag config) :modifier))
+        "the section keeps the modifier it named"))
+  (let ((config (parse-text "(drag :modifier ALT)")))
+    (ok (eq :alt (getf (coppice:config-drag config) :modifier))
+        "a name is case-folded like every other keyword"))
+  (ok (null (coppice:config-drag (parse-text "(layout :default :master)")))
+      "a file with no drag section leaves the gesture alone"))
+
+(deftest an-env-section-is-checked-and-kept
+  (let ((config (parse-text "(env \"MOZ_ENABLE_WAYLAND\" \"1\" \"GDK_BACKEND\" \"wayland\")")))
+    (ok (equal '(("MOZ_ENABLE_WAYLAND" . "1") ("GDK_BACKEND" . "wayland"))
+               (coppice:config-environment config))
+        "the section keeps the pairs in the order the file wrote them"))
+  (let ((config (parse-text "(env \"EMPTY\" \"\")")))
+    (ok (equal '(("EMPTY" . "")) (coppice:config-environment config))
+        "an empty value is a value"))
+  (ok (null (coppice:config-environment (parse-text "(layout :default :master)")))
+      "a file with no env section leaves the environment alone"))
+
+(deftest an-env-section-must-be-name-value-pairs
+  (check-fails "(env \"ONLY_A_NAME\")")
+  (check-fails "(env \"1BAD\" \"x\")")
+  (check-fails "(env \"HAS SPACE\" \"x\")")
+  (check-fails "(env :KEYWORD \"x\")")
+  (check-fails "(env \"NAME\" 1)")
+  (check-fails "(env \"TWICE\" \"1\" \"TWICE\" \"2\")")
+  (check-fails "(env \"A\" \"1\") (env \"B\" \"2\")"))
+
+(deftest a-drag-modifier-must-be-one-of-the-three
+  (check-fails "(drag :modifier :shift)")
+  (check-fails "(drag :modifier 4)")
+  (check-fails "(drag :modifier :alt) (drag :modifier :super)")
+  (check-fails "(drag :colour \"red\")"))
+
 (deftest an-output-block-holds-sections-and-not-session-options
   (check-fails "(output \"eDP-1\" (rule :app-id \"mpv\"))" :hint "session-wide")
   (check-fails "(output \"eDP-1\" (layout :default :master-count 2))" :hint "session-wide")

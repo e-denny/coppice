@@ -13085,3 +13085,428 @@ D156's "a client added to a group it is already in stays where it is" blocks the
 the size could apply -- that is a change to how a move decides float, not to rules; and a
 position beside the size (`:position` or a corner), which would be a second rectangle key and
 is not what the line asked for.
+
+---
+
+## D208 -- A nested session draws at the parent output's scale
+
+**What was wrong.** Two sessions side by side, Umbriel on the left and coppice nested on
+the right, and coppice's text is blurry.  The parent runs at a fractional scale --
+`scale = 1.5` in `~/.config/umbriel/config.toml` on a 3840x2160 panel -- and tells the
+world so in `wl_output.scale: 2` (`wayland-info` against Umbriel).  The nested backend
+never asked: `NESTED-SCALE` read the *inner* compositor's own scale, which coppice's
+command line defaulted to 1, and nothing in the parent's `wl_output` was bound at all.
+So the session drew a scale-1 buffer and Umbriel resampled it, which is exactly the
+roadmap's unchecked line, "scale from the parent output".
+
+**The fix is one number read once.**  `BIND-PARENT-GLOBALS` now binds the parent's
+`wl_output` (version 3, which also carries the connector name) and keeps the last `scale`
+event on the backend.  `ADOPT-PARENT-SCALE` runs after the first roundtrip -- the events
+arrive with it -- and before `CREATE-BUFFERS`, and sets the inner compositor's scale from
+it, so the output this session offers its clients, the buffers it hands the parent and
+the scene it draws are one number again (`NESTED-SCALE`).  `START-NESTED`'s `:scale` now
+defaults to NIL, meaning "the parent's"; a number still overrides it, and coppice's own
+`--scale` still does too, because the CLI only passes one when a person said so.
+Headless and VT sessions keep 1, and nothing else about them changed.
+
+**Why an integer is the right answer even at 1.5.**  A nested output has one scale for
+its clients, its buffers and its scene, and `wl_output.scale` is an integer, so the
+parent reports the value it asks a client without `wp_fractional_scale_v1` to draw at:
+2.  Taking it means the inner clients rasterize at density 2 and the parent downscales
+2 -> 1.5, which is a supersampled frame: sharp text at the right apparent size, at four
+times the buffer memory of scale 1.  The alternative -- a fractional inner scale -- would
+need the inner output to carry 120ths and its clients to use viewporter, which is a
+larger change than the blur was worth here.  `wp_fractional_scale_v1` on the *parent*
+side, to read 180 rather than 2, is what a later slice would add if a 1.5-scale parent
+ever reported something other than the ceiling.
+
+**Evidence.**  Nested inside Umbriel, from the session's own log:
+
+```
+wayland-server [info] nested: the parent draws at scale 2, so this session does too
+wayland-server [info] nested: the parent gave us 1264x1386
+coppice: nested session on /run/user/1000/coppice-scale-test, 1264x1386, 9 workspaces
+```
+
+and `wayland-info` inside that session: `interface: 'wl_output', ... scale: 2`.  The
+session stopped cleanly on SIGTERM (exit 0).  Suite: 43 suites / 1354 tests green.
+
+**Not in this slice.**  Fractional scale from the parent (above); more than two buffers
+and a merged reactor wait, which are the same roadmap line's other two clauses; and a
+VT's scale, which comes from the mode the connector is programmed with and is already an
+integer.
+
+**Corrected by D213.**  The scale this entry adopts was never passed on to the parent
+surface's `buffer_scale`, so the nested window was drawn at twice its size with quarter
+damage: waybar clipped and cursor trails.  D213 also records a registry race this entry's
+probe did not hit.
+
+---
+
+## D209 -- GTK never asks, so a decoration rule is the answer
+
+**What was asked.**  A click on waybar opened pavucontrol, and the window wore two title
+bars: the compositor's bar with "Volume Control" above GTK's own header bar, and dragging
+by the client's own bar pulled the window out of the frame.  "Is client side decorations
+on?  At the same time server side title bars?  If so there should be no CSD if titlebars
+are enabled."
+
+**What the protocol can and cannot do.**  It cannot make a toolkit drop its header bar.
+`zxdg_toplevel_decoration_v1` is the *client* saying what it wants; the compositor can
+answer something else, and a client that asked is required to draw what it was answered.
+GTK3 3.24.52 in its client-side mode does not ask at all: it draws a header bar and never
+binds the manager.  That is the whole finding, and it is one line of evidence:
+
+```
+# inside a headless coppice with the user's configuration
+interface: 'zxdg_decoration_manager_v1', version: 1, name: 6     # wayland-info
+
+# WAYLAND_DEBUG=client pavucontrol -- every mention of decoration
+{Default Queue} wl_registry#2.global(6, "zxdg_decoration_manager_v1", 1)
+```
+
+The global is announced, the client sees it, and there is no `get_toplevel_decoration`
+and no `set_mode` after it.  So `:bar :auto` has nothing to consult -- `CLIENT-PREFERS-
+CLIENT-SIDE-DECORATION-P` answers NIL -- and the compositor falls back to the protocol's
+default, which is server-side: border and bar around a window that already draws a
+header bar.  The double title bar is not two settings switched on at once; it is one
+setting with no answer to agree with.
+
+**The decision: a rule, not a new mode.**  A window's chrome is already per-window --
+`DECORATION-FOR-WINDOW` merges a rule's decoration keys over the session's -- so the
+answer costs a line and can be added as clients are met:
+
+```lisp
+(rule :app-id "pavucontrol" :float t :bar :never)
+```
+
+The user's file now carries it, with the reason in a comment.  `:bar :never` keeps the
+frame's border and gives the client the whole content rectangle, so the window looks like
+what the toolkit drew.  The alternatives were considered and not taken: `(decoration ...
+:bar :never)` for the whole session loses the tab strip, which is where a stacked frame's
+tabs are clicked; `(decoration ... :client-side t)` only changes the answer given to
+clients that ask, so it does nothing for GTK and breaks the terminals that expect
+server-side frames; and a fourth `:bar` mode -- "bar only when the frame is a tab stack"
+-- is the generic version of this rule, but it invents policy the user did not ask for,
+and it still cannot give a single kitty window a title bar.  A per-app rule is the
+smallest thing that fixes the window in front of the person.
+
+**Evidence.**  `--check-config` accepts `(rule :app-id "pavucontrol" :bar :never)` (the
+spelling is the flattened decoration keys, not a `:decoration` plist).  Suite green.
+
+**Not in this slice.**  A way to ask GTK to stop drawing its header bar -- there is
+none in the protocol; a bar mode that depends on the frame's tab count; and a
+toolkit-agnostic detection of "this client draws its own chrome but does not negotiate",
+which would be a guess about pixels rather than a statement about policy.
+
+---
+
+## D210 -- The drag modifier is a configuration section
+
+**What was wrong.**  The gesture that moves a floating window, resizes it from an edge and
+drags a region split's line was hardcoded to Super (`DRAG-MODIFIER-P`, Mod4), on the
+reasoning that the built-in key map uses Alt and a pointer gesture should not share a
+modifier with the keys that walk windows and groups.  That is right for a session on its
+own, and wrong for this one: nested inside Umbriel, whose own bindings take Super before a
+nested window ever sees it, no part of the gesture could be reached, and a person with a
+mouse and no Super key lost it everywhere.
+
+**The decision.**  `(drag :modifier :super|:alt|:ctrl)`, a session-wide section, with
+Super when the file says nothing so the shipped behaviour does not change.  The keyword
+is checked against the section's own table (`*DRAG-MODIFIERS*`: :super is Mod4, :alt is
+Mod1, :ctrl is Control -- the same masks a binding may name), stored on the compositor as
+one mask, and read by `DRAG-MODIFIER-P` for the press, the floating grab, the boundary
+grab and the gesture cursor shape alike, so what the pointer shows and what the press does
+cannot disagree.  `APPLY-DRAG` is the section's application, so a reload moves the gesture
+without restarting the session, and the reload diffing treats it like every other
+session-wide section: unchanged means not reapplied.
+
+**Evidence.**  Two new tests in `wayland.test.config` (the section is kept, a name is
+case-folded, an absent section leaves the gesture alone, :shift / a number / a duplicate
+section are refused) and one in `wayland.test.coppice` (with `(drag :modifier :alt)` a
+Super press starts no drag and an Alt press does, and the rectangle follows the pointer).
+The user's file now says `(drag :modifier :alt)` beside the key map that already moved to
+Alt.  Suite: 43 suites / 1354 tests green.
+
+**Not in this slice.**  More than one modifier on the gesture (the mask is expressible,
+the schema is not); a per-region gesture; and the plain left button on the compositor's
+own chrome without any modifier, which is the other half of "moving a window with a
+mouse" and is a policy about the bar, not about the modifier.
+
+---
+
+## D211 -- A tiled window refuses a client's move or resize request
+
+**What was wrong.**  Dragging pavucontrol by GTK's header bar pulled the window out of its
+frame: the client slid across the screen while the compositor's border and bar stayed
+where the arrangement put them, and on release the layout pass snapped it back.  The
+framework runs a client's `xdg_toplevel.move` as an interactive move grab on the window's
+scene node (`srv:TOPLEVEL-MOVE-REQUESTED`), with no notion of tiling; coppice writes the
+grab's result into the *frame's* rectangle only for a floating frame (`GRAB-ENDED` on a
+`move-grab`), and a tiled client is restored by the next layout pass.  So the drag was
+never going to be right for a tile: it moved the one thing the arrangement does not own.
+
+**The decision: refuse it.**  A tiled window's rectangle is the layout's, so a move or
+resize request on one starts no grab at all: `:around` methods on
+`srv:toplevel-move-requested` and `srv:toplevel-resize-requested` for `cf-surface` check
+`TILED-WINDOW-P` (the window has a frame, and it is not a floating one) and answer NIL
+with a debug log line.  A client in no frame yet -- one being placed -- falls through to
+the framework, as does every floating window, whose grab is unchanged: it moves, and the
+release writes the rectangle into the frame.  The same applies to a resize from a client's
+own invisible edge, which had the same shape of glitch and the same lack of an owner.
+
+**Why not float it instead.**  Dragging a tiled window's own title bar could promote the
+frame to floating and then move it, which is what a mouse-driven desktop usually does.
+That is a policy change to how a window leaves the arrangement -- it would need a decision
+of its own, a rule or command to say when a drag floats, and tests for the frame's tab
+stack, its maximized state and its place when it comes back -- and it is not what the
+person asked for: they asked for the window to stop leaving its frame.  The refusal is the
+smaller, predictable answer; the promotion stays available as a later decision.
+
+**Evidence.**  `a-client-move-request-of-a-tiled-window-is-refused` and
+`a-client-resize-request-of-a-tiled-window-is-refused` replace the test that used to
+assert the old behaviour ("a tiled client may ask to move as well ... the pass puts it
+back"); the two floating-window tests still assert the grab and the rectangle.  Suite:
+43 suites / 1354 tests green.
+
+**Not in this slice.**  Float-on-drag (above); a key that floats the focused window, which
+would be the other way to get out of the arrangement (maximize and minimize have keys,
+float does not); and the same refusal for a client that asks while its frame is maximized,
+where the rectangle is the frame's area but the state is neither tiled nor floating in the
+file's vocabulary.
+
+---
+
+## D212 -- A program this session starts inherits the environment its file names
+
+**What a person asked for.**  "There are still some applications that still use Xwindows by
+default, but using environment variables can be told to launch in wayland.  Can you also add
+this feature and include in both config files."  Firefox wants `MOZ_ENABLE_WAYLAND=1`, GTK
+wants `GDK_BACKEND=wayland`, Qt wants `QT_QPA_PLATFORM`, SDL wants `SDL_VIDEODRIVER`, and a
+session with no Xwayland is a session where the wrong default is not a slower program but a
+program that cannot start.  The dialect had no way to say any of that: `env` was one of the
+four sections the configuration never had (`device`, `startup`, `env`, `control`), and a
+binding's `spawn` passed only `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
+
+**The section is a list of pairs, and the values are the session's.**  `(env NAME VALUE
+NAME VALUE ...)` is read by `CHECK-ENV-PAIRS` rather than by the schema's positional
+machinery, because the count is not fixed: a name is letters, digits and underscores not
+starting with a digit, each name appears once, and a value is any string (an empty one
+included).  An odd count, a name that is not a name, a number for a value, a repeated name
+and a second `(env ...)` are all configuration errors with the file and line, so a typo
+costs a refused start rather than a variable that silently never arrives.  The pairs live
+on the compositor (`COMPOSITOR-ENVIRONMENT`) and are applied by `APPLY-ENVIRONMENT`, with
+the reload diffing every other session-wide section gets.
+
+**Where they appear is deliberate: in a child, not in this image.**  `SPAWN` and the lock
+launcher build the child's command as `/usr/bin/env NAME=VALUE ... program args`, so the
+variables land in the program the session starts and in everything *it* starts -- a bar
+spawned at startup hands them to the pavucontrol a click launches -- while `coppice`'s own
+environment is untouched.  The session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are
+appended last, so a file that names `WAYLAND_DISPLAY` by mistake still gets a child that
+connects to this session.  Writing the variables with `setenv` was the alternative and was
+rejected: it would rewrite the image's environment (and therefore every later child and any
+REPL the session is inspected from) to describe programs that are not the compositor, and
+it is not testable without forking a real program.
+
+**One refactor fell out of the warning column.**  `SPAWN` reads the environment through
+`CURRENT-SPAWN-ENVIRONMENT`, a no-argument query, instead of `(and *compositor*
+(spawn-environment *compositor*))`.  The first version produced a cold-build warning --
+"undefined variable: COPPICE::*COMPOSITOR*" attributed to `spawn.lisp`, with the variable
+provably `:SPECIAL` in the same compilation unit -- and the query form removed it and reads
+better: `spawn` asks what this session's words are, and does not carry the dynamic variable
+into a `let` initializer to ask.  `git worktree` at the previous commit builds clean, so the
+comparison was made rather than assumed.
+
+**Evidence.**  `an-env-section-is-checked-and-kept` and
+`an-env-section-must-be-name-value-pairs` in `wayland.test.config`; in
+`wayland.test.init`, `a-spawned-program-is-told-to-speak-wayland` records what `spawn`
+hands the launcher with `*spawner*` replaced and checks the pairs are there beside
+`WAYLAND_DISPLAY=`, and that `(uiop:getenv "COPPICE_TEST_TOOLKIT")` is still NIL in the
+image afterwards.  The shipped file and the user's copy both carry the six-variable block
+and `--check-config` reads 83 and 85 sections respectively.  Suite: 43 suites / 1357 tests
+green.
+
+**Not in this slice.**  A `startup` section (a startup program is still an `add-hook`), a
+variable for the compositor's own image, per-rule or per-program environments, and
+unsetting a variable a parent already set -- `/usr/bin/env` can add and override, and a
+`NAME` with no `=VALUE` would be the spelling for "remove", which nothing has needed.
+
+---
+
+## D213 -- The adopted scale also has to be told to the parent, and every global needs a roundtrip
+
+**What broke.**  Two screenshots after D208 landed: waybar drawn at twice its size and
+clipped off the right edge of the nested window, and cursor trails left across a black
+window.  Both in the nested session, both regressions, and both from one omission.
+
+**The omission.**  `CREATE-PARENT-SURFACE` called `wl_surface.set_buffer_scale` from
+`NESTED-SCALE` -- the *inner compositor's* scale -- and it is called before
+`ADOPT-PARENT-SCALE` runs, when that number is still 1.  So the session then made buffers
+twice the size of its layout (scale 2) and handed them to a parent surface that still said
+`buffer_scale = 1`: the parent drew 2x pixels 1:1, which enlarges every window, every bar
+and every glyph by two and clips them at the configured size.  The trails are the same
+fact in the damage path: the presenter divides a frame's damage by the session's scale to
+get `wl_surface.damage` coordinates, and a surface whose `buffer_scale` is 1 has no
+division to do -- so the parent repainted a quarter of what changed and the rest of each
+cursor image stayed on screen.  In a headless session at scale 2 nothing was wrong, because
+there the scale is known before the surface exists; only the nested *adoption* path was
+broken, which is why D208's own probe (a screenshot of a plain scale-2 session, and
+`wayland-info` inside the nested one) did not show it.
+
+**The fix.**  `SYNC-PARENT-BUFFER-SCALE` is now a function of its own, called by
+`CREATE-PARENT-SURFACE` and again by `ADOPT-PARENT-SCALE` after the scale is set and before
+`CREATE-BUFFERS` makes the buffers that size.  It is idempotent -- `buffer_scale` is a
+property of the surface, applied on the next commit -- so calling it twice costs nothing
+and neither order is special.
+
+**A latent bug found on the way.**  With a *coppice* session as the parent, the nested one
+did not adopt at all: `BIND-PARENT-GLOBALS` scanned the registry globals after waiting only
+for `wl_compositor` and `wl_shm`, so a parent that announced those first left `wl_output`
+(and `wl_seat`, and `xdg_wm_base`) out of the list.  For Umbriel the order happened to suit;
+for coppice it did not, and the nested session silently ran at scale 1 with no input
+devices.  A roundtrip after the registry request, before the binds are chosen, makes the
+list complete: the parent answers every `global` before the sync's `done`.
+
+**Evidence.**  Nested inside a headless coppice at scale 2 (`--size 1600x900 --scale 2`) on
+2026-12-08: the inner logs
+
+```
+wayland-server [info] nested: the parent draws at scale 2, so this session does too
+coppice: nested session on /tmp/…/coppice-inner, 1280x800, 9 workspaces
+```
+
+and a `wlr-screencopy` capture of the parent shows the nested waybar at its intended size --
+the full module strip ("0% … Verizon_X93QCV (63%) … Caps Num 20:50") inside the window,
+crisp, where the broken run had ten enormous glyphs running off the edge.  With a coppice
+parent the same capture is the evidence for the roundtrip: before it, no adoption line and
+no input.  Suite: 43 suites / 1357 tests green; cold build clean.
+
+**Not fixed here, and worth saying.**  A nested session still adopts only the integer the
+parent reports (2 for a 1.5-scale output, D208), so the parent downsamples; exact fractional
+scaling inside a nested session needs the inner output to carry 120ths and its clients to
+use viewporter, which is the item D208 left open.  And the two regressions existed only in
+the nested adoption path -- a VT session's scale is chosen by `--scale`, which is why the
+4K walks never saw them.
+
+---
+
+## D214 -- A new window is placed inside its chrome, not over it
+
+**What broke.**  Launch a terminal: it has the active border and rounded corners.  Launch a
+second: the first turns inactive as it should, and the second has **no border and square
+corners** -- and it stayed that way.  Both windows drew their own header bar (kitty
+negotiates client-side decorations), so what was missing was the compositor's border, not
+the bar.
+
+**Why.**  The border and the bar are the client's *inset*: `apply-workspace-layout` asks
+`FRAME-DRAWING-DECORATION` for the content rectangle before placing the client.  A frame
+created by `WORKSPACE-ADD-WINDOW` starts with no decoration -- the `frame` class's
+`decoration` slot initialises to NIL -- and `FRAME-DRAWING-DECORATION` falls back to
+`+plain-decoration+` (no border, no radius, no bar) until something resolves it.  What
+resolves it is `SYNC-DECORATIONS`, and `APPLY-LAYOUT` runs the layout **first** and the
+decorations after:
+
+```
+(dolist (output ...) (dolist (region ...) (region-apply-layout region)))
+(sync-decorations compositor)
+```
+
+So the new client was given the whole frame rectangle, the chrome nodes were drawn
+afterwards *around* it, and the client -- painted over them -- covered the border.  The
+window was geometrically inside a frame that had a border; the border was simply hidden
+under it.  Nothing repaired it later, because `SYNC-DECORATIONS` had already set the
+frame's decoration and every later layout used it: the damage was done in the one pass
+where the two disagreed.  That is also why the *first* window looked right: the second
+window's map ran a layout for the whole screen, which re-placed the first window with its
+decoration now resolved.  Each window heals the previous one, and the newest one is always
+broken -- which is exactly the screenshot.
+
+**The fix.**  `ASSIGN-CLIENT` resolves the decoration of the frame the client landed in
+before the layout at the end of the same call:
+
+```lisp
+(let ((landed (workspace-frame-of group client)))
+  (when landed
+    (setf (frame-decoration landed) (decoration-for-window client compositor))))
+```
+
+`SYNC-DECORATIONS` sets the same value again a moment later, so the two cannot disagree;
+doing it here is what makes the *first* pass right.  A rule's overrides come with it,
+because `DECORATION-FOR-WINDOW` is the same function the sync uses.
+
+**Evidence.** `a-new-window-is-placed-inside-its-chrome-at-once` in
+`wayland.test.coppice`: with a two-pixel border and no bar, a fake window's frame answers
+`:bar :never` and border 2 *before any explicit layout*, and the client's node sits at
+(2, 2) rather than (0, 0).  Live, in a headless session at 1000x600 with the shipped
+configuration and two `kitty` clients spawned through the eval channel: the second window
+now wears the active blue border with its rounded corner, where it previously had none and
+the first had already turned inactive.  Suite: 43 suites / 1358 tests green.
+
+**Not in this slice.**  Empty frames (a slot a user split but has not launched into) still
+get their decoration from the sync pass rather than at creation; nothing covers their
+chrome so nothing is hidden, but a frame drawn between the two passes would be plain.  Nor
+is the ordering of layout-then-chrome changed: the layout genuinely needs the decoration
+first, and both places now resolve it, which is cheaper than reversing two passes that
+depend on each other.
+
+---
+
+## D215 -- The chrome is redrawn where a press and a hover change the focus
+
+**What was wrong.**  Clicking a window that did not have the keyboard focused it, and its
+border kept the inactive colour; it became blue only when something else happened to lay
+the screen out.  The keyboard path was fine -- `focus-window` is a command, and every
+command path in coppice ends in `APPLY-LAYOUT`, whose last step is `SYNC-DECORATIONS`.
+The pointer path is not a command: the framework's click-to-focus lives in
+`CF:ON-POINTER-BUTTON`'s default method, which calls `focus-surface` and sends the button,
+and nothing on that path asks coppice to redraw anything.  The same was true of the
+hover path -- follow-the-mouse calls `focus-surface` from `pointer.lisp` -- so a window
+focused by resting the pointer over it kept the colour of the window before it.
+
+**The fix.**  `SYNC-DECORATIONS` is called where the focus can move without a command:
+
+- `CF:ON-POINTER-BUTTON`'s cleanup, on every press (the same `prog1` that already restores
+  the cursor shape on release).  A press the compositor took for a drag changes no focus
+  and costs one walk over the frames; a press that reaches the framework focuses the window
+  under the pointer and the chrome follows.
+- `focus-under-pointer`'s follow-the-mouse step, after `focus-surface`.
+
+Both are coppice's own code, so no advice is involved and a session with no configuration
+behaves the same.  `SYNC-DECORATIONS` resolves the active colour from
+`(first (compositor-focus-stack))`, which `focus-surface` has already updated by the time
+either caller returns.
+
+**Why not the advice seam.**  `coppice/src/init.lisp` already advises `cf:focus-surface`
+to run the user's `*focus-changed-hook*`, and putting the redraw there would have covered
+every path at once.  It is installed by the configuration machinery, so a session started
+with `:config-path nil` -- every unit test, and any future bare session -- would not have
+it, and the fix would be invisible exactly where it is regression-tested.  The two
+explicit calls are where coppice's own focus changes happen; a third party calling
+`cf:focus-surface` from a plugin is the case the hook exists for.
+
+**Evidence.**  `clicking-a-window-colours-its-border-active` in `wayland.test.coppice`:
+two windows, red active and blue inactive borders; the last-mapped window starts active,
+a press on the other moves both colours, and the test reads the *rendered* pixels rather
+than the decoration values.  Live, headless at 1000x600 with two `kitty` clients and the
+shipped configuration, clicking at (100,100) through the eval channel swapped the colours
+exactly:
+
+```
+row 300          active (#4c7899)          inactive (#2f343f)
+before click     x = 601, 602, 990, 991    x = 8, 9, 591, 592
+after click      x = 8, 9, 591, 592        x = 601, 602, 990, 991
+```
+
+The test's own first attempt failed for a reason worth recording: the pointer starts at
+(0,0) and its picture is drawn over the frame's top-left corner, so a pixel read there is
+the cursor's outline, not the border.  The existing colour test had moved the pointer away
+before rendering and I had not; the new test now parks the pointer first and says why.
+
+**Not in this slice.**  A focus change made by a plugin or a third party outside these
+paths still waits for the next layout; giving `cf:focus-surface` a generic seam for it is
+a framework change, not a coppice one.  And a press that lands on a *layer surface* now
+redraws the chrome with no window focused -- correct, since the keys really did leave the
+windows, but it is the first time a bar click recolours every frame.  Suite: 43 suites / 1359 tests
+green.
+

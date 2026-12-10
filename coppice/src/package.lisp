@@ -10,7 +10,7 @@
            #:section
            #:layout #:workspace-layout #:region #:split #:group #:output
            #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer #:gaps
-           #:cursor)
+           #:cursor #:drag #:env)
   (:documentation
    "The package configuration forms are read into.
 
@@ -316,6 +316,12 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:config-client-side-decorations
    #:apply-cursor
    #:config-cursor
+   #:apply-drag
+   #:config-drag
+   #:compositor-drag-modifier
+   #:apply-environment
+   #:config-environment
+   #:compositor-environment
    #:compositor-client-side-decorations
    #:compositor-gaps
    #:compositor-margin
@@ -649,3 +655,7 @@ package prefix; a function it defines stays here, where the next load can call i
   `(coppice.init:record-section ',(cons 'gaps arguments)))
 (defmacro cursor (&rest arguments)
   `(coppice.init:record-section ',(cons 'cursor arguments)))
+(defmacro drag (&rest arguments)
+  `(coppice.init:record-section ',(cons 'drag arguments)))
+(defmacro env (&rest arguments)
+  `(coppice.init:record-section ',(cons 'env arguments)))

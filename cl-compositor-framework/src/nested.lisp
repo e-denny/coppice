@@ -72,6 +72,12 @@ regions are swapped when the answer is given, so a frame allocates nothing."
    (pointer :initform nil :accessor nested-pointer)
    (keyboard :initform nil :accessor nested-keyboard)
    (wm-base :initform nil :accessor nested-wm-base)
+   ;; The parent's primary wl_output, bound for its scale, and the scale it last
+   ;; announced in `wl_output.scale' events.  A nested session that did not ask the parent
+   ;; how densely it draws would present a scale-1 buffer into a scale-2 slot: every glyph
+   ;; resampled, which is what "blurry in the nested window" is (ADOPT-PARENT-SCALE).
+   (parent-output :initform nil :accessor nested-parent-output)
+   (parent-scale :initform nil :accessor nested-parent-scale)
    (xdg-surface :initform nil :accessor nested-xdg-surface)
    (toplevel :initform nil :accessor nested-toplevel)
    (pool :initform nil :accessor nested-pool)
@@ -216,6 +222,12 @@ xdg_wm_base leaves it without a toplevel to present into."
               (push arguments globals)))
           (wc:proxy-hooks registry))
     (wc:flush (nested-display backend))
+    ;; Every global the parent announces arrives before this sync's answer, so the list is
+    ;; complete when the binds below are chosen.  Waiting only for wl_compositor and wl_shm
+    ;; was a race: a parent that announced them first left wl_output (and therefore the
+    ;; scale a nested session adopts) and wl_seat out of the list, which is a session with
+    ;; no input and no density rather than a slow one.
+    (pump-roundtrip backend)
     (unless (wait-until backend
                         (lambda ()
                           (and (find "wl_compositor" globals :key #'second :test #'string=)
@@ -229,7 +241,12 @@ xdg_wm_base leaves it without a toplevel to present into."
       (let ((compositor (bind "wl_compositor" 3))
             (shm (bind "wl_shm" 1))
             (seat (bind "wl_seat" 4))
-            (wm-base (bind "xdg_wm_base" 1)))
+            (wm-base (bind "xdg_wm_base" 1))
+            ;; wl_output is asked for out of interest, not necessity: its
+            ;; `scale' event is the one thing a nested session needs in order to draw
+            ;; at the parent's density.  A parent that offers none leaves the scale the
+            ;; caller asked for.
+            (output (bind "wl_output" 3)))
         (unless (and compositor shm)
           (error "the parent does not offer wl_compositor and wl_shm"))
         (when seat
@@ -237,6 +254,12 @@ xdg_wm_base leaves it without a toplevel to present into."
           (parent-seat-hooks backend seat))
         (when wm-base
           (setf (nested-wm-base backend) wm-base))
+        (when output
+          (setf (nested-parent-output backend) output)
+          (push (lambda (event &rest arguments)
+                  (when (eq event :scale)
+                    (setf (nested-parent-scale backend) (first arguments))))
+                (wc:proxy-hooks output)))
         ;; The parent answers get_registry, the binds, the seat's capabilities and
         ;; (with xdg-shell) nothing else yet; START-NESTED pumps the roundtrip that
         ;; brings those answers, and only then do the devices exist and a configure
@@ -252,20 +275,34 @@ One number, read from the compositor, so the output this session offers its clie
 the buffers it hands the parent and the scene it draws cannot disagree."
   (max 1 (round (headless:compositor-scale (nested-compositor backend)))))
 
+(defun sync-parent-buffer-scale (backend)
+  "Tell the parent what one layout coordinate of this session's buffer is worth.
+
+The buffers handed to the parent are device pixels, so the parent must divide
+`buffer_scale' out to get the layout size it configured this session at; without it a
+scale-2 session is drawn twice the size it asked for, which is every window, every bar and
+every glyph enlarged and clipped.  The call is separate from CREATE-PARENT-SURFACE because
+the scale is not always known when the surface is made: a nested session adopts the
+parent's own scale after the first roundtrip (ADOPT-PARENT-SCALE), and the buffers are
+made after that.  Calling it again is cheap and idempotent -- the value is a property of
+the surface, applied on the next commit -- so the two orders cost the same.
+
+Returns BACKEND's parent surface, or NIL when it has none yet."
+  (let ((surface (nested-surface backend)))
+    (when surface
+      (let ((scale (nested-scale backend)))
+        (when (> scale 1)
+          (wc:wl-surface.set-buffer-scale surface scale))))
+    surface))
+
 (defun create-parent-surface (backend)
   "Create the parent-side wl_surface the output is presented into.
 
-The surface says `set_buffer_scale' when the output is scaled: the buffers are device
-pixels, and the parent must divide that scale out to get the layout size it configures
-this session at.  Without it a scale-2 session would ask for a window twice the size
-its buffer describes."
-  (let* ((surface (wc:wl-compositor.create-surface
-                   (nested-parent-compositor backend)))
-         (scale (nested-scale backend)))
-    (setf (nested-surface backend) surface)
-    (when (> scale 1)
-      (wc:wl-surface.set-buffer-scale surface scale))
-    surface))
+The surface says `set_buffer_scale' through SYNC-PARENT-BUFFER-SCALE, which
+ADOPT-PARENT-SCALE calls again once the scale is settled."
+  (setf (nested-surface backend)
+        (wc:wl-compositor.create-surface (nested-parent-compositor backend)))
+  (sync-parent-buffer-scale backend))
 
 (defun pump-roundtrip (backend)
   "A roundtrip that lets the parent -- in another process, or in this image -- run."
@@ -409,7 +446,33 @@ to RESIZE-OUTPUT."
     (unless (wait-until backend (lambda () (nested-configured-p backend)) :timeout 10)
       (error "the parent never configured our toplevel"))))
 
-(defun start-nested (&key parent-path (width 256) (height 256) (scale 1)
+(defun adopt-parent-scale (backend)
+  "Take the parent output's scale as this session's, and return it, or NIL.
+
+The parent says in `wl_output.scale' how many device pixels it draws per layout
+coordinate, and a nested session that ignores that presents a scale-1 buffer into a
+scale-2 slot: the parent stretches every glyph and border, and the result is the blurry
+text a scale-1 nested session has always been.  The events arrive with the first
+roundtrip, so this is called once that has happened and before the buffers are made.
+
+The inner output takes the parent's scale as its own, which is one number for the
+clients it serves, the buffers it hands the parent and the scene it draws (NESTED-SCALE).
+A parent at a fractional scale reports the integer a client without `wp_fractional_scale'
+is asked to draw at -- 2 for a 1.5-scale output -- so the result is a supersampled frame
+the parent downsamples, which is sharp.  Returns NIL when the parent announced no scale."
+  (let ((parent (nested-parent-scale backend)))
+    (when parent
+      (let ((scale (max 1 (round parent))))
+        (setf (headless:compositor-scale (nested-compositor backend)) scale)
+        ;; The parent surface exists already and was told scale 1 when it was made; the
+        ;; buffers about to be made are scale times bigger, so it has to be told again or
+        ;; the parent draws them at twice the size they describe.
+        (sync-parent-buffer-scale backend)
+        (srv:log-message :info "nested: the parent draws at scale ~D, so this session does too"
+                         scale)
+        scale))))
+
+(defun start-nested (&key parent-path (width 256) (height 256) (scale nil)
                           (display-name "wayland-1")
                           runtime-dir
                           (pump nil)
@@ -418,8 +481,11 @@ to RESIZE-OUTPUT."
 
 PARENT-PATH is the socket of the parent compositor; a nested session is a client of
 somebody, so there is no default.  WIDTH and HEIGHT are the output's layout size in
-parent units and default to 256 each.  SCALE is the output scale, defaulting to 1; the
-buffers handed to the parent are WIDTH x HEIGHT times SCALE device pixels.
+parent units and default to 256 each.  SCALE is the output scale; the buffers handed to
+the parent are WIDTH x HEIGHT times SCALE device pixels.  NIL -- the default -- means
+the parent's own: its `wl_output.scale' is read after the first roundtrip, so a nested
+session on a scale-2 parent draws at scale 2 instead of being stretched (ADOPT-PARENT-
+SCALE).  A number overrides what the parent says.
 DISPLAY-NAME is the name of the socket this compositor listens on and defaults to
 \"wayland-1\"; it has to differ from the parent's, or the nested display cannot bind.
 RUNTIME-DIR is the directory that socket lives in, and a relative DISPLAY-NAME needs
@@ -446,7 +512,7 @@ before the error is resignalled."
         (progn
           (setf display (wc:connect :path parent-path)
                 compositor (headless:make-headless-compositor
-                            :width width :height height :scale scale
+                            :width width :height height :scale (or scale 1)
                             :display-name display-name
                             :runtime-dir runtime-dir
                             :compositor-class compositor-class)
@@ -468,6 +534,8 @@ before the error is resignalled."
               (error "the parent cannot host a nested output"))
             (create-parent-surface backend)
             (pump-roundtrip backend)
+            (when (null scale)
+              (adopt-parent-scale backend))
             (when (nested-wm-base backend)
               (create-parent-toplevel backend))
             (create-buffers backend)

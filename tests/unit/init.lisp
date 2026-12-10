@@ -825,11 +825,44 @@ the tests can observe what the advice does to its call and its result."
     (ok (eq :fake-process (coppice:spawn-command '("kitty" "-e" "htop")))
         "the SPAWN command takes a list of words")))
 
+(deftest a-spawned-program-is-told-to-speak-wayland
+  ;; The (env ...) section is the session's, not the image's: SPAWN puts the words in the
+  ;; child's environment and leaves this process alone (D212).
+  (with-coppice-session (compositor :config-path nil)
+    (let* ((recorded nil)
+           (coppice:*spawner* (lambda (&rest arguments)
+                                (setf recorded arguments)
+                                :fake-process)))
+      (coppice:apply-config
+       compositor
+       (coppice:parse-config
+        (write-file (merge-pathnames "env.lisp" (make-test-directory))
+                    "(env \"COPPICE_TEST_TOOLKIT\" \"wayland\" \"QT_QPA_PLATFORM\" \"wayland;xcb\")")))
+      (ok (coppice:spawn "kitty") "the program starts")
+      (let ((command (first recorded)))
+        (ok (member "COPPICE_TEST_TOOLKIT=wayland" command :test #'string=)
+            "the section's first variable is in the child's environment")
+        (ok (member "QT_QPA_PLATFORM=wayland;xcb" command :test #'string=)
+            "and so is the second")
+        (ok (some (lambda (word) (search "WAYLAND_DISPLAY=" word)) command)
+            "with the session's own WAYLAND_DISPLAY still there")
+        (ok (null (uiop:getenv "COPPICE_TEST_TOOLKIT"))
+            "and this image's own environment untouched")))))
+
 (deftest a-program-is-found-on-path
   (ok (coppice:program-found-p "sh") "sh is on PATH")
   (ok (coppice:program-found-p "/bin/sh") "and a path is probed as it is")
   (ok (not (coppice:program-found-p "no-such-program-exists-here")))
   (ok (not (coppice:program-found-p "/nonexistent/program"))))
+
+(deftest every-section-in-the-schema-has-a-macro-a-file-can-evaluate
+  ;; The checker reads a file as data, so a section the schema knows and COPPICE-USER does
+  ;; not is caught only when a file is *evaluated*: the checker passes, and the session
+  ;; then dies on an undefined function.  `(drag ...)` was exactly that (D210).
+  (dolist (entry (coppice:config-schema))
+    (let ((name (string-upcase (string (first entry)))))
+      (ok (macro-function (find-symbol name :coppice-user))
+          (format nil "a file can write (~A ...) and have it recorded" name)))))
 
 (deftest the-shipped-configuration-evaluates
   ;; The hook is bound so the file's startup hook does not outlive the test: evaluating

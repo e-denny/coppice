@@ -144,6 +144,17 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; The pointer picture this compositor is drawing, as a shape keyword: :ARROW when it
    ;; leaves the pointer to the client's image or to the scene's own arrow (CURSOR.lisp).
    (cursor-shape :initform :arrow :accessor compositor-cursor-shape)
+   ;; The modifier that turns a press into a drag of a window or a boundary, as a mask,
+   ;; from the configuration's (drag ...) section.  Super when the file says nothing,
+   ;; because the built-in key map uses Alt and a pointer gesture should not share a
+   ;; modifier with the keys that walk windows and groups (DRAG.lisp).
+   (drag-modifier :initform input:+modifier-mod4+ :accessor compositor-drag-modifier)
+   ;; The variables every program this session starts is given, from the (env ...)
+   ;; section, as an alist of (NAME . VALUE).  SPAWN and the lock launcher put them in a
+   ;; child's environment, so a toolkit that would rather speak X11 is told to speak
+   ;; Wayland without this image's own environment being rewritten under it (SPAWN.lisp,
+   ;; CONFIG.lisp's APPLY-ENVIRONMENT).
+   (environment :initform nil :accessor compositor-environment)
    ;; The rendered overview while it is up, or NIL: the tiles, their scene nodes and the
    ;; selection.  It exists only between OVERVIEW-SHOW and OVERVIEW-HIDE, and the keyboard
    ;; and pointer are its while it does (OVERVIEW.lisp).
@@ -919,6 +930,18 @@ the keyboard.  Returns CLIENT."
       (frame-add-client frame client))
     (unless (workspace-frame-of group client)
       (workspace-add-window group client :focus focus :float float))
+    ;; The frame the client landed in gets its chrome *before* the layout that places it:
+    ;; the border and the bar are the client's inset, and a frame that has not been
+    ;; synced yet has no decoration -- FRAME-DRAWING-DECORATION falls back to the plain
+    ;; one, the client is given the whole rectangle, and the chrome drawn afterwards is
+    ;; underneath the client.  That is a new window with square corners and no border,
+    ;; which only the *next* layout would repair (and only for the windows that were
+    ;; already there).  SYNC-DECORATIONS resolves the same value again; doing it here as
+    ;; well is what makes the first frame after a map right.
+    (let ((landed (workspace-frame-of group client)))
+      (when landed
+        (setf (frame-decoration landed)
+              (decoration-for-window client compositor))))
     (when focus
       (workspace-focus-window group client)
       (cf:focus-surface compositor (and (live-window-p client) client)))
