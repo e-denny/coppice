@@ -393,7 +393,13 @@ framework."))
   (output-scale (compositor-primary-output compositor)))
 
 (defun (setf compositor-scale) (value compositor)
-  (setf (output-scale (compositor-primary-output compositor)) value))
+  ;; Through SET-OUTPUT-SCALE rather than a poke at the slot: a scale that changes after
+  ;; the session was made -- a nested session adopting its parent's density
+  ;; (ADOPT-PARENT-SCALE) -- has to reach the scene, forget the frame history and rebuild
+  ;; a target the framework owns.  Setting the number alone left the scene converting
+  ;; layout to device pixels with the scale the session started with (D221).
+  (set-output-scale (compositor-primary-output compositor) value)
+  value)
 
 (defun compositor-target (compositor)
   "Where the primary output draws, or NIL before it has one."
@@ -2852,18 +2858,30 @@ both and gets one release and one frame callback, not two."
     (sync-subsurface-nodes compositor)
     ;; The tree is final now, so each output reads one list for both its damage and its
     ;; draw: they cannot disagree about what that output's frame contains.
-    (dolist (output (compositor-outputs compositor))
-      (multiple-value-bind (drawn frame-target)
-          (render-output-frame compositor output)
-        (when (eq output (compositor-primary-output compositor))
-          (setf target frame-target))
-        (dolist (surface drawn)
-          (pushnew surface surfaces :test #'eq))))
-    ;; The clients' damage is consumed now that every output has drawn.  Doing it per
-    ;; output would clear a surface's damage after the first screen painted it, leaving
-    ;; the second screen's copy of a window that spans both stale (D192).
-    (dolist (output (compositor-outputs compositor))
-      (scene:scene-consume-damage (output-last-items output)))
+    (let ((painted '()))
+      (dolist (output (compositor-outputs compositor))
+        (multiple-value-bind (drawn frame-target)
+            (render-output-frame compositor output)
+          (when frame-target (push output painted))
+          (when (eq output (compositor-primary-output compositor))
+            (setf target frame-target))
+          (dolist (surface drawn)
+            (pushnew surface surfaces :test #'eq))))
+      ;; The clients' damage is consumed for the outputs that painted it, and only for
+      ;; those.  An output that could not draw -- a nested session whose parent has not
+      ;; released a buffer yet -- has painted nothing, so nothing has been paid: the
+      ;; surfaces still owe it, and clearing their damage here throws a client's repaint
+      ;; away with no frame left that knows about it.  A menu whose highlight moved
+      ;; during that window then keeps the old highlight for ever, which is a stale patch
+      ;; a full repaint does not have (D220).  The frame also stays due, so the callback
+      ;; that frees a buffer draws it instead of waiting for the client to change
+      ;; something else.
+      (if (null painted)
+          (setf (compositor-dirty-p compositor) t)
+          (progn
+            (dolist (output painted)
+              (scene:scene-consume-damage (output-last-items output)))
+            (setf (compositor-dirty-p compositor) nil))))
     ;; The pixels are in the targets now, so the clients may have their buffers back --
     ;; before the frame callbacks, so a client that redraws on the callback already
     ;; knows which buffer is free.  A double-buffered client deadlocks without this.
@@ -2875,7 +2893,6 @@ both and gets one release and one frame callback, not two."
     ;; the frame that moved it.
     (sync-surface-outputs compositor)
     (incf (compositor-frame-count compositor))
-    (setf (compositor-dirty-p compositor) nil)
     (setf (compositor-surfaces compositor)
           (remove-if #'srv:resource-destroyed-p (compositor-surfaces compositor)))
     target))
@@ -3052,6 +3069,14 @@ is a full repaint."
   (unless (= scale (output-scale output))
     (let ((compositor (output-compositor output)))
       (setf (output-scale output) scale)
+      ;; The scene converts a layout coordinate into device pixels with one number, and it
+      ;; is the primary output's scale.  A scene that keeps the number the session was
+      ;; made with draws a HiDPI frame against the wrong density everywhere it is asked
+      ;; for the default -- the background region without a clip, a snapshot, a hit test
+      ;; -- and the caller that passes the scale explicitly is the only one that stays
+      ;; right (D221).
+      (when (eq output (compositor-primary-output compositor))
+        (setf (scene:scene-scale (compositor-scene compositor)) scale))
       (unless (output-prepared-p output)
         (let ((target (output-target output)))
           (when target

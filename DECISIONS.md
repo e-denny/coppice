@@ -13510,3 +13510,259 @@ redraws the chrome with no window focused -- correct, since the keys really did 
 windows, but it is the first time a bar click recolours every frame.  Suite: 43 suites / 1359 tests
 green.
 
+---
+
+## D216 -- Hiding a frame's chrome is a drawing, so it is recorded
+
+**What was wrong.**  A workspace nobody had launched anything in showed a frame with a
+title bar, at the geometry of a frame on another workspace, wearing that frame's active
+colours and its client's title -- and the user was right that it was a copy of the frame
+on the other workspace.  It was that frame's own scene nodes.
+
+`CF:ON-SURFACE-COMMIT` redraws the bar of the frame the committing client is in, because
+a title or an application id arrives with a commit and the bar is what says it.  The
+redraw is `RESYNC-FRAME-DECORATION`, which repeats `SYNC-FRAME-DECORATION` with the
+rectangle, the focus and the visibility the *last drawing* used -- the node record's RECT,
+ACTIVE and VISIBLE slots.  `HIDE-FRAME-DECORATION` turned the nodes' own visibility off
+and left those slots alone, so VISIBLE still said true from before the group was hidden.
+A terminal renames itself with every prompt, so a commit from a window in a hidden group
+was a matter of seconds: the record was read back as "visible", and the hidden frame's
+background, border and old title were drawn again, over whatever the shown group had on
+screen.  Nothing told them to go away until the next `SYNC-DECORATIONS` -- a workspace
+switch, a layout change -- hidden them again, which is why the ghost came and went.
+
+The geometry of the ghost is ws1's master frame to the pixel, its colours are the active
+ones it had while it held the keyboard, and it was drawn *over* the empty group's frame
+because a frame with no client inserts its block at the bottom of the stack.
+
+**The fix.**  `HIDE-FRAME-DECORATION` records `(setf (frame-decoration-nodes-visible
+nodes) nil)` as well as hiding the nodes.  VISIBLE is documented as "the values the last
+drawing used", and a hidden block is not on the screen, so the record was simply wrong;
+with it right, `RESYNC-FRAME-DECORATION` still updates the title nodes (cheap, and the
+text is right when the group comes back) with `:visible nil`, which draws nothing.
+
+The same slot is what `FRAME-TAB-AT` answers from, so hidden frames' tabs also stopped
+being pressable, which they had been: a click on a tab of a group nobody is looking at
+would have rotated it.
+
+**Why not guard the commit instead.**  `CF:ON-SURFACE-COMMIT` could skip the resync when
+the client is not displayed, and that would be a second rule beside the first: two places
+deciding whether chrome is on screen.  The record is the one answer, and it is now kept
+truthful.
+
+**Evidence.**  `a-commit-in-a-hidden-group-does-not-bring-its-chrome-back` in
+`wayland.test.coppice`: a window on group 1 behind a green active border and a bar,
+`SWITCH-WORKSPACE "2"`, then a title change and `CF:ON-SURFACE-COMMIT` on the group-1
+window.  Before the fix the rendered pixel at (0,0) was the hidden frame's active border
+and the hidden frame's background covered the shown group's; after it, both are the
+shown group's inactive colours, and switching back still draws group 1's own chrome with
+the title the client last committed.  Suite: 43 suites / 1361 tests green.
+
+---
+
+## D217 -- A frame's chrome is positioned after the block is placed, not before
+
+**What was wrong.**  The first time a frame's decoration was ever drawn, its background
+and its border were put at the output's origin.  `SYNC-FRAME-DECORATION` wrote both
+rectangles and *then* called `PLACE-DECORATION-NODES`, which exists to put the block
+beneath the frame's shown client -- and a placement moves its nodes, to the anchor, which
+for a frame with no client is (0, 0) at the bottom of the stack.  So the two shapes kept
+the size they had been given and lost the position: an empty group shown for the first
+time drew its frame's background and border at the top-left corner of the screen, one
+size too big for the corner, until the next layout moved them.  The function's own
+comment says "the block has to be placed before anything is positioned"; the code did the
+opposite.
+
+**The fix.**  The order is what the comment says.  The tab text nodes are created first
+(placement moves them), then the block is placed, and only then are the background, the
+border, the tabs, the accent and the title positioned.  A frame that is drawn again, the
+common case, creates nothing and skips the placement, so nothing changes for it.
+
+**Evidence.**  `a-group-drawn-for-the-first-time-puts-its-frame-at-the-margin` in
+`wayland.test.coppice`: a session with `(gaps :width 8 :margin 12)`, a four-pixel border
+and an empty group 2 that has never been on screen; after the switch, the border's pixel
+is at x = 12 and nothing of the frame is at the output's origin.  Live, the same
+empty-workspace drawing shows the frame at (8, 8, 1879, 2061) in the scene's draw list
+instead of (0, 0, 1879, 2061).  Suite: 43 suites / 1361 tests green.
+
+---
+
+## D218 -- A session starts on its first group; --restore-workspace asks for the last one
+
+**What was wrong.**  A restarted session came up showing the group the previous one had
+been on, because D138 restored what the state file said before anything else happened.
+That was the point of the file, and it is still the right answer for a desktop that is
+rebooted -- but it is the wrong answer for the common case of starting a session to see
+what the last change did.  Restarting to look at a fix therefore started on whatever
+group the previous, unrelated debugging session ended on: the first three terminals then
+landed in that group, and "go to group 1" looked as if it had done nothing because the
+user was already past it.  The state file is a memory of where a *person* was; a new
+session's place is its first group unless somebody says otherwise.
+
+**The fix.**  `INITIALIZE-COPPICE` takes `RESTORE-WORKSPACE`, default NIL, and consults
+the state file only when it is true; `MAKE-COPPICE` and `START` pass it through, and the
+command line has `--restore-workspace` for the session that wants the old behaviour --
+the one a launcher on a VT can ask for, and the one to leave out while developing.
+`RESTORE-STATE` itself is unchanged: it still does what it says when it is called, so a
+test or a plugin can ask for the remembered group at any time.
+
+The file is still written on every switch and on the way out.  Remembering and restoring
+are now two separate decisions, which is what makes the opt-in usable: a session that
+starts on group 1 still records where its person went, so the next `--restore-workspace`
+finds it.
+
+**Why not a configuration section.**  The restore happens while the compositor is being
+built, before `APPLY-CONFIG` and before any hook, which is why the flag is a command-line
+option rather than a section: a file that wants to start somewhere specific does it with
+a `*startup-hook*` -- the code that runs after the sections are in force -- and the
+default needs no configuration at all.
+
+**Evidence.**  `a-new-session-starts-on-the-first-workspace` and
+`a-new-session-shows-the-workspace-it-remembers-when-asked` in `wayland.test.coppice`:
+the same state file recording `("output-1" "3")`, made by two `MAKE-COPPICE` calls that
+differ only in `:restore-workspace`.  `the-command-line-asks-for-the-remembered-workspace`
+pins the flag's spelling.  `coppice.sh --check-config` still accepts a user file with the
+startup hook that pins group 1, and a headless session started against a state file
+saying `"2"` now shows group 1 while writing `"1"` back when the hook switches.  Suite:
+43 suites / 1363 tests green.
+
+---
+
+## D219 -- Text the eval channel cannot read is an answer, not the end of the session
+
+**What was wrong.**  The control surface (D200, D201) reported a condition from a form as
+a value: `;;; error: ...`, one line, the session untouched.  That held for a form that
+*evaluated* badly and for one that ran past its deadline.  It did not hold for a form that
+could not be *read*: `(list no-such-package:thing)` -- what a typo in a bar's script looks
+like -- closed the compositor instead of answering.
+
+`EXTRACT-FORMS` answers the leftover text with `NIL` when the reader refuses what arrived
+(it drops the rest of the buffer, because half a sentence is not worth reading).
+`DRAIN-FORMS` copied that leftover back into the connection's buffer with
+`(loop for character across leftover ...)`, and `ACROSS` on NIL is a type error -- "The
+value NIL is not of type VECTOR when binding #:V0" -- signalled *before* the `(when
+condition ...)` that would have written the reader's complaint.  The error then left the
+drain, the posted command, and the reactor cycle, and reached the top of the session.
+
+Found while probing a rendering question through a session's eval socket: three forms that
+named `cf.scene:node-size` -- a symbol that package does not have -- killed three throwaway
+sessions with the message above, and the backtrace of the third named `DRAIN-FORMS` as the
+frame that signalled.
+
+**The fix.**  `EXTRACT-FORMS` now answers the empty string instead of `NIL` when the
+reader refuses, so its three answers have one type each: a list of forms, a string of
+leftover text, and a condition or NIL.  `DRAIN-FORMS` guards the copy as well, because a
+caller that hands it nothing must not take the session with it.  The reader's condition is
+now written to the client as an answer, which is what the code below it always said it did.
+
+**Evidence.**  `text-that-cannot-be-read-does-not-close-the-session` in
+`wayland.test.eval-channel`: `(list no-such-package:thing)` answers with `;;; error:
+Package NO-SUCH-PACKAGE does not exist.` and `(+ 40 2)` after it answers 42.  Without the
+fix the same test raises out of the drain, which is the crash.  Suite: 43 suites / 1364
+tests green.
+
+**Not in this slice.**  Nothing else about the channel changed: the read-only guard, the
+deadline, the 0600 socket and the peer check are the ones D201 shipped.  The lesson worth
+keeping: **a guarded path is only guarded where the guard starts** -- the error handling in
+`drain-forms` began after the line that could not fail safely.
+
+---
+
+## D220 -- A frame that could not be drawn keeps the clients' damage
+
+**What was wrong.**  Dragging the pointer quickly down a GTK menu left a trail of blue
+rectangles where the highlighted row had been: 32x32 patches (the pointer's footprint at
+scale 2) and one whole row highlight, each holding the row's *old* pixels.  The trail was
+in coppice's own framebuffer -- `scripts/screenshot.sh` pointed at the session showed it,
+while a capture of what the parent compositor displayed did not -- and a frame that had
+drawn it differed from a full repaint by 28,024 pixels.  So the compositor had painted
+something it later believed was painted, and nothing ever repaired it.
+
+A nested session is given one buffer by its parent and waits for the parent's frame
+callback before it may draw into it again (the one-frame-in-flight rule).  A frame
+attempted during that wait cannot be prepared at all: `RENDER-OUTPUT-FRAME` answers NIL
+and paints nothing.  `RENDER-FRAME` consumed the clients' damage for *every* output after
+the draw loop regardless, and it consumed the list belonging to the frame that was last
+*drawn* -- whose items carry the *same surfaces* that hold the damage which just arrived.
+So a client that committed during the wait had its repaint thrown away: the frame it
+belonged to was never drawn, no later frame knew about it, and the surface's buffer kept
+the new pixels while the screen kept the old ones.  The dirty flag was cleared the same
+way, so nothing re-armed a frame either.
+
+That is why the trail needs a *fast* pointer: slow motion commits rarely, and a commit
+that lands between two frames finds a free buffer.  Fast motion commits continuously, so
+a third of them land in the wait -- 281 of the 575 frame attempts in the session this was
+found in painted nothing -- and each one lost its damage.  It is also why injecting the
+same motions through `CF:INJECT-POINTER-MOTION` never reproduced it: one injected motion
+is one cycle, one frame request, and the buffer is free by then.
+
+**The fix.**  `RENDER-FRAME` collects the outputs that actually drew.  Their damage is
+consumed, and only theirs; if none drew, nothing is consumed and the compositor stays
+dirty, so the frame the parent's callback releases is the one that paints it.  The
+per-output loop was already the rule for a different reason (D192: a surface spanning two
+screens is painted on both before its damage is paid, and one output that cannot draw must
+not clear what the other still owes); the case of *no* output drawing was the hole.
+
+`SCENE-CONSUME-DAMAGE`'s docstring has said since it was written that "a frame that could
+not be drawn (no buffer from the parent yet) must keep its damage for the frame that can".
+The call site did not honour it.
+
+**Evidence.**  `a-frame-that-could-not-be-drawn-keeps-the-clients-damage` in
+`wayland.test.render`: a mapped surface with a real shm buffer, a frame preparer that
+refuses one frame the way a nested backend does, then the same surface's damage read back.
+Without the fix it answers NIL and the compositor is not dirty -- the client's repaint is
+gone; with it, the damage is still there and the next frame clears it after painting.  The
+test needs a CF-SURFACE rather than a bare one: the protocol layer's default method for
+`SURFACE-DAMAGE-SINCE-FRAME` stores nothing, which is how the first version of this test
+came out green for the wrong reason.  Suite: 43 suites / 1365 tests green.
+
+**Not in this slice.**  Nothing about the damage arithmetic itself changed: the draw list
+diff, the opaque culling, the nested buffer-slot debt (D49) and the VT repairer are as they
+were.  What changed is when a client's damage counts as paid.  The lesson: **damage is
+paid by a frame that drew, not by a frame that was attempted.**
+
+---
+
+## D221 -- A scale that changes after the session was made reaches the scene
+
+**What was wrong.**  A nested session is born at scale 1 and adopts its parent's density
+after its first roundtrip (`ADOPT-PARENT-SCALE`, in the nested backend's uncommitted
+scale work): `(setf (COMPOSITOR-SCALE ...) 2)`.  That setter wrote
+`(OUTPUT-SCALE (compositor-primary-output ...))` and nothing else, and the *scene* keeps
+its own copy of the same number -- the one every caller that does not pass `:scale`
+explicitly converts layout coordinates into device pixels with.  So the session's output
+said 2 and its scene said 1.  The frame loop passes `:scale (output-scale output)` for
+every draw list, which is why the picture was right and the bug stayed invisible; but
+everything that falls back to `SCENE-SCALE` -- the background region when it is asked for
+the whole scene instead of one output's rectangle, `SNAPSHOT-SURFACE`'s copy of a window,
+the switcher's thumbnails, a hit test -- converted at the wrong density.  Found by
+reading the state of the session the previous decision was diagnosed in: `:OUTPUT (1264
+1386 2) :SCENE-SCALE 1 :TARGET (2528 2772)`.
+
+**The fix.**  Two changes, one rule: the scene's scale *is* the primary output's scale.
+
+- `SET-OUTPUT-SCALE` sets the scene's scale when the output it changes is the primary
+  one.  That is the function that means "this screen's density changed", and it already
+  forgets the frame history and rebuilds a target the framework owns, because a buffer
+  painted at one density cannot be partly repainted at another; the scene's number
+  belongs in that list.
+- `(SETF COMPOSITOR-SCALE)` calls `SET-OUTPUT-SCALE` instead of poking the slot, so the
+  adoption path gets all of it -- the scene's number, the target, the wl_output event and
+  the full repaint -- and cannot diverge again.  It returns the value, as a setter should.
+
+**Evidence.**  `a-scale-that-changes-after-the-session-was-made-reaches-the-scene` in
+`wayland.test.render`: a compositor made at scale 1, `(setf (CF:COMPOSITOR-SCALE c) 2)`,
+then the output's layout width (unchanged), its device width (doubled), the scene's scale
+(2), and a rectangle at layout (10,10) whose first device pixel is (20,20).  Without the
+fix the scene's assertion is the one that fails -- the pixel assertion passes either way,
+which is exactly why the bug went unnoticed.  End to end on this machine: a nested session
+inside a scale-2 parent now reports `output scale 2, scene scale 2, target 2528x2772,
+output 1264x1386`; before the fix the same log line said 1.  Suite: 43 suites / 1366
+tests green.
+
+**Not in this slice.**  A *second* screen at a different density still has no scale of its
+own in the scene: one scene carries one number and each output's draw is given its own
+`SCALE`, so a split-density desktop works for drawing and not for a caller that asks the
+scene.  Giving the scene a scale per output is a bigger change than this bug; it is
+recorded here as the shape the next one would take.  The lesson: **a number that exists
+twice has to be changed in one place.**

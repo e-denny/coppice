@@ -413,6 +413,7 @@ draw into -- and waits for its own socket instead of taking another screen's."
                    (renderer nil)
                    (gl nil)
                    (state-file :default)
+                   (restore-workspace nil)
                    (config-path :default)
                    (eval-socket nil)
                    (eval-read-only nil)
@@ -448,7 +449,8 @@ for the GPU renderer when there is one.
 
 STATE-FILE is where the current workspaces are remembered and defaults to
 DEFAULT-STATE-FILE; NIL starts a session that writes no state, which is what a test
-wants.  CONFIG-PATH is the configuration file and defaults to DEFAULT-CONFIG-FILE; a
+wants.  RESTORE-WORKSPACE true starts on the group the state file remembers instead of
+on each output's first group, which is what --restore-workspace asks for (D218).  CONFIG-PATH is the configuration file and defaults to DEFAULT-CONFIG-FILE; a
 missing default file means the built-in defaults, while a named file that does not
 exist or does not validate is an error before any session is created.  NIL starts a
 session with no configuration file at all.
@@ -475,6 +477,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                           :runtime-dir runtime-dir
                           :renderer (or renderer
                                         (when gl (gles2:make-gles2-renderer)))
+                          :restore-workspace restore-workspace
                           :state-file state-path)))
          (make-instance 'session :mode :headless :compositor compositor)))
       (:nested
@@ -500,6 +503,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                                    :grouping grouping :lifecycle lifecycle
                                    :minimum minimum
                                    :name output-name
+                                   :restore-workspace restore-workspace
                                    :state-file state-path)
                (make-instance 'session :mode :nested
                                       :compositor (nested:nested-compositor backend)
@@ -552,6 +556,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                         :display-name (or display-name "coppice-1")
                         :runtime-dir runtime-dir
                         :renderer (or renderer (cf.render:reference-renderer))
+                        :restore-workspace restore-workspace
                         :state-file state-path))
                  (vt:install-vt-frame-hooks compositor output)
                  (seat:add-session-enable-hook

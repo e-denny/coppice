@@ -206,17 +206,19 @@ second output or a split screen is another object, not a rewrite."))
 
 (defun initialize-coppice (compositor &key width height (workspace-count 9)
                                           (grouping :desktops) (lifecycle :fixed)
-                                          (minimum 1) state-file (name "output-1"))
+                                          (minimum 1) state-file restore-workspace
+                                          (name "output-1"))
   "Give COMPOSITOR its output, regions, groups, bindings and remembered state.
 
 COMPOSITOR is a COPPICE-COMPOSITOR made by the framework, either directly or by a
 backend such as the nested one, which creates the compositor itself.  WIDTH, HEIGHT,
 WORKSPACE-COUNT and STATE-FILE have the same meaning as in MAKE-COPPICE, and NAME is
 what the output is called -- a backend that knows the connector it programmed passes it,
-because that is the name a configuration and the state file use.  When
-STATE-FILE is non-NIL and holds a state this build understands, each output shows the
-group it was showing when the file was written.  Makes COMPOSITOR *COMPOSITOR* and
-returns it."
+because that is the name a configuration and the state file use.  When STATE-FILE is
+non-NIL and holds a state this build understands, RESTORE-WORKSPACE true shows the group
+each output was showing when the file was written; the default is NIL, so a session
+starts on the first group of each output unless a caller asks for the remembered one.
+Makes COMPOSITOR *COMPOSITOR* and returns it."
   (let ((outputs (loop for headless in (cf:compositor-outputs compositor)
                        for index from 0
                        collect (make-coppice-output
@@ -244,7 +246,7 @@ returns it."
                                          :minimum minimum)))
           (focused-output compositor) (first (compositor-outputs compositor))
           (compositor-state-file compositor) state-file)
-    (when state-file
+    (when (and state-file restore-workspace)
       (restore-state compositor))
     (install-keybindings compositor)
     (setf *compositor* compositor)))
@@ -259,7 +261,8 @@ returns it."
                           (scanout-formats nil)
                           (scanout-device nil)
                           (main-device nil)
-                          (state-file nil))
+                          (state-file nil)
+                          (restore-workspace nil))
   "A coppice compositor with one output and WORKSPACE-COUNT groups.
 
 WIDTH and HEIGHT are the output's size in layout coordinates and default to 1280 by
@@ -273,7 +276,8 @@ output's grouping model: :DESKTOPS (the default) or :TAGS.
 SCANOUT-FORMATS, SCANOUT-DEVICE and MAIN-DEVICE describe the primary plane and the
 GPU when a session has them; a session that renders into memory passes none of them.
 STATE-FILE is where the selections are remembered, and NIL keeps a session from
-touching the disk.
+touching the disk; RESTORE-WORKSPACE true starts on the group the file remembers rather
+than on the output's first group (D218).
 
 Installs the default keybindings and makes the new compositor *COMPOSITOR*.  Returns
 the compositor."
@@ -290,6 +294,7 @@ the compositor."
     :compositor-class 'coppice-compositor)
    :width width :height height :workspace-count workspace-count
    :grouping grouping :lifecycle lifecycle :minimum minimum :state-file state-file
+   :restore-workspace restore-workspace
    :name output-name))
 
 ;;; ---------------------------------------------------------------------------
@@ -1128,7 +1133,9 @@ write fails; callers that must not stop for a disk problem ignore it."
 
 STATE defaults to the result of reading the compositor's STATE-FILE.  An output whose
 recorded group no longer exists keeps the group it has, because a renamed or removed
-group is not a reason to refuse to start."
+group is not a reason to refuse to start.  A session start does this only when its
+caller asked for it (INITIALIZE-COPPICE's RESTORE-WORKSPACE, the command line's
+--restore-workspace), so that a session starts on its first group by default (D218)."
   (let ((state (or state
                    (and compositor
                         (compositor-state-file compositor)

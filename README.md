@@ -262,7 +262,9 @@ What exists:
   digits show a group and Shift+digit files the window into it, brackets step a group,
   Shift+n and Shift+c make and delete one, Super+t cycles the layout, Super+Escape locks
   (D191) -- and the current group per output is written to
-  `$XDG_STATE_HOME/coppice/state.sexp` atomically and restored at startup. The
+  `$XDG_STATE_HOME/coppice/state.sexp` atomically, so `--restore-workspace` can bring a
+  session back to the group it was showing; without that flag a session starts on each
+  output's first group (D218). The
   configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`, else the first
   `coppice/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in
   `coppice/config/init.lisp` -- copy it to your home and edit, D190) is *evaluated* Lisp,

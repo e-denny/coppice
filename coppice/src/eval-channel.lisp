@@ -145,8 +145,9 @@ the read handler reports them and closes the connection."
 Returns three values: the forms in order, the leftover TEXT that is the start of a form
 still arriving, and a READER-ERROR when TEXT holds something that cannot be read at all.
 The leftover is the reader's answer, not a line splitter's: a form may span lines, and a
-string literal may hold a parenthesis.  A form that cannot be read drops the rest of the
-buffer with it, because half a sentence is not worth reading."
+string literal may hold a parenthesis.  It is always a string -- empty when there is
+nothing left -- so a caller may copy it back without asking.  A form that cannot be read
+drops the rest of the buffer with it, because half a sentence is not worth reading."
   (let ((length (length text))
         (index 0)
         (forms '()))
@@ -155,7 +156,7 @@ buffer with it, because half a sentence is not worth reading."
           (handler-case (read-from-string text nil :eof :start index :end length)
             (end-of-file () (return (values (nreverse forms) (subseq text index))))
             (reader-error (condition)
-              (return (values (nreverse forms) nil condition))))
+              (return (values (nreverse forms) "" condition))))
         (when (eq form :eof)
           (return (values (nreverse forms) (subseq text index))))
         (push form forms)
@@ -313,8 +314,13 @@ nothing, because the drain takes everything readable when it runs."
     (replace text buffer)
     (setf (fill-pointer buffer) 0)
     (multiple-value-bind (forms leftover condition) (extract-forms text)
-      (loop for character across leftover
-            do (vector-push-extend character (eval-connection-input-text connection)))
+      ;; LEFTOVER is a string, but a caller may hand this function nothing: an empty or
+      ;; missing leftover is "no partial form", and copying it with ACROSS is what turns
+      ;; a client's typo into a dead session -- the reader's complaint below never gets
+      ;; written, because the error it would have reported happened first (D219).
+      (when leftover
+        (loop for character across leftover
+              do (vector-push-extend character (eval-connection-input-text connection))))
       (dolist (form forms)
         (srv:log-message :debug "eval: peer ~D: ~S" (eval-connection-pid connection) form)
         (connection-write-string connection (evaluate-form channel form)))

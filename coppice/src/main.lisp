@@ -31,6 +31,8 @@
   --runtime-dir DIR     where the socket goes (default XDG_RUNTIME_DIR)
   --state-file PATH     where the current workspace is remembered
                         (default $XDG_STATE_HOME/coppice/state.sexp; none disables)
+  --restore-workspace   start on the workspace the state file remembers, instead of
+                        on each output's first workspace
   --config PATH         the configuration file
                         (default $XDG_CONFIG_HOME/coppice/init.lisp)
   --check-config [PATH] validate the configuration (or PATH) and exit; nothing starts
@@ -74,7 +76,9 @@ WIDTH and HEIGHT."
 
 ARGUMENTS is the command-line tail as a list of strings.  Signals an error naming the
 offending argument when an option is unknown or a value is missing.  The value none
-for --state-file turns the state file off.  Returns :HELP when --help was given."
+for --state-file turns the state file off, and --restore-workspace asks for the
+remembered workspace rather than the first one, which is the default.  Returns :HELP
+when --help was given."
   (let ((options '())
         (mode nil)
         (help nil)
@@ -133,6 +137,8 @@ for --state-file turns the state file off.  Returns :HELP when --help was given.
                                          (unless (string-equal path "none") path)
                                          options)))
                   (skip))
+                 ((string= argument "--restore-workspace")
+                  (setf options (list* :restore-workspace t options)))
                  ((string= argument "--config")
                   (setf options (list* :config-path (value) options))
                   (skip))

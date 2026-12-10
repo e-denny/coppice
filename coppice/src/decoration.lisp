@@ -474,14 +474,12 @@ FRAME."
           (frame-decoration-nodes-rect nodes) (list x y width height)
           (frame-decoration-nodes-active nodes) active
           (frame-decoration-nodes-visible nodes) visible)
-    (set-decoration-rect background x y width height background-colour visible
-                         :radius radius)
-    (set-decoration-rect border-node x y width height border-colour
-                         (and visible (plusp border))
-                         :radius radius :thickness border)
     ;; The text nodes have to exist before the block is placed, and the block has to be
     ;; placed before anything is positioned: placing it puts its nodes at the anchor,
-    ;; which is the origin until the drawing below moves them.
+    ;; which is the origin until the drawing below moves them.  So the placement comes
+    ;; first and the rectangles after it -- the other order leaves the background and the
+    ;; border of a frame that is drawn for the first time at the output's origin, at the
+    ;; right size, until the next layout moves them (D217).
     (dolist (tab tabs)
       (destructuring-bind (client tab-x tab-y tab-width tab-height text) tab
         (declare (ignore tab-x tab-y tab-width tab-height text))
@@ -490,6 +488,11 @@ FRAME."
           (when made (setf created t)))))
     (when created
       (place-decoration-nodes nodes anchor))
+    (set-decoration-rect background x y width height background-colour visible
+                         :radius radius)
+    (set-decoration-rect border-node x y width height border-colour
+                         (and visible (plusp border))
+                         :radius radius :thickness border)
     (dolist (tab tabs)
       (destructuring-bind (client tab-x tab-y tab-width tab-height text) tab
         (multiple-value-bind (node made) (ensure-tab-node nodes client)
@@ -574,7 +577,14 @@ or check what the bar says asks the frame rather than searching the scene."
   "Take FRAME's decoration off the screen without forgetting its geometry.
 
 Hiding is a frame that a hidden group owns: the nodes keep their place and size so that
-showing the group again draws them where they were.  Returns FRAME."
+showing the group again draws them where they were.  The node record's VISIBLE is set to
+NIL as well, because that slot is what the *last drawing* left on the screen -- and a
+hidden block is not on the screen.  Without it, a title change in a hidden group redraws
+the bar (RESYNC-FRAME-DECORATION, from a client's commit) with the recorded visibility,
+which is still true from before the group was hidden: the frame's background, border and
+old title reappear over whatever the shown group is drawing (D216).  A hidden frame's
+tabs also stop being pressable, since FRAME-TAB-AT answers from the same slot.  Returns
+FRAME."
   (let ((nodes (frame-decoration-nodes frame)))
     (when nodes
       (dolist (node (append (list (frame-decoration-nodes-background nodes)
@@ -583,7 +593,8 @@ showing the group again draws them where they were.  Returns FRAME."
                                   (frame-decoration-nodes-highlight nodes))
                             (mapcar #'cdr (frame-decoration-nodes-tabs nodes))))
         (when node
-          (setf (scene:node-visible-p node) nil))))
+          (setf (scene:node-visible-p node) nil)))
+      (setf (frame-decoration-nodes-visible nodes) nil))
     frame))
 
 (defun remove-frame-decoration (frame)
@@ -606,6 +617,10 @@ that closes and reopens windows would collect them.  Idempotent.  Returns FRAME.
 
 (defun resync-frame-decoration (frame)
   "Draw FRAME's decoration again with the values the last drawing used.
+
+A frame whose block is hidden stays hidden: HIDE-FRAME-DECORATION records that in the
+values this reads, so a client committing in a group nobody is looking at updates a title
+node that is not drawn rather than bringing the frame back (D216).
 
 A client's title or application id can change without a layout: the client sets a new
 title and commits, and the bar is the only thing that owes a different picture.  The

@@ -742,7 +742,7 @@ to go out."
       (srv:close-display (cf:compositor-display compositor))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
-(deftest a-new-session-shows-the-workspace-it-remembers
+(deftest a-new-session-shows-the-workspace-it-remembers-when-asked
   (let* ((directory (make-test-directory))
          (path (merge-pathnames "state.sexp" directory)))
     (unwind-protect
@@ -752,13 +752,63 @@ to go out."
                                                    :workspace-count 3
                                                    :display-name "coppice-restore-test"
                                                    :runtime-dir directory
-                                                   :state-file path)))
+                                                   :state-file path
+                                                   :restore-workspace t)))
              (unwind-protect
                   (ok (equal "3" (coppice:workspace-name
                                   (coppice:current-workspace compositor)))
-                      "startup shows the remembered workspace")
+                      "a session that asks for it shows the remembered workspace")
                (srv:close-display (cf:compositor-display compositor)))))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest a-new-session-starts-on-the-first-workspace
+  (let* ((directory (make-test-directory))
+         (path (merge-pathnames "state.sexp" directory)))
+    (unwind-protect
+         (progn
+           (coppice:write-state path (coppice:make-state :outputs '(("output-1" "3"))))
+           (let ((compositor (coppice:make-coppice :width 400 :height 300
+                                                   :workspace-count 3
+                                                   :display-name "coppice-first-test"
+                                                   :runtime-dir directory
+                                                   :state-file path)))
+             (unwind-protect
+                  (ok (equal "1" (coppice:workspace-name
+                                  (coppice:current-workspace compositor)))
+                      (format nil "a session starts on its first workspace, not the remembered ~S (D218)"
+                              (coppice:state-output-workspace
+                               (coppice:read-state path) "output-1")))
+               (srv:close-display (cf:compositor-display compositor)))))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest stopping-a-session-writes-what-it-was-showing
+  (let* ((directory (make-test-directory))
+         (path (merge-pathnames "state.sexp" directory))
+         (srv:*log-level* :warn)
+         (session nil))
+    (unwind-protect
+         (progn
+           (setf session (coppice:start :mode :headless :width 400 :height 300
+                                        :workspace-count 3
+                                        :display-name "coppice-stop-test"
+                                        :runtime-dir directory
+                                        :state-file path
+                                        :config-path nil))
+           (coppice:switch-workspace "3" :compositor (coppice:session-compositor session))
+           (coppice:stop session)
+           (ok (equal "3" (coppice:state-output-workspace
+                           (coppice:read-state path) "output-1"))
+               "the state written on the way out is the last workspace"))
+      (when session (ignore-errors (coppice:stop session)))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest the-command-line-asks-for-the-remembered-workspace
+  (ok (null (getf (coppice::parse-arguments '()) :restore-workspace))
+      "a session starts on the first workspace unless it is asked otherwise")
+  (ok (eq t (getf (coppice::parse-arguments '("--restore-workspace"))
+                  :restore-workspace))
+      (format nil "--restore-workspace asks for the remembered one, got ~S"
+              (coppice::parse-arguments '("--restore-workspace")))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Grouping models: desktops and tags
@@ -3818,6 +3868,60 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
     (cf:render-frame compositor)
     (ok (= #xFF00FF00 (cf:frame-pixel compositor 0 0))
         "switching back draws the active border again")))
+
+(deftest a-commit-in-a-hidden-group-does-not-bring-its-chrome-back
+  (with-coppice (compositor :width 400 :height 300 :workspace-count 2)
+    (apply-rule-config compositor
+                       "(decoration :border-width 4 :bar :always :bar-height 20
+  :border-active \"#00ff00\" :border-inactive \"#0000ff\"
+  :background-active \"#101010\" :background-inactive \"#202020\")")
+    (multiple-value-bind (surface node toplevel)
+        (fake-window compositor :app-id "demo" :title "a demo window")
+      (declare (ignore node))
+      (coppice:apply-layout compositor)
+      (coppice:switch-workspace "2" :compositor compositor)
+      (cf:inject-pointer-motion compositor 350 250)
+      (cf:render-frame compositor)
+      (ok (= #xFF0000FF (cf:frame-pixel compositor 0 0))
+          "the shown group's empty frame is the only chrome on screen")
+      ;; A terminal renames itself with every prompt, so a commit from a window in a
+      ;; group nobody is looking at is the common case.  The frame it commits in is
+      ;; still there, and its bar has to be updated -- without the frame's border,
+      ;; background and old title coming back over the shown group (D216).
+      (setf (srv:xdg-toplevel-title toplevel) "a prompt, renamed")
+      (cf:on-surface-commit compositor surface)
+      (cf:render-frame compositor)
+      (ok (= #xFF0000FF (cf:frame-pixel compositor 0 0))
+          "a commit in a hidden group leaves the shown frame's border alone")
+      (ok (= #xFF202020 (cf:frame-pixel compositor 200 100))
+          "and does not paint the hidden frame's background over it")
+      (coppice:switch-workspace "1" :compositor compositor)
+      (cf:render-frame compositor)
+      (ok (= #xFF00FF00 (cf:frame-pixel compositor 0 0))
+          "showing the group again draws its own chrome, not a leftover")
+      (ok (equal "a prompt, renamed"
+                 (scene:text-node-text
+                  (find-title-node (coppice:window-frame surface compositor))))
+          "and the bar says the title the client last committed"))))
+
+(deftest a-group-drawn-for-the-first-time-puts-its-frame-at-the-margin
+  (with-coppice (compositor :width 400 :height 300 :workspace-count 2)
+    (apply-rule-config compositor
+                       "(gaps :width 8 :margin 12)
+(decoration :border-width 4 :bar :never
+  :border-inactive \"#0000ff\" :background-inactive \"#202020\")")
+    ;; Group 2 has never been on screen, so this is the first drawing of its frame's
+    ;; chrome: placing the block beneath a client that does not exist is what puts it at
+    ;; the origin, and the rectangle has to be written after that, not before (D217).
+    (coppice:switch-workspace "2" :compositor compositor)
+    (cf:inject-pointer-motion compositor 350 250)
+    (cf:render-frame compositor)
+    (ok (= #xFF0000FF (cf:frame-pixel compositor 12 100))
+        "the empty frame's border is a margin in from the region's edge")
+    (ok (= #xFF202020 (cf:frame-pixel compositor 30 100))
+        "with the frame's background inside it")
+    (ok (not (= #xFF0000FF (cf:frame-pixel compositor 2 100)))
+        "and nothing of the frame at the output's own origin")))
 
 (deftest an-empty-frame-still-shows-its-bar
   (with-coppice (compositor :width 400 :height 300)

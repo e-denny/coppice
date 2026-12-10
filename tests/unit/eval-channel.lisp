@@ -157,6 +157,24 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
                  "the next form still runs, so one bad form does not close the channel"))
         (ffi:close-fd fd)))))
 
+(deftest text-that-cannot-be-read-does-not-close-the-session
+  ;; A symbol in a package that does not exist is what a typo in a bar's script looks
+  ;; like.  The channel has to answer it and keep reading: the leftover text after a
+  ;; reader error used to be NIL, and copying it character by character signalled a
+  ;; type error out of the drain -- which took the compositor down with it (D219).
+  (with-session (session)
+    (let ((fd (connect session)))
+      (unwind-protect
+           (progn
+             (send fd "(list no-such-package:thing)")
+             (let ((reply (receive session fd)))
+               (ok (uiop:string-prefix-p ";;; error:" reply)
+                   (format nil "unreadable text answers as a comment, got ~S" reply)))
+             (send fd "(+ 40 2)")
+             (ok (equal "42" (string-trim '(#\Newline) (receive session fd)))
+                 "and the session is still reading forms afterwards"))
+        (ffi:close-fd fd)))))
+
 (deftest a-runaway-form-is-interrupted
   (with-session (session :deadline 0.3)
     (let ((fd (connect session)))

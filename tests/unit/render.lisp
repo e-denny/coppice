@@ -479,6 +479,97 @@ culling bug shows up here as a difference, not as a story about performance."
         (ok (equalp partial (cf:frame-octets compositor))
             "a partial repaint equals a full repaint, pixel for pixel")))))
 
+(in-package #:wayland.test.render)
+
+
+(defun make-drawable-surface (&key (width 20) (height 20))
+  "A mapped CF-SURFACE whose shm buffer can be composited, so a frame really draws it.
+
+FAKE-SURFACE has no pool behind its buffer, which is enough for the arithmetic tests
+and not for one that renders: a buffer nobody can read is a surface a frame cannot
+paint, and the question here is what happens to a surface the frame did not paint.  It
+has to be a CF-SURFACE rather than a bare one because SURFACE-DAMAGE-SINCE-FRAME's
+default method -- the protocol layer's -- stores nothing."
+  (let* ((stride (* 4 width))
+         (size (* stride height))
+         (fd (wayland.ffi:memfd-create "cl-wayland-render-skip"))
+         (mapping (progn (wayland.ffi:set-file-size fd size)
+                         (wayland.ffi:map-file
+                          fd size
+                          :protection (logior wayland.ffi:+prot-read+
+                                              wayland.ffi:+prot-write+))))
+         (pool (make-instance 'srv:shm-pool :client nil :id 20 :interface nil
+                                            :version 1 :fd fd :size size))
+         (buffer (make-instance 'srv:shm-buffer :pool pool :offset 0
+                                               :width width :height height
+                                               :stride stride :format 0))
+         (surface (make-instance 'cf:cf-surface :client nil :id 9
+                                            :interface nil :version 1)))
+    (setf (srv:shm-pool-mapping pool) mapping
+          (srv::shm-pool-mapping-length pool) size
+          (srv:surface-current-buffer surface) buffer
+          (srv:surface-mapped-p surface) t)
+    surface))
+
+(deftest a-frame-that-could-not-be-drawn-keeps-the-clients-damage
+  ;; A nested session whose parent has not released a buffer draws no frame at all:
+  ;; render-output-frame answers NIL.  What the clients damaged in that window must
+  ;; still be pending for the frame that can be drawn.  Consuming it wipes a client's
+  ;; repaint that no later frame knows about, which is a stale patch on the screen that
+  ;; a full repaint does not have.
+  (with-compositor (compositor :width 64 :height 64)
+    (setf (cf:compositor-cursor-visible-p compositor) nil)
+    (let* ((scene (cf:compositor-scene compositor))
+           (surface (make-drawable-surface :width 20 :height 20))
+           (output (cf:compositor-primary-output compositor))
+           (target (cf::output-target output))
+           (refused nil))
+      (scene:scene-add-node scene (scene:make-buffer-node surface) :x 10 :y 10)
+      (setf (srv:surface-damage-since-frame surface) '((0 0 20 20)))
+      (cf:render-frame compositor)
+      (ok (null (srv:surface-damage-since-frame surface))
+          "the first frame painted the surface's damage and cleared it")
+      (setf (srv:surface-damage-since-frame surface) '((4 4 8 8)))
+      (setf (cf.backend.headless:output-frame-preparer output)
+            (lambda (compositor)
+              (declare (ignore compositor))
+              (if refused
+                  (values target nil nil)
+                  (progn (setf refused t) (values nil nil nil)))))
+      (cf:render-frame compositor)                    ; the frame that cannot be drawn
+      (ok (equal '((4 4 8 8)) (srv:surface-damage-since-frame surface))
+          (format nil "a frame that could not be drawn keeps the damage for the frame that can, got ~S"
+                  (srv:surface-damage-since-frame surface)))
+      (setf (cf.backend.headless:output-frame-preparer output) nil
+            (cf.backend.headless:output-frame-history-p output) nil)
+      (cf:render-frame compositor)                    ; the frame that can
+      (ok (null (srv:surface-damage-since-frame surface))
+          "and the frame that can clears it, because it painted it"))))
+
+(deftest a-scale-that-changes-after-the-session-was-made-reaches-the-scene
+  ;; A nested session is born at scale 1 and adopts its parent's density afterwards
+  ;; (ADOPT-PARENT-SCALE), which is a scale change the scene was never told about: it kept
+  ;; converting layout to device pixels with the number it was made with, and only the
+  ;; frame loop's own explicit SCALE argument hid it (D221).
+  (with-compositor (compositor :width 100 :height 80)
+    (ok (= 1 (cf:compositor-scale compositor)) "the session starts at scale 1")
+    (ok (= 1 (scene:scene-scale (cf:compositor-scene compositor)))
+        "and so does the scene")
+    (setf (cf:compositor-scale compositor) 2)
+    (ok (= 2 (cf:compositor-scale compositor)) "the output adopts scale 2")
+    (ok (= 100 (cf:compositor-width compositor)) "its layout size is unchanged")
+    (ok (= 200 (cf:compositor-device-width compositor)) "its target is twice as wide")
+    (ok (= 2 (scene:scene-scale (cf:compositor-scene compositor)))
+        "and the scene converts with the same number, so the density is not a lie")
+    (setf (cf:compositor-cursor-visible-p compositor) nil)
+    (scene:scene-add-node (cf:compositor-scene compositor)
+                          (scene:make-rect-node 40 30 #xFF00FF00) :x 10 :y 10)
+    (cf:render-frame compositor)
+    (ok (= #xFF00FF00 (cf:frame-pixel-device compositor 20 20))
+        "a rectangle at layout (10,10) starts at device (20,20)")
+    (ok (= +background+ (cf:frame-pixel-device compositor 19 19))
+        "and not one device pixel earlier")))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Buffer age: the nested backend's two slots
 ;;; ---------------------------------------------------------------------------
