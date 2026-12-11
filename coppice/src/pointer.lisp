@@ -24,7 +24,7 @@
 ;;;; command -- wheel down for the next group, wheel up for the last -- and is then the
 ;;;; compositor's, while an ordinary scroll is the client's.  The binding lives in the
 ;;;; same table a key does, under the names ScrollUp, ScrollDown, ScrollLeft and
-;;;; ScrollRight, so a file writes (bind "Super+ScrollDown" (switch-workspace :next)) and
+;;;; ScrollRight, so a file writes (define-key "Super+ScrollDown" (switch-workspace :next)) and
 ;;;; a reload diffs it like any other binding; what this file adds is the reading of an
 ;;;; axis event as one of those names, and the cooldown that turns a stream of them into
 ;;;; one command per gesture.
@@ -183,3 +183,28 @@ tiles are not windows a keyboard belongs in until one is chosen."
       (if delay
           (arm-focus-follow-timer compositor delay)
           (focus-under-pointer compositor)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the pointer
+;;; ---------------------------------------------------------------------------
+
+(defun set-pointer (&rest options)
+  "Set the pointer: :accel-speed, :accel-profile, :natural-scroll,
+:focus-follows-mouse and :focus-delay.
+
+The acceleration keys are libinput's own vocabulary; the focus keys say whether the
+keyboard follows the pointer and how long the pointer rests first.  A key that is
+absent leaves that answer alone."
+  (let* ((compositor (config-compositor))
+         (plist (copy-list options)))
+    (cf:set-pointer-settings
+     compositor
+     (loop for (key value) on plist by #'cddr
+           when (member key '(:accel-speed :accel-profile :natural-scroll))
+             append (list key value)))
+    (when (or (member :focus-follows-mouse plist)
+              (member :focus-delay plist))
+      (set-focus-follows-mouse compositor
+                               (getf plist :focus-follows-mouse)
+                               :delay (getf plist :focus-delay)))
+    plist))

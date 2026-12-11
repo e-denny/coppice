@@ -6,7 +6,7 @@
 ;;;; Copy this file into $XDG_CONFIG_HOME/coppice/plugins/example.lisp (usually
 ;;;; ~/.config/coppice/plugins/) and add (load-plugin "example") to init.lisp.  A plugin
 ;;;; is loaded into its own package, COPPICE.PLUGIN/EXAMPLE, which already uses
-;;;; COPPICE.INIT and COPPICE.CONFIG, so define-command, add-hook, advise and the section
+;;;; COPPICE.INIT and COPPICE.CONFIG, so defun, add-hook, advise and the setters
 ;;;; macros are available here as they are in init.lisp.  The compositor's own package,
 ;;;; COPPICE, is not in that use list, so its functions are written with the prefix --
 ;;;; which is also the shortest way to see what a plugin may reach for.
@@ -28,7 +28,7 @@
 (defvar *greetings* 0
   "How many times this plugin has been greeted in this image.")
 
-(define-command greet ()
+(defun greet ()
   "Write a greeting to the compositor's output and count it."
   (incf *greetings*)
   (format t "coppice: hello from the example plugin (~D)~%" *greetings*))
@@ -67,7 +67,7 @@
 ;; :type from then on -- and a --check-config run learns it from this form, so a file that
 ;; defines its own policy can still be checked without being evaluated:
 ;;
-;;     (layout :default :centred :margin 8 :gaps 8)
+;;     (set-default-layout :centred :margin 8 :gaps 8)
 ;;
 ;; COPPICE:LAYOUT-TYPES lists every name this image has, and
 ;; COPPICE:LAYOUT-DOCUMENTATION is the docstring below.

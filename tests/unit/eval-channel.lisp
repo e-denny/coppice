@@ -195,15 +195,15 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
 ;;; The read-only flag
 ;;; ---------------------------------------------------------------------------
 
-(deftest a-read-only-channel-refuses-a-command-but-answers-a-query
+(deftest a-read-only-channel-refuses-a-definition-but-answers-a-query
   (with-session (session :read-only t)
     (let ((fd (connect session)))
       (unwind-protect
            (progn
-             (send fd "(coppice:close-window)")
+             (send fd "(defparameter *not-from-a-script* 1)")
              (let ((reply (receive session fd)))
                (ok (search "read-only" reply)
-                   (format nil "a command is refused, got ~S" reply)))
+                   (format nil "a definition is refused, got ~S" reply)))
              (send fd "(length (coppice:workspaces))")
              (ok (equal "9" (string-trim '(#\Newline) (receive session fd)))
                  "a query is answered: the channel is a guard, not a closed door"))

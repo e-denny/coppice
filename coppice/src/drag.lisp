@@ -38,7 +38,7 @@
 ;;;; than a gap (a split has no gap, D143), so without one the press belongs to the
 ;;;; client -- and a compositor that takes those silently is a compositor whose windows
 ;;;; cannot be clicked at their edges.  Which modifier is the configuration's: Super
-;;;; unless a (drag ...) section names another, because the built-in key map uses Alt.
+;;;; unless SET-DRAG-MODIFIER names another, because the built-in key map uses Alt.
 
 (in-package #:cl-user)
 
@@ -51,7 +51,7 @@
   `((:super . ,input:+modifier-mod4+)
     (:alt . ,input:+modifier-mod1+)
     (:ctrl . ,input:+modifier-control+))
-  "The modifiers a (drag ...) section accepts, and the mask each names.
+  "The modifiers SET-DRAG-MODIFIER accepts, and the mask each names.
 
 These are the same modifiers a binding may name, spelled as keywords because a section
 holds keywords and not masks; SUPER is Mod4 and ALT is Mod1, as in a key specification.
@@ -67,7 +67,7 @@ starts, so this is the belt to that braces."
 (defun drag-modifier-p (&optional (compositor *compositor*))
   "True when the modifier that turns a press into a drag is held.
 
-The modifier is the configuration's, from the (drag ...) section: Super unless the file
+The modifier is the configuration's, from SET-DRAG-MODIFIER: Super unless the file
 says otherwise, because the built-in key map uses Alt and a pointer gesture should not
 share a modifier with the keys that walk windows and groups.  A file that runs nested
 inside a compositor which takes Super -- or on a keyboard with no Super key -- names
@@ -907,6 +907,23 @@ pointer, so the press belongs to the drag that is carrying something."
 
 This is the command a binding gives a drag a way out of, because the default bindings
 leave Escape to the clients:
-(bind \"Super+Escape\" (end-grab)).  It ends any grab, not only a boundary drag, since
+(define-key \"Super+Escape\" (end-grab)).  It ends any grab, not only a boundary drag, since
 cancelling the mouse is what a person means by it."
   (and compositor (cf:end-active-grab compositor :reason :requested)))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the drag gesture
+;;; ---------------------------------------------------------------------------
+
+(defun set-drag-modifier (modifier)
+  "Set the modifier that turns a press into a drag: :super, :alt or :ctrl.
+
+Returns the mask it installed.  The modifier is read by the press, the floating grab,
+the boundary grab and the gesture cursor shape alike, so one call changes the whole
+gesture."
+  (let* ((compositor (config-compositor))
+         (mask (drag-modifier-mask (config-keyword modifier))))
+    (unless mask
+      (error "~S is not a drag modifier; write :super, :alt or :ctrl" modifier))
+    (setf (compositor-drag-modifier compositor) mask)
+    mask))

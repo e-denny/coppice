@@ -70,9 +70,9 @@ started with --runtime-dir hands its client the same directory it is using."
   "The environment words a program started for COMPOSITOR is given, as a list of strings.
 
 The session's own two variables come last, so a configuration that sets WAYLAND_DISPLAY by
-mistake still gets a client that connects to this session, and every variable the file's
-(env ...) section names comes before them.  A compositor with no section answers just the
-two, which is what every spawn had before the section existed."
+mistake still gets a client that connects to this session, and every variable
+SET-ENVIRONMENT-VARIABLES names comes before them.  A compositor that never called the
+setter answers just the two, which is what every spawn had before it existed."
   (append (loop for (name . value) in (compositor-environment compositor)
                 collect (format nil "~A=~A" name value))
           (lock-client-environment compositor)))
@@ -197,3 +197,21 @@ is not locked, the attempt failed and the next idle period tries again."
                             "lock: the lock client exited without locking (~A)" code))))
       (setf (compositor-lock-process-locked-p compositor) nil)
       t)))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the idle policy
+;;; ---------------------------------------------------------------------------
+
+(defun set-idle-policy (&rest options)
+  "Set the idle policy: :timeout, :blank and :lock-command.
+
+:TIMEOUT is how long the session may go untouched before a lock is asked for, :BLANK
+how long before the screen goes black, and :LOCK-COMMAND the program that holds the
+session, as a list of words.  A key left out leaves that part of the policy alone."
+  (let* ((compositor (config-compositor))
+         (plist (copy-list options)))
+    (cf:set-idle-policy compositor
+                        :timeout (getf plist :timeout)
+                        :blank (getf plist :blank))
+    (setf (compositor-lock-command compositor) (getf plist :lock-command))
+    plist))

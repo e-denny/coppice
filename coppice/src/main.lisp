@@ -35,7 +35,7 @@
                         on each output's first workspace
   --config PATH         the configuration file
                         (default $XDG_CONFIG_HOME/coppice/init.lisp)
-  --check-config [PATH] validate the configuration (or PATH) and exit; nothing starts
+  --check-config [PATH] load the configuration (or PATH) and report errors; nothing starts
   --debug-config         let a configuration error into the debugger (a terminal)
   --eval-socket [PATH]  open the eval channel, a 0600 socket that takes Lisp forms
                         (default COPPICE_SOCKET or coppice-eval.sock beside our socket)
@@ -217,7 +217,7 @@ ARGUMENTS defaults to the process command line.  Returns 0 after a normal stop o
           ((eq options :help)
            (write-string +usage+) (finish-output) 0)
           ((eq (first options) :check-config)
-           (report-config-check (second options)))
+           (coppice.init:report-config-check (second options)))
           (t
             (let* ((slynk (getf options :slynk))
                    (options (if (member :slynk options) (remf options :slynk) options))

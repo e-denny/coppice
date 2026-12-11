@@ -9,6 +9,8 @@ and a control surface that is just the running Lisp image."
   :depends-on ("cl-compositor-framework")
   :serial t
   :components ((:file "src/package")
+               ;; The names, sizes, key syntax and condition every setter shares.
+               (:file "src/config-support")
                (:file "src/layout")
                (:file "src/frame")
                (:file "src/decoration")

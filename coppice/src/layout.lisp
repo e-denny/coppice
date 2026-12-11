@@ -17,7 +17,7 @@
 ;;;; A policy is one file in src/layouts/, and adding one is subclassing LAYOUT,
 ;;;; implementing LAYOUT-FRAME-RECTS and -- when it differs -- the other two, then
 ;;;; registering a name with DEFINE-LAYOUT.  The registry is what a configuration's
-;;;; :type is looked up in, so a user's policy is selected by the same `(layout ...)`
+;;;; :type is looked up in, so a user's policy is selected by the same `(set-default-layout ...)`
 ;;;; section the built-in ones are, with no code in the compositor that knows its name.
 
 (in-package #:cl-user)
@@ -31,7 +31,11 @@
 (defclass layout ()
   ((name :initarg :name :initform nil :accessor layout-name)
    (gap :initarg :gap :initform 0 :accessor layout-gap)
-   (margin :initarg :margin :initform 0 :accessor layout-margin))
+   (margin :initarg :margin :initform 0 :accessor layout-margin)
+   ;; Whether the spec that built this layout named the spacing.  A layout that did
+   ;; keeps it when SET-GAPS changes the session's; one that did not follows the session.
+   (gap-explicit-p :initform nil :accessor layout-gap-explicit-p)
+   (margin-explicit-p :initform nil :accessor layout-margin-explicit-p))
   (:documentation
    "A rule that divides a region among the frames of one group.
 
@@ -231,10 +235,9 @@ it is asked, so a policy a user defined in their init.lisp is included."
 (defun copy-layout-registry ()
   "A copy of *LAYOUTS*, so a check may add a name without touching the image's registry.
 
-A --check-config run learns a policy's name from a DEFINE-LAYOUT form it reads, and must
-forget it afterwards: a name registered for a file that was not loaded would be a policy
-the image claims to have.  PARSE-CONFIG therefore binds *LAYOUTS* to this copy for the
-length of the check."
+A test or a check that loads a policy into a throwaway image uses this, so a name
+registered for a file that is not part of the running session does not become a policy
+the image claims to have."
   (let ((copy (make-hash-table :test (hash-table-test *layouts*)
                                :size (hash-table-size *layouts*))))
     (maphash (lambda (name entry) (setf (gethash name copy) entry)) *layouts*)
@@ -273,7 +276,7 @@ for a layout the image does not have has made a mistake worth hearing."
 
 A spec that names one of them keeps it, because a region that says :gaps 2 means two
 pixels even when the session says eight; a spec that names neither inherits the session's
-spacing, which is what a (gaps ...) section is for.  COMPOSITOR may be NIL -- a layout
+spacing, which is what SET-GAPS is for.  COMPOSITOR may be NIL -- a layout
 built outside a session, in a test or on the REPL -- and then silence is zero."
   (list* :gaps (getf spec :gaps (and compositor (compositor-gaps compositor)))
          :margin (getf spec :margin (and compositor (compositor-margin compositor)))
@@ -289,8 +292,11 @@ the same call.  This is the step from what a configuration file said to the obje
 group runs, which is also why it is where the session's spacing is filled in: a spec that
 names no gaps gets COMPOSITOR's, and one that names them keeps them
 (LAYOUT-SPACING-SPEC)."
-  (make-layout (or (getf spec :type) :master)
-               (layout-spacing-spec spec compositor)))
+  (let ((layout (make-layout (or (getf spec :type) :master)
+                             (layout-spacing-spec spec compositor))))
+    (setf (layout-gap-explicit-p layout) (and (member :gaps spec) t)
+          (layout-margin-explicit-p layout) (and (member :margin spec) t))
+    layout))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The count-based arithmetic the layouts are tested on
@@ -305,3 +311,91 @@ first window's slot.  A count of zero returns NIL.  This is the arithmetic on nu
 which is what a layout can be tested on without a group; a policy that tiles by
 position implements it, and one that reads a group's tree answers NIL because there
 are no trees here."))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring layouts
+;;; ---------------------------------------------------------------------------
+;;
+;; These are the setters a configuration calls.  They change the running compositor
+;; directly: a layout is a value on a group, so "set the default layout" means walking
+;; the groups that exist now and making new ones inherit the same spec later.
+
+(defun compositor-groups (compositor)
+  "Every group of every region of every output of COMPOSITOR, in layout order."
+  (loop for output in (compositor-outputs compositor)
+        append (loop for region in (region-leaves (first (output-regions output)))
+                     append (coerce (region-groups region) 'list))))
+
+(defun set-group-layout-object (group spec compositor)
+  "Give GROUP the layout SPEC describes in COMPOSITOR, and return the layout."
+  (setf (workspace-layout group)
+        (layout-from-spec (or spec (list :type :master)) :compositor compositor)))
+
+(defun set-default-layout (type &rest options)
+  "Make TYPE, with OPTIONS, the layout every group has now and every new group starts with.
+
+    (set-default-layout :master :master-count 1 :master-ratio 0.6)
+
+A later `SET-WORKSPACE-LAYOUT` or `SET-GROUP-LAYOUT` overrides it for the group it
+names."
+  (let* ((compositor (config-compositor))
+         (spec (config-layout-spec type options)))
+    (setf (compositor-default-layout-spec compositor) spec)
+    (dolist (group (compositor-groups compositor))
+      (set-group-layout-object group spec compositor))
+    (apply-layout compositor)
+    spec))
+
+(defun set-workspace-layout (workspace type &rest options)
+  "Give every group called WORKSPACE the layout TYPE with OPTIONS.
+
+    (set-workspace-layout \"4\" :scrolling :extent-presets '(1/3 1/2 2/3 1))
+
+The spec is remembered, so a region created later with a group of that name gets it
+too.  A group is still a WORKSPACE in the model, so the name is the one a group has on
+whichever side of a split it sits."
+  (let* ((compositor (config-compositor))
+         (name (config-group-name workspace))
+         (spec (config-layout-spec type options)))
+    (setf (compositor-workspace-layout-specs compositor)
+          (acons name spec
+                 (remove name (compositor-workspace-layout-specs compositor)
+                         :key #'car :test #'string=)))
+    (dolist (group (compositor-groups compositor))
+      (when (string= (workspace-name group) name)
+        (set-group-layout-object group spec compositor)))
+    (apply-layout compositor)
+    spec))
+
+(defun set-gaps (&rest options)
+  "Set the session's spacing: :width between neighbours and :margin at a region's edge.
+
+A layout that names its own :gaps or :margin keeps it; this is the default a layout built
+after this call inherits.  The layouts already built are not rebuilt, so set the spacing
+before the layouts that should use it."
+  (let ((compositor (config-compositor))
+        (gap (or (getf options :width) 0))
+        (margin (or (getf options :margin) 0)))
+    (setf (compositor-gaps compositor) gap
+          (compositor-margin compositor) margin)
+    (dolist (group (compositor-groups compositor))
+      (let ((layout (workspace-layout group)))
+        (when layout
+          (unless (layout-gap-explicit-p layout)
+            (setf (layout-gap layout) gap))
+          (unless (layout-margin-explicit-p layout)
+            (setf (layout-margin layout) margin)))))
+    (apply-layout compositor)
+    (copy-list options)))
+
+(defun layout-spec-for-group (compositor group-name region-spec group-spec)
+  "The layout spec a group called GROUP-NAME should run, most specific first.
+
+GROUP-SPEC is the group's own, then SET-WORKSPACE-LAYOUT's spec for its name, then the
+region's :layout, then SET-DEFAULT-LAYOUT, then the built-in master/stack."
+  (or group-spec
+      (cdr (assoc group-name (compositor-workspace-layout-specs compositor)
+                  :test #'string=))
+      region-spec
+      (compositor-default-layout-spec compositor)
+      (list :type :master)))

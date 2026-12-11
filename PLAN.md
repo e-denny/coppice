@@ -908,7 +908,7 @@ gone; the control surface is exported functions plus a small eval channel.
   stacking (sway/ion3 tabbed: every frame the region's size, the pile visible, every client
   shown), each in its own file under `src/layouts/` and each registered by name in a
   registry the configuration reads -- so a user's policy is selected by the same
-  `(layout ...)` section the built-in ones are (D148).  A layout answers three questions:
+  `(set-default-layout ...)` call the built-in ones are (D148).  A layout answers three questions:
   where frames go, where a new client goes, and which clients are displayed.  A layout
   belongs to a **region**, not to a screen, so an ultra-wide output can run dwindle on the
   left and floating on the right at once (D143); per-group layout on top of the region's;
@@ -930,11 +930,11 @@ gone; the control surface is exported functions plus a small eval channel.
   (D146).
 - **Decorations and text:** frames are drawn by the compositor -- a border with active and
   inactive colours and a corner radius, and one bar that is the shown client's title or the
-  frame's tabs -- configured by a `(decoration ...)` section and per-rule overrides;
+  frame's tabs -- configured by `SET-DECORATION` and per-rule `:decoration` overrides;
   `zxdg_decoration_manager_v1` decides whether a client wants the bar; rounded rectangles are
   a cached renderer primitive; title text is shaped by Pango into a cached image, with the
-  5x7 bitmap as the fallback (D163, D164).  *Landed (D163):* the `(decoration ...)`
-  section and per-rule overrides, the content inset, and the border, background and
+  5x7 bitmap as the fallback (D163, D164).  *Landed (D163):* `SET-DECORATION`
+  and per-rule `:decoration` overrides, the content inset, and the border, background and
   title bar drawn by the compositor in the active or inactive colours, with the background
   and border rounded by a cached pixman mask or the GPU renderer's own shader; a frame
   with several clients draws those clients' tabs, a press selects one, and
@@ -947,14 +947,14 @@ gone; the control surface is exported functions plus a small eval channel.
   rules for bars/notifications.  *Landed (D157):* app-id and title matching → region, group,
   layout and a floating window, first match wins; size, output and `:reapply` are not in the
   schema yet.
-- **Config:** `~/.config/coppice/init.lisp` (D11), schema-validated sections (`layout`,
-  `workspace-layout`, `region`, `split`, `group`, `bind` today; D149), atomic reload
-  with rollback, line-numbered diagnostics, `--check-config`, keybind table, per-device
-  input settings, output settings. Design in [`docs/config-and-control.md`](docs/config-and-control.md).
-  The configuration *is* Lisp, the way `init.el` is: evaluated at startup in `coppice-user`,
-  with the declarative sections as functions and macros, and commands, layouts, hooks,
-  advice and plugins extending the running image and redefining existing functions (D141,
-  superseding D11's read-as-data default and D140's opt-in; design in §5.5).
+- **Config:** `~/.config/coppice/init.lisp` (D11), loaded into the running image as
+  ordinary Lisp: each component has a setter (`set-default-layout`, `define-region`,
+  `define-key`, `set-environment-variables` and the rest) that changes the compositor as
+  it runs; reload resets the previous file's settings and evaluates the file again,
+  `--check-config` evaluates it against a throwaway session, and the running image is the
+  source of truth.  Layouts, hooks, advice and plugins extend the image and may redefine
+  existing functions (D141, D222; design in
+  [`docs/config-and-control.md`](docs/config-and-control.md)).
 - **Control surface:** package `coppice` of command and query functions, SLYNK for the human
   REPL, and a local eval channel (0600 socket, forms in and printed values out, deadline, no
   debugger) for scripts, bars and tests. No command registry, no JSON protocol, no event bus

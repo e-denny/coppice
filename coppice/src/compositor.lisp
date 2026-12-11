@@ -106,31 +106,43 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; them again (REMEMBER-OUTPUT-WINDOWS, RESTORE-OUTPUT-WINDOWS).  It is memory, not
    ;; state: a client cannot outlive the session, so a restart has nothing to restore.
    (remembered-outputs :initform nil :accessor compositor-remembered-outputs)
-   ;; The configuration that produced this compositor's bindings and layouts, and the
-   ;; (KEY . MODIFIERS) pairs this compositor's config layer installed.  Both exist so
-   ;; that applying a new configuration removes exactly what the old one added.
-   (config :initform nil :accessor compositor-config)
+   ;; The file the running configuration came from, and the (KEY . MODIFIERS) pairs
+   ;; DEFINE-KEY installed.  The file is what a reload reads and what the watch polls;
+   ;; the pairs let the next load remove exactly the keys the previous one added.
+   (config-file :initform nil :accessor compositor-config-file)
    (config-bindings :initform nil :accessor compositor-config-bindings)
-   ;; The window rules the applied configuration declares, in file order.  A rule is a
-   ;; plist naming a match and a destination; ON-NEW-TOPLEVEL is what reads them, and
-   ;; they live here rather than being reached through CONFIG so that placement never
-   ;; depends on which configuration object is current.
+   ;; What the configuration asked for beyond the running state: a screen's settings,
+   ;; the region descriptions and splits each output was given, and the group layouts
+   ;; named for it.  A screen plugged in later is built from these, and BEGIN-CONFIGURATION
+   ;; clears them before the next load.
+   (configured-outputs :initform nil :accessor compositor-configured-outputs)
+   (region-definitions :initform nil :accessor compositor-region-definitions)
+   (region-splits :initform nil :accessor compositor-region-splits)
+   (group-layout-specs :initform nil :accessor compositor-group-layout-specs)
+   ;; The layout specs a new group inherits: SET-DEFAULT-LAYOUT's and
+   ;; SET-WORKSPACE-LAYOUT's.  A layout is an object on a group, so the spec is what
+   ;; lets a group made after the setter run still start with the right rule.
+   (default-layout-spec :initform nil :accessor compositor-default-layout-spec)
+   (workspace-layout-specs :initform nil :accessor compositor-workspace-layout-specs)
+   ;; The window rules the configuration added, in file order.  A rule is a plist
+   ;; naming a match and a destination; ON-NEW-TOPLEVEL is what reads them.  They live on
+   ;; the compositor because placement is the compositor's question, not a file's.
    (rules :initform nil :accessor compositor-rules)
-   ;; The layer rules the applied configuration declares, in file order: a namespace
+   ;; The layer rules the configuration added, in file order: a namespace
    ;; matched against the layer a layer surface is drawn in.  EFFECTIVE-LAYER reads
    ;; them, so the stacking and the usable area follow the rule as well as the client's
    ;; own request.
    (layer-rules :initform nil :accessor compositor-layer-rules)
    ;; The decoration every frame starts from, resolved from the configuration's
-   ;; (decoration ...) section or the built-in plain default.  A frame's own
+   ;; SET-DECORATION or the built-in plain default.  A frame's own
    ;; DECORATION is this value, or this value with a window rule's overrides applied.
    (decoration :initform +plain-decoration+ :accessor compositor-decoration)
    ;; Whether this session expects its clients to draw their own decorations, from the
-   ;; (decoration ...) section's :CLIENT-SIDE.  A true answer changes what the protocol
+   ;; SET-DECORATION's :CLIENT-SIDE.  A true answer changes what the protocol
    ;; negotiation is told and therefore which frames draw a bar (DECORATION.lisp).
    (client-side-decorations :initform nil
                             :accessor compositor-client-side-decorations)
-   ;; The session's spacing, from the (gaps ...) section: GAPS between neighbouring frames
+   ;; The session's spacing, from SET-GAPS: GAPS between neighbouring frames
    ;; and MARGIN between the outer frames and the region's edge, both in layout pixels.
    ;; A layout whose spec names neither inherits these (LAYOUT-FROM-SPEC), so the file
    ;; says "8 everywhere" once instead of in every region.
@@ -145,15 +157,15 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; leaves the pointer to the client's image or to the scene's own arrow (CURSOR.lisp).
    (cursor-shape :initform :arrow :accessor compositor-cursor-shape)
    ;; The modifier that turns a press into a drag of a window or a boundary, as a mask,
-   ;; from the configuration's (drag ...) section.  Super when the file says nothing,
+   ;; from SET-DRAG-MODIFIER.  Super when the file says nothing,
    ;; because the built-in key map uses Alt and a pointer gesture should not share a
    ;; modifier with the keys that walk windows and groups (DRAG.lisp).
    (drag-modifier :initform input:+modifier-mod4+ :accessor compositor-drag-modifier)
-   ;; The variables every program this session starts is given, from the (env ...)
-   ;; section, as an alist of (NAME . VALUE).  SPAWN and the lock launcher put them in a
+   ;; The variables every program this session starts is given, from
+   ;; SET-ENVIRONMENT-VARIABLES, as an alist of (NAME . VALUE).  SPAWN and the lock launcher put them in a
    ;; child's environment, so a toolkit that would rather speak X11 is told to speak
    ;; Wayland without this image's own environment being rewritten under it (SPAWN.lisp,
-   ;; CONFIG.lisp's APPLY-ENVIRONMENT).
+   ;; SET-ENVIRONMENT-VARIABLES).
    (environment :initform nil :accessor compositor-environment)
    ;; The rendered overview while it is up, or NIL: the tiles, their scene nodes and the
    ;; selection.  It exists only between OVERVIEW-SHOW and OVERVIEW-HIDE, and the keyboard
@@ -360,7 +372,7 @@ one."
 (defun decoration-for-window (window &optional (compositor *compositor*))
   "The decoration WINDOW's frame draws with in COMPOSITOR.
 
-The compositor's decoration is the base -- what the configuration's (decoration ...)
+The compositor's decoration is the base -- what SET-DECORATION
 section says -- and the first window rule that names WINDOW may replace any of its keys.
 A frame holds one decoration, so a tab group draws with the decoration of the tab it is
 showing: a frame resolves this again whenever it draws, which is when the shown tab can
@@ -1983,3 +1995,217 @@ answer."
   (prog1 (call-next-method)
     (let ((frame (window-frame surface compositor)))
       (when frame (resync-frame-decoration frame)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring outputs, rules and region trees
+;;; ---------------------------------------------------------------------------
+;;
+;; These setters change the running compositor.  A screen's size, a window rule and a
+;; layer rule are values on the compositor or the output; installing a region tree
+;; replaces the tree and moves the clients that were in the old one by group name.
+
+(defun apply-output-settings-to (compositor output options)
+  "Give OUTPUT the mode and scale OPTIONS name, and return true when it changed.
+
+A mode is the size in layout coordinates and the scale how many device pixels each of
+them is, so a 4K panel at scale 2 asks for the 1920x1080 layout on its own 3840x2160
+mode.  A mode the card does not offer is logged and the screen keeps the one it has."
+  (let ((changed nil)
+        (scale (getf options :scale))
+        (mode (getf options :mode)))
+    (when (and scale (/= scale (output-scale output)))
+      (set-output-scale output scale)
+      (setf changed t))
+    (when (and mode
+               (not (set-output-mode output (getf mode :width) (getf mode :height))))
+      (srv:log-message
+       :warn "config: ~A offers no ~Dx~D mode; the screen keeps the one it has"
+       (output-name output) (getf mode :width) (getf mode :height)))
+    (when mode
+      (setf changed t))
+    (when changed
+      (sync-output-size compositor)
+      (relayout-outputs compositor))
+    changed))
+
+(defun configure-output (name &rest options)
+  "Set the screen called NAME's options, such as its mode and scale.
+
+    (configure-output \"eDP-1\" :mode \"1920x1200\" :scale 1)
+
+MODE may be a string such as \"1920x1200\" or a list such as (1920 1200).  Regions for
+this output pass :output NAME to DEFINE-REGION.  The settings are remembered for a
+screen with that name that appears later."
+  (let* ((compositor (config-compositor))
+         (name (config-name-string name :downcase t))
+         (options (copy-list options))
+         (mode (getf options :mode)))
+    (when mode
+      (let ((size (parse-size-value mode)))
+        (unless size
+          (error "~S is not an output mode; write WIDTHxHEIGHT or (WIDTH HEIGHT)" mode))
+        (setf (getf options :mode)
+              (list :width (first size) :height (second size)))))
+    (let ((previous (cdr (assoc name (compositor-configured-outputs compositor)
+                                :test #'string-equal))))
+      (setf (compositor-configured-outputs compositor)
+            (acons name (plist-merged previous options)
+                   (remove name (compositor-configured-outputs compositor)
+                           :key #'car :test #'string-equal))))
+    (let ((output (output-named name compositor)))
+      (when output
+        (apply-output-settings-to compositor output
+                                  (cdr (assoc name (compositor-configured-outputs
+                                                    compositor)
+                                              :test #'string-equal)))))
+    options))
+
+(defun config-decoration-plist (plist)
+  "PLIST with a colour written as a string converted to the renderer's value."
+  (loop for (key value) on plist by #'cddr
+        append (list key
+                     (if (and (stringp value) (plusp (length value))
+                              (char= (char value 0) #\#))
+                         (or (parse-colour value) value)
+                         value))))
+
+(defun add-window-rule (&rest options)
+  "Add a rule for the windows it names, and return the rule.
+
+OPTIONS take :app-id, :title, :output, :region, :workspace, :float, :size, :reapply,
+:decoration (a plist of chrome overrides) and :layout (a layout name, or a list whose
+first element is one); every other key is a layout option.  Rules are tried in the
+order they were added, so a specific rule belongs above a general one.  A rule with
+:reapply t moves the windows it already matches now.
+
+    (add-window-rule :app-id \"firefox\" :workspace \"2\")
+    (add-window-rule :title \"Picture-in-Picture\" :float t :size '(640 360))"
+  (let* ((compositor (config-compositor))
+         (layout-options
+           (plist-without-keys options
+                               '(:app-id :title :output :region :workspace :float
+                                 :size :reapply :decoration :layout)))
+         (spec (config-layout-spec (getf options :layout) layout-options))
+         (rule (copy-list options))
+         (size (getf rule :size))
+         (decoration (getf rule :decoration)))
+    (when size
+      (setf (getf rule :size) (or (parse-size-value size) size)))
+    (when decoration
+      (setf (getf rule :decoration) (config-decoration-plist decoration)))
+    (when spec
+      (setf (getf rule :spec) spec))
+    (setf (compositor-rules compositor)
+          (append (compositor-rules compositor) (list rule)))
+    (reapply-window-rules compositor)
+    rule))
+
+(defun add-layer-rule (&rest options)
+  "Add a rule for a layer surface's namespace, and return the rule.
+
+OPTIONS are :namespace, :layer (:background, :bottom, :top or :overlay), :output,
+:exclusive and :hide.  The first matching rule wins, as a window rule does."
+  (let ((compositor (config-compositor))
+        (rule (copy-list options)))
+    (setf (compositor-layer-rules compositor)
+          (append (compositor-layer-rules compositor) (list rule)))
+    (cf:arrange-layer-surfaces compositor)
+    (refresh-layer-layout compositor)
+    rule))
+
+(defun reapply-window-rules (&optional (compositor *compositor*))
+  "Move existing windows where a rule with :reapply t says they belong.
+
+A rule is about where a new window goes, which is why adding one does not move the
+windows already on screen; :reapply is the exception the file asks for.  Minimized and
+hidden windows are not in a group's window list and are left where they are.  Returns
+how many windows were moved."
+  (let ((moved 0)
+        (windows '()))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (leaf (region-leaves (first (output-regions output))))
+        (dolist (group (coerce (region-groups leaf) 'list))
+          (dolist (window (workspace-windows group))
+            (pushnew window windows :test #'eq)))))
+    (dolist (window windows)
+      (let ((rule (matching-rule window compositor)))
+        (when (and rule (getf rule :reapply))
+          (multiple-value-bind (region group) (rule-destination compositor rule)
+            (when (and region group)
+              (let ((spec (getf rule :spec)))
+                (when spec
+                  (setf (workspace-layout group)
+                        (layout-from-spec spec :compositor compositor))))
+              (assign-client :client window :region region :group group
+                             :float (getf rule :float) :focus nil
+                             :compositor compositor)
+              (when (getf rule :size)
+                (size-floating-window window (getf rule :size) compositor))
+              (incf moved))))))
+    moved))
+
+(defun region-tree-clients (node)
+  "Every client of every group of NODE, as (CLIENT REGION-NAME GROUP-NAME)."
+  (loop for leaf in (region-leaves node)
+        append (loop for group across (region-groups leaf)
+                     append (loop for client in (workspace-windows group)
+                                  collect (list client (region-name leaf)
+                                                (workspace-name group))))))
+
+(defun install-region-tree-object (compositor output tree)
+  "Give OUTPUT TREE, moving the clients of the old tree by group name.
+
+A client that was in the old tree moves to the group of the same name in the region of
+the same name, or to the primary region's selected group when there is no such group;
+nothing is closed.  Returns TREE."
+  (let* ((old (first (output-regions output)))
+         (clients (and old (region-tree-clients old))))
+    (when old
+      (dolist (leaf (region-leaves old))
+        (dolist (group (coerce (region-groups leaf) 'list))
+          (dolist (frame (append (container-frames (workspace-frames group))
+                                 (workspace-floating-frames group)))
+            (remove-frame-decoration frame)))))
+    (setf (output-regions output) (list tree))
+    (dolist (leaf (region-leaves tree))
+      (setf (region-output leaf) output))
+    (dolist (move clients)
+      (destructuring-bind (client region-name group-name) move
+        (let* ((leaf (or (and region-name
+                              (find region-name (region-leaves tree)
+                                    :key #'region-name :test #'string-equal))
+                         (output-primary-region output)))
+               (group (or (and leaf (region-group leaf group-name))
+                          (and leaf (region-selection leaf)))))
+          (when group
+            (assign-client :client client :region leaf :group group
+                           :focus nil :compositor compositor)))))
+    tree))
+
+(defun install-output-region-tree (compositor output)
+  "Give OUTPUT the region tree the configuration describes for it, and return it.
+
+An output-specific description wins; otherwise the description for every output
+applies.  With no description at all the output keeps a one-region screen with the
+groups it already had, which is what a session with no configuration and a screen
+plugged into a file that does not name it both get."
+  (let* ((name (string-downcase (output-name output)))
+         (regions (or (config-region-descriptions compositor name)
+                      (config-region-descriptions compositor nil)))
+         (split (or (config-region-split compositor name)
+                    (config-region-split compositor nil)))
+         (tree (cond
+                 ((and split regions)
+                  (make-region-tree split regions output compositor))
+                 (regions
+                  (region-from-description (first regions) output compositor))
+                 (t (default-region-tree-for-output output)))))
+    (install-region-tree-object compositor output tree)
+    (apply-output-settings-to
+     compositor output
+     (or (cdr (assoc name (compositor-configured-outputs compositor)
+                     :test #'string-equal))
+         '()))
+    (apply-layout compositor)
+    (sync-usable-area compositor)
+    tree))

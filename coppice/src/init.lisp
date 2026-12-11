@@ -1,28 +1,23 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; init.lisp: the configuration file is Lisp, and this is the file that says so.
+;;;; init.lisp: the configuration file is Lisp, and this is the file that loads it.
 ;;;;
-;;;; D141 decided that a configuration language with the syntax of code and the power of
-;;;; neither is the worst of both.  So the file is read and *evaluated* in COPPICE-USER:
-;;;; defun, defmethod, setf, when, dolist and a call to a function the file just defined
-;;;; all work the way they do in init.el.  What the declarative sections become is the
-;;;; interesting part: (region ...), (split ...), (bind ...) and the rest are macros --
-;;;; defined in COPPICE.CONFIG, because that is where the names live -- that record the form
-;;;; they were written as, and the recorded forms then go through the same checker and the
-;;;; same atomic application the data dialect used.  The dialect did not go away; it became
-;;;; sugar.
+;;;; A configuration is code.  The file is loaded into COPPICE-USER and every form is
+;;;; evaluated: defun, defmethod, setf, when, dolist and a call to a function the file
+;;;; just defined all work the way they do in init.el.  What a file says about the
+;;;; session is said by calling a setter -- SET-DEFAULT-LAYOUT, DEFINE-REGION,
+;;;; DEFINE-KEY, SET-ENVIRONMENT-VARIABLES and the rest -- and the setter changes the
+;;;; running compositor there and then.  There is no schema, no reader, no configuration
+;;;; object and no apply step: the language is Lisp, the values are whatever the
+;;;; function's own lambda list accepts, and the form that runs is the form that was
+;;;; written.
 ;;;;
-;;;; That gives two ways to write any section, and the computed one matters:
-;;;;
-;;;;   (region main :groups ("1" "2" "3"))                            ; recorded as written
-;;;;   (record-section (list 'region (panel-name) :groups (groups)))   ; computed
-;;;;
-;;;; The first must not evaluate MAIN, because a bare name is a name and every document
-;;;; says so; the second exists for the times a name or a count is computed.  Both end up
-;;;; as one form in one list, so the checker sees exactly what a data file would have given
-;;;; it -- and a file that mixes them, wraps sections in a (when ...), or builds one with a
-;;;; helper function is ordinally Lisp.
+;;;; A reload starts by putting the session back to the state a fresh file starts from
+;;;; (BEGIN-CONFIGURATION), then evaluates the file.  A form that signals stops the load
+;;;; there: the forms before it have already changed what they changed, exactly as the
+;;;; same forms do at a REPL.  The condition is reported with the file, and the session
+;;;; keeps running.
 ;;;;
 ;;;; Three other things live here because they are the same idea from other directions:
 ;;;;
@@ -36,11 +31,10 @@
 ;;;;     $XDG_CONFIG_HOME/coppice/plugins/, which is a file and a contract rather than a
 ;;;;     package manager.
 ;;;;
-;;;; --check-config still reads the file as data with the safe reader and checks it
-;;;; without evaluating anything (D139): a clean check means the file is well formed, not
-;;;; that it runs.  A config error at startup is reported with its file and the session
-;;;; keeps the previous configuration or the defaults; --debug-config lets the condition
-;;;; through so a terminal drops into the debugger at the failing form.
+;;;; --check-config evaluates the file against a throwaway headless compositor and reports
+;;;; whether it did.  A config error at startup is reported with its file and the session
+;;;; stops; --debug-config lets the condition through so a terminal drops into the
+;;;; debugger at the failing form.
 
 (in-package #:cl-user)
 
@@ -50,19 +44,18 @@
 ;;; The package a configuration is evaluated in
 ;;; ---------------------------------------------------------------------------
 ;;
-;; COPPICE-USER uses COPPICE.CONFIG, so every section name is a macro there, and imports
-;; the hooks and advice.  It is made once and kept: redefinition is the point of an
-;; image-based configuration, so a reload evaluates into the same package and the previous
-;; load's functions stay until the new ones replace them.
+;; COPPICE-USER uses COPPICE.CONFIG, where the setters live, and imports the hooks and
+;; advice.  It is made once and kept: redefinition is the point of an image-based
+;; configuration, so a reload evaluates into the same package and the previous load's
+;; functions stay until the new ones replace them.
 
 (defpackage #:coppice-user
-  (:use #:cl #:coppice.config)
+  (:use #:cl #:coppice #:coppice.config)
   (:import-from #:coppice
                 ;; The group commands and the lookup a file's own command bodies call: a
                 ;; command defined in a file is ordinary code, compiled in this package.
                 #:workspace-named #:switch-workspace #:move-window-to-workspace)
   (:import-from #:coppice.init
-                #:record-section
                 #:add-hook #:remove-hook #:run-hooks
                 #:advise #:unadvise #:advised-p
                 #:load-plugin #:*plugin-path*
@@ -70,9 +63,9 @@
                 #:*window-mapped-hook* #:*window-closed-hook*
                 #:*workspace-switched-hook* #:*focus-changed-hook*)
   (:documentation
-   "The package a configuration file is read and evaluated in.
+   "The package a configuration file is evaluated in.
 
-Sections come from COPPICE.CONFIG; hooks, advice and plugins from COPPICE.INIT.  A file
+Setters come from COPPICE.CONFIG; hooks, advice and plugins from COPPICE.INIT.  A file
 that needs the compositor's commands writes its own IMPORT-FROM, or calls them with the
 package prefix; a function it defines stays here, where the next load can call it."))
 
@@ -84,29 +77,12 @@ package prefix; a function it defines stays here, where the next load can call i
 
 A fresh (list :config N) per load, so a reload can remove exactly the previous file's
 hooks even though its functions are new objects.")
-(defvar *sections* '()
-  "The section forms a load has recorded so far, newest first; reversed when it ends.")
-
 (defvar *debug-config* nil
   "When true, a configuration error is not turned into a report: it is signalled.
 
 Set by --debug-config.  A session started with it either comes up configured or drops a
 terminal into the debugger at the failing form, which is what a person debugging their own
 file wants and exactly what a session manager must not have.")
-
-;;; ---------------------------------------------------------------------------
-;;; Recording a section
-;;; ---------------------------------------------------------------------------
-
-(defun record-section (form)
-  "Record FORM as a configuration section and return FORM.
-
-This is what every section macro expands to, and the escape hatch for a section whose
-parts are computed: (record-section (list 'region name :groups groups)).  A recorded form
-is never evaluated again; the checker reads it exactly as it would read the same line from
-a data file."
-  (push form *sections*)
-  form)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hooks
@@ -117,9 +93,9 @@ a data file."
 
 Each function is called with the compositor.")
 (defvar *config-reloaded-hook* nil
-  "Functions called after a configuration has been re-evaluated and applied.
+  "Functions called after a configuration file has been loaded.
 
-Each function is called with the compositor and the new CONFIG.")
+Each function is called with the compositor and the configuration file's pathname.")
 (defvar *window-mapped-hook* nil
   "Functions called when a window has been placed and is on screen.
 
@@ -365,24 +341,13 @@ gone gets its original function back."
     removed))
 
 (defun clear-extension (context)
-  "Remove the hooks, advice and (for a plugin) commands CONTEXT installed.
+  "Remove the hooks and advice CONTEXT installed; return how many things went.
 
-A configuration's generations are lists, not packages, so its commands stay: a definition
-the new file no longer contains staying is D140's asymmetry.  A plugin's commands are
-removed with it, because the function they name is going away with the package.  Returns
-how many things were removed."
-  (let ((removed (+ (remove-hooks-with-context context)
-                    (unadvise-context context))))
-    (when (typep context 'package)
-      (let ((before (length coppice::*user-commands*)))
-        (setf coppice::*user-commands*
-              (remove-if (lambda (entry)
-                           (let ((function (getf (rest entry) :function)))
-                             (and (symbolp function)
-                                  (eq (symbol-package function) context))))
-                         coppice::*user-commands*))
-        (incf removed (- before (length coppice::*user-commands*)))))
-    removed))
+A configuration's generations are lists, not packages: a definition the new file no
+longer contains stays, which is D140's asymmetry.  A plugin's package is deleted by
+PLUGIN-UNLOAD after this, but definitions it made stay in the image for the same reason."
+  (+ (remove-hooks-with-context context)
+     (unadvise-context context)))
 
 (defun unadvise (symbol)
   "Remove every piece of advice from SYMBOL and give its original function back.
@@ -443,11 +408,11 @@ name should be heard about when the session starts rather than at the first key 
     path))
 
 (defun plugin-unload (name)
-  "Unload the plugin NAME: its hooks, advice, commands and package; returns true.
+  "Unload the plugin NAME: its hooks, advice and package; returns true.
 
 Everything the compositor consults by name goes: the functions it put in hooks, the
-positions it advised, the commands it registered and the package itself.  Definitions it
-made that nobody registered stay in the image -- deleting a package cannot undo a defclass
+positions it advised and the package itself.  Definitions it made that nobody registered
+stay in the image -- deleting a package cannot undo a defclass
 or a defun, and a layout it registered stays in the registry -- which is the same asymmetry
 a reload has (D140).  Signals an error for a plugin that is not loaded."
   (let ((package (find-package (plugin-package-name name))))
@@ -461,53 +426,51 @@ a reload has (D140).  Signals an error for a plugin that is not loaded."
 ;;; Evaluation
 ;;; ---------------------------------------------------------------------------
 
-(defun eval-config-file (path)
-  "Read PATH and evaluate its forms in COPPICE-USER; return the recorded section forms.
+(defun load-config (compositor path &key (activate t))
+  "Load PATH into COMPOSITOR, changing the running session as each form runs.
 
-Each top-level form is read and evaluated in order, so a form may use what the forms before
-it defined.  The file is read with the ordinary readtable -- a configuration is code, and
-#' and the rest are code's -- but with *READ-EVAL* NIL, because reading a value at read time
-is a habit no configuration needs.
+PATH is a pathname or a string.  BEGIN-CONFIGURATION removes what the previous file
+installed, then the file is loaded in COPPICE-USER with the ordinary Lisp reader and
+evaluator: a setter changes the compositor, a DEFUN defines a function, an ADD-HOOK adds
+a hook.  There is no separate parsing step and no configuration object.
 
-Returns two values: the sections, in file order, and the file's namestring.  A condition
-while reading or evaluating is signalled to the caller untouched: LOAD-CONFIG decides
-whether to report it or let it through."
-  (let ((*package* (find-package :coppice-user))
-        (*sections* '())
+A condition while loading is reported as a CONFIG-ERROR naming the file -- unless
+*DEBUG-CONFIG* is true, in which case it is signalled as it is so a terminal drops into
+the debugger at the failing form.  A file that signals part-way has already changed what
+the forms before it changed; the caller reports the condition and the session keeps
+running.
+
+ACTIVATE says whether this load becomes the configuration in force for hook and advice
+bookkeeping.  A check passes NIL and removes the hooks it installed when it returns."
+  (let ((coppice:*compositor* compositor)
+        (*extension-context* (list :config (gensym "CONFIG-")))
         (*config-file* path)
-        (*read-eval* nil)
+        (*package* (find-package :coppice-user))
         (*compile-verbose* nil)
         (*load-verbose* nil))
-    (with-open-file (stream path :direction :input)
-      (loop for form = (read stream nil :eof)
-            until (eq form :eof)
-            do (eval form)))
-    (values (reverse *sections*) (namestring (pathname path)))))
-
-(defun load-config (path &key known-workspaces)
-  "Evaluate the configuration at PATH and return the CONFIG its sections describe.
-
-PATH is a pathname or a string.  The file is evaluated in COPPICE-USER; every section it
-recorded -- by sugar or by RECORD-SECTION -- is then checked by the same
-CHECK-CONFIG-FORMS the data dialect used, so an evaluated file and a data file meet the
-same schema and the same referential checks before anything is applied.
-
-A condition while reading or evaluating is reported as a CONFIG-ERROR naming the file --
-unless *DEBUG-CONFIG* is true, in which case it is signalled as it is so a terminal drops
-into the debugger at the failing form.  Nothing is applied here; APPLY-CONFIG is the step
-that does."
-  (let ((*extension-context* (list :config (gensym "CONFIG-"))))
+    (coppice::begin-configuration compositor)
     (handler-case
-        (multiple-value-bind (forms file) (eval-config-file path)
-          (let ((config (check-config-forms forms nil file
-                                            :known-workspaces known-workspaces)))
-            ;; The file is good: the previous load's hooks and advice go, so a reload
-            ;; that repeats an ADD-HOOK has one copy of it, not one per load.
-            (when *active-config-context*
-              (clear-extension *active-config-context*))
-            (setf *active-config-context* *extension-context*)
-            config))
-      (config-error (condition) (error condition))
+        (progn
+          (load path :verbose nil :print nil)
+          (setf (coppice:compositor-config-file compositor) (pathname path))
+          (if activate
+              ;; The file loaded: the previous load's hooks and advice go, so a reload
+              ;; that repeats an ADD-HOOK has one copy of it, not one per load.
+              (progn
+                (when *active-config-context*
+                  (clear-extension *active-config-context*))
+                (setf *active-config-context* *extension-context*))
+              ;; A check evaluates the file but does not take over the running session:
+              ;; the hooks and advice it installed go before it returns.
+              (clear-extension *extension-context*))
+          (coppice:apply-layout compositor)
+          (coppice:sync-usable-area compositor)
+          (cf:arrange-layer-surfaces compositor)
+          (coppice:refresh-layer-layout compositor)
+          compositor)
+      (config-error (condition)
+        (ignore-errors (clear-extension *extension-context*))
+        (error condition))
       (error (condition)
         ;; A file that did not load leaves its hooks behind otherwise; its definitions
         ;; and advice stay, because code applies as it is evaluated (D183).
@@ -515,10 +478,63 @@ that does."
         (if *debug-config*
             (error condition)
             (error 'config-error
-                   :detail (format nil "~A while evaluating the configuration"
-                                   (type-of condition))
-                   :file (namestring (pathname path))
-                   :form (format nil "~A" condition)))))))
+                   :detail (format nil "~A while loading the configuration"
+                                   condition)
+                   :file (namestring (pathname path))))))))
+
+(defun eval-config-file (compositor path)
+  "Load PATH into COMPOSITOR and return the compositor; a name kept for the REPL and tests."
+  (load-config compositor path))
+
+(defun check-config (path)
+  "Load PATH into a throwaway compositor and report whether it did.
+
+A configuration is Lisp and its setters change a session, so the only honest check is
+to evaluate it against a session that is not the user's.  Returns true and that
+compositor, or NIL and the CONFIG-ERROR.  The compositor is closed before returning."
+  (let* ((directory (format nil "/tmp/coppice-check-~D-~D/"
+                            (get-universal-time) (random 1000000)))
+         (coppice:*compositor* coppice:*compositor*)
+         (compositor nil))
+    (ensure-directories-exist directory)
+    (unwind-protect
+         (handler-case
+             (progn
+               (setf compositor
+                     (coppice:make-coppice :width 1280 :height 800
+                                           :workspace-count 9
+                                           :display-name "coppice-check"
+                                           :runtime-dir directory
+                                           :state-file nil))
+               (values t (load-config compositor path :activate nil)))
+           (config-error (condition)
+             (values nil condition)))
+      (when compositor
+        (ignore-errors (wayland.server:close-display (cf:compositor-display compositor))))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(defun report-config-check (path)
+  "Load PATH and write the verdict, returning 0 for a configuration that loads, 1 otherwise.
+
+A missing default file is not a failure: it means the built-in defaults apply.  An
+explicitly named file that is missing is a failure, because a misspelled path should
+not read as a valid empty configuration."
+  (let* ((default-p (null path))
+         (path (or path (coppice:config-file-for-start))))
+    (if (and default-p (or (null path) (not (probe-file path))))
+        (progn
+          (format t "config: no file at ~A; the built-in defaults apply~%"
+                  (or path (coppice:default-config-file)))
+          0)
+        (multiple-value-bind (valid result) (check-config path)
+          (declare (ignore result))
+          (if valid
+              (progn
+                (format t "config: ~A: loaded~%" path)
+                0)
+              (progn
+                (format *error-output* "~A~%" result)
+                1))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Wiring the hooks to the events
@@ -577,63 +593,27 @@ same position can be unloaded without leaving the event wiring unwrapped."
 
 (install-event-advice)
 
-(defun config-for-start (path workspace-count)
-  "The CONFIG a session should start with, or NIL for the built-in defaults.
+(defun reload-config-for (compositor path)
+  "Load PATH into COMPOSITOR and run *CONFIG-RELOADED-HOOK*; return COMPOSITOR.
 
-PATH is a pathname, a string, :DEFAULT or NIL.  :DEFAULT evaluates the file
-DEFAULT-CONFIG-FILE names and answers NIL when it does not exist, so a session without a
-configuration starts on the defaults; NIL means no file at all; any other path must exist
-and be valid.  WORKSPACE-COUNT is how many groups the session will create, for the
-referential check.
-
-The file is evaluated (LOAD-CONFIG): a config made only of section forms still works,
-because the sections are macros, and a config that defines a function or computes a name
-works too.  --check-config is the other path, CHECK-CONFIG-FILE, and it evaluates nothing."
-  (cond
-    ((eq path :default)
-     ;; The user's file, else the system's typical configuration, else the built-in
-     ;; defaults: a fresh session has a starting point without writing a file first.
-     (let ((default (coppice:config-file-for-start)))
-       (when default
-         (load-config default :known-workspaces (coppice::workspace-names workspace-count)))))
-    ((null path) nil)
-    (t (load-config path :known-workspaces (coppice::workspace-names workspace-count)))))
-
-(defun reload-config-for (compositor path &key known-workspaces)
-  "Evaluate PATH, apply it to COMPOSITOR, and run *CONFIG-RELOADED-HOOK*; return the CONFIG.
-
-The file is evaluated afresh -- code is redefined in COPPICE-USER, hooks and advice are
-re-registered -- and its sections are checked before anything is applied, so a file that
-does not validate leaves the session on the configuration it already had.  A definition the
-new file no longer contains stays until the image restarts, which is D140's asymmetry and
-is kept on purpose: a package swap would break the closures and bindings that captured the
-old definitions.
-
-COMPOSITOR's remembered CONFIG becomes the new one, a layout and the decorations are
-recomputed, and *CONFIG-RELOADED-HOOK* sees the new CONFIG.  Returns it."
-  (let ((config (load-config path :known-workspaces known-workspaces)))
-    (when config
-      ;; The configuration in force is the comparison: a section the new file did not
-      ;; change is not reapplied, so a reload that edits one binding leaves the region
-      ;; tree, the idle clock and every window where they were.
-      (coppice:apply-config compositor config
-                            :previous (coppice:current-config compositor))
-      (run-hooks *config-reloaded-hook* compositor config))
-    config))
+The file is loaded afresh -- code is redefined in COPPICE-USER, hooks and advice are
+re-registered -- and each setter changes the running session as it runs.  A definition
+the new file no longer contains stays until the image restarts, which is D140's
+asymmetry and is kept on purpose: a package swap would break the closures and bindings
+that captured the old definitions."
+  (load-config compositor path)
+  (run-hooks *config-reloaded-hook* compositor (coppice:compositor-config-file compositor))
+  compositor)
 
 (defun coppice:reload-config (&optional (compositor coppice:*compositor*))
-  "Re-evaluate the running session's configuration and apply it; return the CONFIG.
+  "Reload the running session's configuration and return COMPOSITOR.
 
-The file is the one the running configuration came from -- COPPICE:CURRENT-CONFIG's path --
+The file is the one the running configuration came from, COPPICE:COMPOSITOR-CONFIG-FILE,
 so a reload means the same file the session started with, edited.  Code is redefined in
-COPPICE-USER, hooks and advice are re-registered, the sections are checked before anything
-is applied, and *CONFIG-RELOADED-HOOK* runs after the new configuration is in force.  A file
-that does not validate leaves the session exactly as it was and signals its CONFIG-ERROR.
-Returns the new CONFIG, or NIL for a session that has none."
-  (let* ((config (and compositor (coppice:current-config compositor)))
-         (path (and config (coppice:config-path config))))
+COPPICE-USER, hooks and advice are re-registered, and *CONFIG-RELOADED-HOOK* runs after
+the new configuration is in force.  A file that signals leaves the session with whatever
+the forms before the failing one changed, and signals its CONFIG-ERROR."
+  (let ((path (and compositor (coppice:compositor-config-file compositor))))
     (unless path
       (error "RELOAD-CONFIG: this session has no configuration file"))
-    (reload-config-for compositor path
-                       :known-workspaces (coppice::workspace-names
-                                          (length (coppice:workspaces))))))
+    (reload-config-for compositor path)))

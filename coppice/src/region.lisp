@@ -473,3 +473,326 @@ it is shown again.  Returns GROUP."
           (when node
             (setf (scene:node-visible-p node) nil)))))
   group)
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring regions
+;;; ---------------------------------------------------------------------------
+;;
+;; A configuration builds a screen by calling these.  DEFINE-REGION creates the region
+;; objects a split will place; DEFINE-SPLIT joins them and installs the tree on the
+;; output; SET-GROUP-LAYOUT gives one group its own rule.  Nothing is deferred to a
+;; validation pass: each call changes the compositor, and the order in the file is the
+;; order of the calls.
+
+(defvar *defined-regions* (make-hash-table :test #'equal)
+  "The regions the current load has created, keyed by (OUTPUT-NAME . REGION-NAME).
+
+It is working state for one load: DEFINE-SPLIT resolves its operands here, and
+BEGIN-CONFIGURATION empties it before the next file is evaluated.")
+
+(defun config-target-outputs (compositor output-name)
+  "The outputs COMPOSITOR calls OUTPUT-NAME, or every output when it is NIL.
+
+A name no connected output has is not an error: the caller records the description for
+hotplug and changes nothing now."
+  (if output-name
+      (remove-if-not (lambda (output)
+                       (string-equal (output-name output) output-name))
+                     (compositor-outputs compositor))
+      (compositor-outputs compositor)))
+
+(defun defined-region (output region-name)
+  "The region OUTPUT calls REGION-NAME in the current load, or NIL."
+  (and output
+       (gethash (cons (string-downcase (output-name output)) region-name)
+                *defined-regions*)))
+
+(defun region-defined-for-output-p (output)
+  "Whether the current load has defined any region on OUTPUT."
+  (let ((name (string-downcase (output-name output))))
+    (loop for key being the hash-keys of *defined-regions*
+          thereis (string= (car key) name))))
+
+(defun record-region-definition (compositor output-key description)
+  "Remember DESCRIPTION as the region definition for OUTPUT-KEY on COMPOSITOR.
+
+OUTPUT-KEY is an output name, or NIL for the definition that describes every output.
+The template is what a screen plugged in later is built from; the region objects made
+now are separate."
+  (let* ((entries (compositor-region-definitions compositor))
+         (entry (assoc output-key entries :test #'equal))
+         (name (getf description :name)))
+    (if entry
+        (setf (cdr entry)
+              (append (remove name (cdr entry)
+                              :key (lambda (region) (getf region :name))
+                              :test #'string-equal)
+                      (list description)))
+        (setf (compositor-region-definitions compositor)
+              (append entries (list (cons output-key (list description))))))))
+
+(defun config-region-descriptions (compositor output-key)
+  "The region descriptions COMPOSITOR holds for OUTPUT-KEY, or NIL."
+  (cdr (assoc output-key (compositor-region-definitions compositor) :test #'equal)))
+
+(defun record-region-split (compositor output-key description)
+  "Remember DESCRIPTION as OUTPUT-KEY's top-level split on COMPOSITOR."
+  (let ((entries (remove output-key (compositor-region-splits compositor)
+                         :key #'car :test #'equal)))
+    (setf (compositor-region-splits compositor)
+          (acons output-key description entries))))
+
+(defun config-region-split (compositor output-key)
+  "The top-level split COMPOSITOR holds for OUTPUT-KEY, or NIL."
+  (cdr (assoc output-key (compositor-region-splits compositor) :test #'equal)))
+
+(defun record-group-layout (compositor output-key region-name group-name spec)
+  "Remember SPEC as GROUP-NAME's layout in REGION-NAME on OUTPUT-KEY."
+  (let* ((key (cons output-key region-name))
+         (entries (compositor-group-layout-specs compositor))
+         (entry (assoc key entries :test #'equal)))
+    (unless entry
+      (setf entry (list key)
+            entries (append entries (list entry))
+            (compositor-group-layout-specs compositor) entries))
+    (when spec
+      (setf (cdr entry)
+            (append (remove group-name (cdr entry)
+                            :key #'car :test #'string-equal)
+                    (list (cons group-name spec)))))))
+
+(defun group-layout-template (compositor output-key region-name group-name)
+  "The layout spec remembered for GROUP-NAME of REGION-NAME on OUTPUT-KEY, or NIL.
+
+An output-specific entry wins over the entry for every output, which is what makes a
+screen that appears later get the rule its own block named."
+  (let* ((entries (compositor-group-layout-specs compositor))
+         (entry (or (assoc (cons output-key region-name) entries :test #'equal)
+                    (assoc (cons nil region-name) entries :test #'equal))))
+    (and entry (cdr (assoc group-name (cdr entry) :test #'string-equal)))))
+
+(defun region-from-description (description output compositor)
+  "The region DESCRIPTION describes on OUTPUT, with its groups' layouts.
+
+This is the builder hotplug and a one-region screen use; DEFINE-REGION is the same
+shape with the region objects kept for DEFINE-SPLIT to place."
+  (let* ((name (getf description :name))
+         (group-names (copy-list (getf description :group-names)))
+         (spec (getf description :spec))
+         (output-key (string-downcase (output-name output)))
+         (region (make-region :name name
+                              :x 0 :y 0
+                              :width (output-width output)
+                              :height (output-height output)
+                              :grouping (getf description :grouping)
+                              :lifecycle (getf description :lifecycle)
+                              :minimum (or (getf description :minimum) 1)
+                              :group-names group-names
+                              :layout nil)))
+    (when spec
+      (setf (region-layout region) (layout-from-spec spec :compositor compositor)))
+    (dolist (group (coerce (region-groups region) 'list))
+      (let ((group-name (workspace-name group)))
+        (set-group-layout-object
+         group
+         (layout-spec-for-group compositor group-name spec
+                                (group-layout-template compositor output-key
+                                                       name group-name))
+         compositor)))
+    region))
+
+(defun make-region-tree (description regions output compositor)
+  "The tree DESCRIPTION places on OUTPUT, made from REGIONS descriptions.
+
+A leaf is made with its grouping, lifecycle, group names and own layout; a split divides
+the output's rectangle by direction and ratio with no gap, because a gap between frames
+is a layout's business (D143)."
+  (ecase (getf description :kind)
+    (:region
+     (let ((region-description
+             (find (getf description :name) regions
+                   :key (lambda (region) (getf region :name))
+                   :test #'string-equal)))
+       (unless region-description
+         (error "the region tree names ~S, which the configuration does not describe"
+                (getf description :name)))
+       (region-from-description region-description output compositor)))
+    (:split
+     (let* ((first (make-region-tree (getf description :first) regions output compositor))
+            (second (make-region-tree (getf description :second) regions output compositor))
+            (split (make-region-split first second
+                                      :direction (getf description :direction)
+                                      :ratio (getf description :ratio))))
+       (region-resize split 0 0 (output-width output) (output-height output))
+       split))))
+
+(defun default-region-tree-for-output (output)
+  "One region covering OUTPUT, holding the groups OUTPUT's primary region has now."
+  (let* ((old (output-primary-region output))
+         (names (and old (map 'list #'workspace-name (region-groups old)))))
+    (make-region :name nil
+                 :x 0 :y 0
+                 :width (output-width output) :height (output-height output)
+                 :grouping (and old (region-grouping old))
+                 :lifecycle (and old (region-lifecycle old))
+                 :minimum (and old (region-minimum old))
+                 :group-names (copy-list names))))
+
+(defun define-region (name &rest options)
+  "Define a region called NAME and return the region it made on each output.
+
+OPTIONS are ordinary keyword arguments:
+
+  :output NAME          the output this region belongs to, or every output
+  :grouping :desktops   :desktops or :tags
+  :lifecycle :fixed     :fixed or :dynamic
+  :minimum N            the fewest groups a dynamic region keeps
+  :groups (NAMES...)    the group names, in order
+  :workspace-count N    how many numbered groups to make when :groups is omitted
+  :layout TYPE          a layout name, or a list (TYPE :KEY VALUE ...)
+  other keys            layout options, such as :master-count or :gaps
+
+The name and the group names may be strings or symbols.  A region is a leaf of the
+screen's tree; DEFINE-SPLIT joins regions into the tree.  A file with several regions
+on one output must call DEFINE-SPLIT; a single region is installed as that output's
+tree immediately."
+  (let* ((compositor (config-compositor))
+         (output-option (and (getf options :output)
+                             (config-name-string (getf options :output) :downcase t)))
+         (region-name (config-name-string name :downcase t))
+         (groups (getf options :groups))
+         (group-names (cond
+                        (groups (mapcar #'config-group-name groups))
+                        (t (loop for index below
+                                 (or (getf options :workspace-count) 1)
+                                 collect (format nil "~D" (1+ index))))))
+         (layout-options (plist-without-keys options
+                                             '(:output :grouping :lifecycle :minimum
+                                               :groups :workspace-count :layout)))
+         (spec (config-layout-spec (getf options :layout) layout-options))
+         (description (list :kind :region
+                            :name region-name
+                            :grouping (config-keyword (or (getf options :grouping)
+                                                          :desktops))
+                            :lifecycle (config-keyword (or (getf options :lifecycle)
+                                                           :fixed))
+                            :minimum (or (getf options :minimum) 1)
+                            :group-names group-names
+                            :spec spec))
+         (installed nil))
+    (record-region-definition compositor output-option description)
+    (dolist (output (config-target-outputs compositor output-option))
+      (let ((first-p (not (region-defined-for-output-p output)))
+            (region (region-from-description description output compositor)))
+        (setf (gethash (cons (string-downcase (output-name output)) region-name)
+                       *defined-regions*)
+              region)
+        (push region installed)
+        ;; The first region on an output is a one-region screen until DEFINE-SPLIT
+        ;; joins it to another.  A later region is only placed by that split, so
+        ;; defining it does not install it over the first.
+        (when (and first-p
+                   (not (config-region-split compositor output-option))
+                   (not (config-region-split
+                         compositor (string-downcase (output-name output)))))
+          (install-region-tree-object compositor output region))))
+    (apply-layout compositor)
+    (first installed)))
+
+(defun split (direction ratio first second)
+  "A split tree description dividing FIRST and SECOND by DIRECTION and RATIO.
+
+DIRECTION is :row or :column and RATIO is the first side's share, such as 1/2.  FIRST
+and SECOND are region names, region objects from DEFINE-REGION, or other SPLIT nodes.
+This function only builds the description; DEFINE-SPLIT makes it an output's tree."
+  (flet ((operand (value)
+           (cond
+             ((and (consp value) (member (getf value :kind) '(:region :split)))
+              value)
+             (t (list :kind :region
+                      :name (config-name-string value :downcase t))))))
+    (list :kind :split
+          :direction (config-keyword direction)
+          :ratio ratio
+          :first (operand first)
+          :second (operand second))))
+
+(defun build-defined-tree (description output compositor)
+  "The actual region tree DESCRIPTION describes on OUTPUT, using the defined regions."
+  (ecase (getf description :kind)
+    (:region
+     (or (defined-region output (getf description :name))
+         (error "there is no region named ~S on output ~S"
+                (getf description :name) (output-name output))))
+    (:split
+     (let ((split (make-region-split
+                   (build-defined-tree (getf description :first) output compositor)
+                   (build-defined-tree (getf description :second) output compositor)
+                   :direction (getf description :direction)
+                   :ratio (getf description :ratio))))
+       (region-resize split 0 0 (output-width output) (output-height output))
+       split))))
+
+(defun define-split (direction ratio first second &key output)
+  "Make a split of FIRST and SECOND the region tree for OUTPUT (or every output).
+
+This is the top-level form; nest SPLIT itself for a tree of three or more regions:
+
+    (define-split :row 1/2 \"left\" (split :column 1/2 \"top\" \"bottom\"))"
+  (let* ((compositor (config-compositor))
+         (output-option (and output (config-name-string output :downcase t)))
+         (description (split direction ratio first second)))
+    (record-region-split compositor output-option description)
+    (dolist (target (config-target-outputs compositor output-option))
+      (install-region-tree-object
+       compositor target
+       (build-defined-tree description target compositor)))
+    (apply-layout compositor)
+    description))
+
+(defun set-group-layout (region name &rest options)
+  "Give the group NAME of REGION its own layout.
+
+OPTIONS take :output and :layout like DEFINE-REGION, and every other key is a layout
+option.  A group that names no layout is still declared, so the region knows it exists:
+
+    (set-group-layout \"left\" \"2\" :layout :master :master-count 2)"
+  (let* ((compositor (config-compositor))
+         (output-option (and (getf options :output)
+                             (config-name-string (getf options :output) :downcase t)))
+         (region-name (config-name-string region :downcase t))
+         (group-name (config-group-name name))
+         (layout-options (plist-without-keys options '(:output :layout)))
+         (spec (config-layout-spec (getf options :layout) layout-options))
+         (found nil))
+    (record-group-layout compositor output-option region-name group-name spec)
+    (dolist (target (config-target-outputs compositor output-option))
+      (let ((target-region (or (defined-region target region-name)
+                               (region-named region-name compositor target))))
+        (when target-region
+          (setf found t)
+          (let* ((group (region-group target-region group-name))
+                 (workspace-spec
+                   (cdr (assoc group-name (compositor-workspace-layout-specs compositor)
+                               :test #'string=)))
+                 (default-spec (compositor-default-layout-spec compositor))
+                 (layout (cond
+                           ((or spec workspace-spec)
+                            (layout-from-spec (or spec workspace-spec)
+                                              :compositor compositor))
+                           ((region-layout target-region))
+                           (default-spec
+                            (layout-from-spec default-spec :compositor compositor))
+                           (t
+                            (layout-from-spec (list :type :master)
+                                              :compositor compositor)))))
+            (if group
+                (setf (workspace-layout group) layout)
+                (region-add-group target-region :name group-name
+                                                :layout layout :select nil))))))
+    (unless found
+      (when (config-target-outputs compositor output-option)
+        (error "there is no region named ~S~@[ on output ~S~]"
+               region-name output-option)))
+    (apply-layout compositor)
+    (list region-name group-name spec)))

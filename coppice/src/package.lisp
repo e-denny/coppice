@@ -5,19 +5,13 @@
 
 (defpackage #:coppice.config
   (:use #:cl)
-  (:export #:read-config-file #:proper-list-p
-           ;; the sections, as macros, for a file evaluated in COPPICE-USER (D141)
-           #:section
-           #:layout #:workspace-layout #:region #:split #:group #:output
-           #:decoration #:rule #:layer-rule #:bind #:idle #:keyboard #:pointer #:gaps
-           #:cursor #:drag #:env)
   (:documentation
-   "The package configuration forms are read into.
+   "The setters a configuration file calls.
 
-Configuration is data, not code: the reader interns every symbol here, and a form
-such as (bind ... (quit)) is inspected and executed by COPPICE rather than evaluated
-by the Lisp reader.  Keeping the symbols in their own package is what makes that
-possible without polluting the compositor's namespace."))
+A configuration is Lisp: each setter changes one part of the running compositor, and
+DEFINE-KEY binds one key.  The setters are defined in COPPICE and re-exported here, so
+a file evaluated in COPPICE-USER gets them without the rest of the compositor's
+namespace."))
 
 (in-package #:cl-user)
 
@@ -102,38 +96,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:state-output-workspace
    #:+state-version+
    ;; configuration
-   #:config
-   #:config-path
-   #:config-default-layout
-   #:config-workspace-layouts
-   #:config-regions
-   #:config-region-tree
-   #:config-outputs
-   #:config-output
-   #:config-output-region
-   #:config-group-layouts
-   #:config-rules
-   #:config-layer-rules
-   #:config-decoration
-   #:config-idle
-   #:make-decoration-from-config
-   #:config-bindings
-   #:config-binding
-   #:config-binding-key
-   #:config-binding-function
-   #:config-binding-modifiers
-   #:config-binding-description
-   #:config-binding-source
-   #:config-section-count
    #:config-error
    #:config-error-file
-   #:config-error-line
-   #:config-error-form
-   #:config-error-expected
-   #:config-error-got
-   #:config-error-hint
    #:config-error-detail
-   #:compositor-config
+   #:compositor-config-file
    #:compositor-config-bindings
    #:compositor-rules
    #:compositor-layer-rules
@@ -163,14 +129,26 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:system-config-file
    #:config-file-for-start
    #:*system-config-file*
-   #:parse-config
-   #:check-config-forms
-   #:check-config
-   #:report-config-check
-   #:apply-config
-   #:current-config
    #:reload-config
-   #:config-schema
+   ;; the setters a configuration file calls
+   #:set-default-layout
+   #:set-workspace-layout
+   #:define-region
+   #:split
+   #:define-split
+   #:set-group-layout
+   #:configure-output
+   #:set-decoration
+   #:set-gaps
+   #:set-idle-policy
+   #:set-keyboard
+   #:set-pointer
+   #:set-cursor
+   #:set-drag-modifier
+   #:set-environment-variables
+   #:add-window-rule
+   #:add-layer-rule
+   #:define-key
    ;; outputs, regions and workspaces
    #:coppice-output
    #:make-coppice-output
@@ -220,9 +198,6 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:overview-previous-tile
    #:overview-choose
    #:compositor-overview
-   ;; commands a configuration may define, and the list of every command
-   #:define-command
-   #:commands
    ;; starting programs in this session, for a startup hook or a binding
    #:spawn
    #:spawn-command
@@ -306,21 +281,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:prune-workspaces
    #:sync-output-size
    #:install-output-region-tree
-   #:apply-output-settings
-   #:config-output-settings
-   #:apply-keyboard
-   #:config-keyboard
-   #:apply-pointer
-   #:config-pointer
-   #:config-gaps
-   #:config-client-side-decorations
-   #:apply-cursor
-   #:config-cursor
-   #:apply-drag
-   #:config-drag
    #:compositor-drag-modifier
-   #:apply-environment
-   #:config-environment
    #:compositor-environment
    #:compositor-client-side-decorations
    #:compositor-gaps
@@ -544,36 +505,82 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:make-stacking-layout
    #:stacking-step))
 
+;;;; The configuration setters, re-exported for a configuration file.
+;;;;
+;;;; They are defined in the files they configure -- SET-DEFAULT-LAYOUT in layout.lisp,
+;;;; SET-DECORATION in decoration.lisp, DEFINE-REGION in region.lisp -- and change the
+;;;; running compositor directly.  This package is the narrower namespace a file uses.
+
+(defpackage #:coppice.config
+  (:use #:cl)
+  (:import-from #:coppice
+                #:set-default-layout
+                #:set-workspace-layout
+                #:define-region
+                #:split
+                #:define-split
+                #:set-group-layout
+                #:configure-output
+                #:set-decoration
+                #:set-gaps
+                #:set-idle-policy
+                #:set-keyboard
+                #:set-pointer
+                #:set-cursor
+                #:set-drag-modifier
+                #:set-environment-variables
+                #:add-window-rule
+                #:add-layer-rule
+                #:define-key)
+  (:export
+   #:set-default-layout
+   #:set-workspace-layout
+   #:define-region
+   #:split
+   #:define-split
+   #:set-group-layout
+   #:configure-output
+   #:set-decoration
+   #:set-gaps
+   #:set-idle-policy
+   #:set-keyboard
+   #:set-pointer
+   #:set-cursor
+   #:set-drag-modifier
+   #:set-environment-variables
+   #:add-window-rule
+   #:add-layer-rule
+   #:define-key)
+  (:documentation
+   "The setters a configuration file calls.
+
+A configuration is Lisp: each setter changes one part of the running compositor, and
+DEFINE-KEY binds one key.  The setters are defined in COPPICE and re-exported here, so
+a file evaluated in COPPICE-USER gets them without the rest of the compositor's
+namespace."))
+
 ;;;; The evaluated configuration's packages (D141).
 ;;;;
 ;;;; COPPICE.INIT holds the hooks, advice and plugin loading; COPPICE-USER is where a
 ;;;; configuration file is evaluated.  They are defined here, after COPPICE, because
-;;;; COPPICE.INIT imports the compositor's checker and COPPICE-USER uses COPPICE.CONFIG --
-;;;; and because the section macros at the bottom of this file name RECORD-SECTION, which
-;;;; the reader must be able to intern.
+;;;; COPPICE.INIT imports the compositor's own functions and COPPICE-USER uses
+;;;; COPPICE.CONFIG for the setters.
 
 (defpackage #:coppice.init
   (:use #:cl)
   (:import-from #:coppice
-                #:check-config-forms
-                #:check-config
-                #:config-error
-                #:define-command
-                #:commands)
-  (:import-from #:coppice.config
-                #:read-config-file)
+                #:config-error)
   (:documentation
    "The evaluated configuration: COPPICE-USER, its hooks, advice and plugin loading.
 
-LOAD-CONFIG evaluates a file in COPPICE-USER and returns the CONFIG the checker made of the
-forms it recorded.  Everything else here is what a configuration file may call.")
+LOAD-CONFIG loads a file in COPPICE-USER into the running compositor.  Everything else
+here is what a configuration file may call.")
   (:export
    #:load-config
    #:eval-config-file
-   #:config-for-start
    #:reload-config-for
-   #:record-section
-   #:*sections*
+   #:check-config
+   #:report-config-check
    #:*config-file*
    #:*debug-config*
    #:*startup-hook*
@@ -593,8 +600,6 @@ forms it recorded.  Everything else here is what a configuration file may call."
    #:*plugin-path*
    #:plugin-package
    #:plugin-package-name
-   #:define-command
-   #:commands
    ;; starting programs in this session, for a startup hook or a binding
    #:spawn
    #:spawn-command
@@ -602,11 +607,10 @@ forms it recorded.  Everything else here is what a configuration file may call."
    #:*spawner*))
 
 (defpackage #:coppice-user
-  (:use #:cl #:coppice.config)
+  (:use #:cl #:coppice #:coppice.config)
   (:import-from #:coppice
-                #:define-command #:commands #:spawn #:program-found-p)
+                #:spawn #:program-found-p)
   (:import-from #:coppice.init
-                #:record-section
                 #:add-hook #:remove-hook #:run-hooks
                 #:advise #:unadvise #:advised-p
                 #:load-plugin #:plugin-unload #:*plugin-path*
@@ -614,48 +618,8 @@ forms it recorded.  Everything else here is what a configuration file may call."
                 #:*window-mapped-hook* #:*window-closed-hook*
                 #:*workspace-switched-hook* #:*focus-changed-hook*)
   (:documentation
-   "The package a configuration file is read and evaluated in.
+   "The package a configuration file is evaluated in.
 
-Sections come from COPPICE.CONFIG; hooks, advice and plugins from COPPICE.INIT.  A file
+Setters come from COPPICE.CONFIG; hooks, advice and plugins from COPPICE.INIT.  A file
 that needs the compositor's commands writes its own IMPORT-FROM, or calls them with the
 package prefix; a function it defines stays here, where the next load can call it."))
-
-(in-package #:coppice.config)
-
-;;;; The sections as macros (D141).
-;;;;
-;;;; A configuration evaluated in COPPICE-USER writes (region main :groups ("1")) and gets
-;;;; a recorded form: the arguments are not evaluated, because MAIN is a name and not a
-;;;; variable, and a dialect in which a bare name had to be quoted would be a data format
-;;;; wearing Lisp's clothes.  A section whose parts are computed calls
-;;;; COPPICE.INIT:RECORD-SECTION instead, which is one line and says what it is doing.
-;;;; The expansion is a quoted list, so the checker sees exactly the form the file wrote.
-
-(defmacro section (name &rest arguments)
-  "Record (NAME . ARGUMENTS), unevaluated, as a configuration section."
-  `(coppice.init:record-section ',(cons name arguments)))
-
-(defmacro layout (&rest arguments) `(coppice.init:record-section ',(cons 'layout arguments)))
-(defmacro workspace-layout (&rest arguments)
-  `(coppice.init:record-section ',(cons 'workspace-layout arguments)))
-(defmacro region (&rest arguments) `(coppice.init:record-section ',(cons 'region arguments)))
-(defmacro split (&rest arguments) `(coppice.init:record-section ',(cons 'split arguments)))
-(defmacro group (&rest arguments) `(coppice.init:record-section ',(cons 'group arguments)))
-(defmacro output (&rest arguments) `(coppice.init:record-section ',(cons 'output arguments)))
-(defmacro decoration (&rest arguments) `(coppice.init:record-section ',(cons 'decoration arguments)))
-(defmacro rule (&rest arguments) `(coppice.init:record-section ',(cons 'rule arguments)))
-(defmacro layer-rule (&rest arguments) `(coppice.init:record-section ',(cons 'layer-rule arguments)))
-(defmacro bind (&rest arguments) `(coppice.init:record-section ',(cons 'bind arguments)))
-(defmacro idle (&rest arguments) `(coppice.init:record-section ',(cons 'idle arguments)))
-(defmacro keyboard (&rest arguments)
-  `(coppice.init:record-section ',(cons 'keyboard arguments)))
-(defmacro pointer (&rest arguments)
-  `(coppice.init:record-section ',(cons 'pointer arguments)))
-(defmacro gaps (&rest arguments)
-  `(coppice.init:record-section ',(cons 'gaps arguments)))
-(defmacro cursor (&rest arguments)
-  `(coppice.init:record-section ',(cons 'cursor arguments)))
-(defmacro drag (&rest arguments)
-  `(coppice.init:record-section ',(cons 'drag arguments)))
-(defmacro env (&rest arguments)
-  `(coppice.init:record-section ',(cons 'env arguments)))

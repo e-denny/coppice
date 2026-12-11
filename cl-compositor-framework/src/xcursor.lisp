@@ -252,9 +252,10 @@ $HOME/.icons, $XDG_DATA_HOME/icons, each entry of $XDG_DATA_DIRS/icons, and
 listed: the caller only cares whether a file is under it."
   (let ((directories '()))
     (labels ((add (directory)
-               (when (and directory (plusp (length directory))
-                          (not (member directory directories :test #'string=)))
-                 (push directory directories))))
+               (let ((directory (and directory (namestring directory))))
+                 (when (and directory (plusp (length directory))
+                            (not (member directory directories :test #'string=)))
+                   (push directory directories)))))
       (dolist (directory (uiop:split-string (or (uiop:getenv "XCURSOR_PATH") "")
                                             :separator ":"))
         (add directory))

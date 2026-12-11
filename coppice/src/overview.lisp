@@ -876,7 +876,7 @@ old grid.  Returns the new view, or NIL when no overview was up."
 (defun overview-toggle (&optional (compositor *compositor*))
   "Show COMPOSITOR's overview, or hide it when it is up, and return the view or NIL.
 
-This is the command a binding calls: (bind \"Super+o\" (overview-toggle))."
+This is the command a binding calls: (define-key \"Super+o\" (overview-toggle))."
   (if (and compositor (compositor-overview compositor))
       (progn (overview-hide compositor) nil)
       (overview-show compositor)))

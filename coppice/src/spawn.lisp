@@ -12,7 +12,7 @@
 ;;;; The environment is the lock client's -- this session's WAYLAND_DISPLAY and
 ;;;; XDG_RUNTIME_DIR -- so a nested session's terminal connects to the inner compositor
 ;;;; rather than to the parent it was started from -- plus whatever the configuration's
-;;;; (env ...) section adds: a program started by a binding or a bar inherits the
+;;;; SET-ENVIRONMENT-VARIABLES adds: a program started by a binding or a bar inherits the
 ;;;; variables that tell its toolkit to speak Wayland, which on a compositor with no
 ;;;; Xwayland is the only way it can run at all.  A program that cannot be started is
 ;;;; logged and answered with NIL: a bar that is not installed must not stop a startup
@@ -77,6 +77,34 @@ program must not stop the rest of a startup hook."
 This is the SPAWN command a binding may name, so a configuration can launch a program
 without defining a command for it:
 
-    (bind \"Super+Return\" (spawn (\"kitty\")))
-    (bind \"Super+e\"      (spawn (\"emacsclient\" \"-c\")))"
+    (define-key \"Super+Return\" (spawn \"kitty\"))
+    (define-key \"Super+e\"      (spawn \"emacsclient\" \"-c\"))"
   (apply #'spawn command))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the environment of started programs
+;;; ---------------------------------------------------------------------------
+
+(defun set-environment-variables (&rest pairs)
+  "Set the variables every program this session starts is given.
+
+PAIRS are alternating names and values:
+
+    (set-environment-variables \"MOZ_ENABLE_WAYLAND\" \"1\"
+                               \"GDK_BACKEND\" \"wayland\")
+
+A single alist of (NAME . VALUE) is accepted too.  The variables belong to the session,
+not to this Lisp process: SPAWN and the lock launcher put them in the environment of
+the programs they start."
+  (let* ((compositor (config-compositor))
+         (alist (if (and (= (length pairs) 1)
+                         (config-proper-list-p (first pairs))
+                         (every #'consp (first pairs)))
+                    (copy-tree (first pairs))
+                    (progn
+                      (when (oddp (length pairs))
+                        (error "SET-ENVIRONMENT-VARIABLES takes name/value pairs"))
+                      (loop for (name value) on pairs by #'cddr
+                            collect (cons name value))))))
+    (setf (compositor-environment compositor) alist)
+    alist))

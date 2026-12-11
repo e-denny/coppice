@@ -30,13 +30,13 @@
 (defparameter +mutating-heads+
   '(setf setq setf psetf incf decf push pop pushnew rplaca rplacd
     defun defmacro defmethod defgeneric defclass defstruct defparameter defvar
-    defconstant define-command define-layout advise unadvise load eval compile
+    defconstant define-layout advise unadvise load eval compile
     compile-file require provide)
   "Form heads a read-only channel refuses.
 
-The guard is what the name says: a head that is one of these, or that names a registered
-command, is refused.  It cannot see a mutation reached through a function of another name,
-which is why the docs call the channel a shell rather than a sandbox.")
+The guard is what the name says: a definition, an assignment or a load is refused.  It
+cannot see a mutation reached through a function call, which is why the docs call the
+channel a guard against accidents rather than a sandbox.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; The objects
@@ -165,17 +165,14 @@ drops the rest of the buffer with it, because half a sentence is not worth readi
           (return (values (nreverse forms) "")))))))
 
 (defun mutating-form-p (form)
-  "Whether FORM changes the session, for a read-only channel.
+  "Whether FORM is a definition, assignment or load, for a read-only channel.
 
-Only the shape a script writes is inspected: a head that names a command, or one of the
-definition and assignment heads.  A mutation reached through a function with another name
-is not seen -- the read-only flag is a guard against a mistaken `(coppice:close-window)`,
-not a sandbox."
+Only the head is inspected.  A mutation reached through a function call is not seen --
+the read-only flag is a guard against a mistaken `defun` or `setf`, not a sandbox."
   (and (consp form)
        (let ((head (first form)))
          (and (symbolp head)
-              (or (member head +mutating-heads+ :test #'string-equal)
-                  (command-entry (string-upcase (symbol-name head))))))))
+              (member head +mutating-heads+ :test #'string-equal)))))
 
 (defun print-values (values)
   "VALUES as the channel writes them: one line, PRIN1, a space between each."

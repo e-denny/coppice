@@ -8,12 +8,12 @@
 ;;;; $XDG_DATA_DIRS/coppice/init.lisp).  So this is both the typical desktop and the
 ;;;; example to copy: cp it to ~/.config/coppice/init.lisp and edit.
 ;;;;
-;;;; It is Lisp (D141, D183): the section forms -- bind, layout, decoration, rule,
-;;;; layer-rule, idle, keyboard, pointer, cursor, gaps and output -- are macros that record
-;;;; the form they were written as and hand it to the checker, and everything else is ordinary
-;;;; code.  The commands below show the ways a file adds one -- LAUNCH takes any number of
-;;;; words, VOLUME one step, and SHOW-GROUP and MOVE-TO-GROUP call the compositor's own
-;;;; commands -- and each is checked when a binding names it.
+;;;; It is Lisp (D141, D183): the configuration is set by calling functions --
+;;;; SET-DEFAULT-LAYOUT, SET-DECORATION, ADD-WINDOW-RULE, SET-ENVIRONMENT-VARIABLES and the
+;;;; rest -- and DEFINE-KEY is the one macro, because a key's action is code that runs when
+;;;; the key is pressed.  Everything else is ordinary code, including the commands below:
+;;;; LAUNCH takes any number of words, VOLUME one step, and SHOW-GROUP and MOVE-TO-GROUP
+;;;; call the compositor's own commands.
 ;;;;
 ;;;; Nothing here is required.  The compositor's built-in defaults are smaller still
 ;;;; (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a workspace); this file is what
@@ -24,22 +24,22 @@
 ;;; :mode is the size in layout coordinates and :scale is how many device pixels each
 ;;; of them is, so a 4K panel at scale 2 wants the 1920x1080 layout on its 3840x2160 mode.
 ;;
-;; (output "eDP-1" :mode "1920x1200" :scale 1)
-;; (keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
+;; (configure-output "eDP-1" :mode "1920x1200" :scale 1)
+;; (set-keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 
 ;;; The pointer's picture.  The built-in shapes are 16 pixels; a bigger size is crisper on
 ;;; a large screen, and a theme draws the names X toolkits ask for from the files under
 ;;; ~/.icons or /usr/share/icons.  A shape the theme does not have falls back to the
 ;;; built-in one, so a half-installed theme is not a session without a pointer.
 ;;
-;; (cursor :size 24 :theme "Adwaita")
+;; (set-cursor :size 24 :theme "Adwaita")
 
 ;;; The mouse.  Also commented out, because each device knows its own speed and direction:
 ;;; a touchpad scrolls with the content and a wheel keeps the wheel's direction unless this
 ;;; says otherwise.  :accel-speed is libinput's -1 to 1 with 0 the device's own, and
 ;;; :focus-delay is how long the pointer must rest before the keyboard follows it.
 ;;
-;; (pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
+;; (set-pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
 ;;          :focus-follows-mouse t :focus-delay 0.15)
 
 ;;; What to start.  Each entry is a program and its arguments; change them to what the
@@ -50,11 +50,11 @@
   '(("waybar")
     ("swaybg" "-c" "1a1a1a")))
 
-(define-command launch (&rest words)
+(defun launch (&rest words)
   "Start WORDS as a program in this session; (launch \"kitty\") opens a terminal."
   (apply 'spawn words))
 
-(define-command volume (change)
+(defun volume (change)
   "Change the default sink's volume by CHANGE, a wpctl step such as \"5%+\"."
   (spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" change))
 
@@ -63,12 +63,12 @@
 ;;; session must do nothing rather than fail: these look the group up first.  A user
 ;;; file that knows its own groups can call SWITCH-WORKSPACE and MOVE-WINDOW-TO-WORKSPACE
 ;;; directly, which also checks the names when the file is read.
-(define-command show-group (name)
+(defun show-group (name)
   "Show the group or tag called NAME; do nothing when this session has no such group."
   (let ((group (workspace-named name)))
     (when group (switch-workspace group))))
 
-(define-command move-to-group (name)
+(defun move-to-group (name)
   "Move the focused window to the group or tag NAME, and follow it there."
   (let ((group (workspace-named name)))
     (when group (move-window-to-workspace group))))
@@ -83,86 +83,86 @@
 ;;; Keys.
 ;;;
 ;;; This is the whole map a fresh session has, because this file is also what a session
-;;; with no user file reads: the built-in Alt keys stay, and a later bind for the same
-;;; key replaces what was there.  A binding action is a command, so it is checked -- by
-;;; name and by argument count -- before it can run.
+;;; with no user file reads: the built-in Alt keys stay, and a later define-key for the
+;;; same key replaces what was there.  A binding's action is Lisp, evaluated when the key
+;;; is pressed; the function it calls is the same one the REPL and a script call.
 ;;;
 ;;; Focus moves by screen direction (arrows and the vim row), and so does moving a
 ;;; window: the window trades places with the neighbour in that direction.  Tab walks
 ;;; the windows in layout order, which is also how a frame's tabs are cycled.
-(bind "Super+Left"  (focus-window :direction :left))
-(bind "Super+Down"  (focus-window :direction :down))
-(bind "Super+Up"    (focus-window :direction :up))
-(bind "Super+Right" (focus-window :direction :right))
-(bind "Super+h" (focus-window :direction :left))
-(bind "Super+j" (focus-window :direction :down))
-(bind "Super+k" (focus-window :direction :up))
-(bind "Super+l" (focus-window :direction :right))
-(bind "Super+Tab"       (focus-next-window))
-(bind "Super+Shift+Tab" (focus-previous-window))
+(define-key "Super+Left"  (focus-window :direction :left))
+(define-key "Super+Down"  (focus-window :direction :down))
+(define-key "Super+Up"    (focus-window :direction :up))
+(define-key "Super+Right" (focus-window :direction :right))
+(define-key "Super+h" (focus-window :direction :left))
+(define-key "Super+j" (focus-window :direction :down))
+(define-key "Super+k" (focus-window :direction :up))
+(define-key "Super+l" (focus-window :direction :right))
+(define-key "Super+Tab"       (focus-next-window))
+(define-key "Super+Shift+Tab" (focus-previous-window))
 
-(bind "Super+Shift+Left"  (move-window :direction :left))
-(bind "Super+Shift+Down"  (move-window :direction :down))
-(bind "Super+Shift+Up"    (move-window :direction :up))
-(bind "Super+Shift+Right" (move-window :direction :right))
-(bind "Super+Shift+h" (move-window :direction :left))
-(bind "Super+Shift+j" (move-window :direction :down))
-(bind "Super+Shift+k" (move-window :direction :up))
-(bind "Super+Shift+l" (move-window :direction :right))
+(define-key "Super+Shift+Left"  (move-window :direction :left))
+(define-key "Super+Shift+Down"  (move-window :direction :down))
+(define-key "Super+Shift+Up"    (move-window :direction :up))
+(define-key "Super+Shift+Right" (move-window :direction :right))
+(define-key "Super+Shift+h" (move-window :direction :left))
+(define-key "Super+Shift+j" (move-window :direction :down))
+(define-key "Super+Shift+k" (move-window :direction :up))
+(define-key "Super+Shift+l" (move-window :direction :right))
 
 ;;; Groups.  A region is a screen or a side of a split, and its groups are its
-;;; workspaces -- or its tags, if the file says (region ... :grouping :tags).  The same
+;;; workspaces -- or its tags, if the file says (define-region ... :grouping :tags).  The same
 ;;; two keys mean both: a digit shows that group, and the digit with Shift files the
 ;;; focused window into it, which in a tag region adds a tag rather than moving house.
 ;;; The brackets step one group at a time and wrap.
-(bind "Super+1" (show-group "1"))
-(bind "Super+2" (show-group "2"))
-(bind "Super+3" (show-group "3"))
-(bind "Super+4" (show-group "4"))
-(bind "Super+5" (show-group "5"))
-(bind "Super+6" (show-group "6"))
-(bind "Super+7" (show-group "7"))
-(bind "Super+8" (show-group "8"))
-(bind "Super+9" (show-group "9"))
-(bind "Super+Shift+1" (move-to-group "1"))
-(bind "Super+Shift+2" (move-to-group "2"))
-(bind "Super+Shift+3" (move-to-group "3"))
-(bind "Super+Shift+4" (move-to-group "4"))
-(bind "Super+Shift+5" (move-to-group "5"))
-(bind "Super+Shift+6" (move-to-group "6"))
-(bind "Super+Shift+7" (move-to-group "7"))
-(bind "Super+Shift+8" (move-to-group "8"))
-(bind "Super+Shift+9" (move-to-group "9"))
-(bind "Super+bracketleft"  (switch-workspace :previous))
-(bind "Super+bracketright" (switch-workspace :next))
-(bind "Super+Shift+bracketleft"  (move-window-to-workspace :previous))
-(bind "Super+Shift+bracketright" (move-window-to-workspace :next))
+(define-key "Super+1" (show-group "1"))
+(define-key "Super+2" (show-group "2"))
+(define-key "Super+3" (show-group "3"))
+(define-key "Super+4" (show-group "4"))
+(define-key "Super+5" (show-group "5"))
+(define-key "Super+6" (show-group "6"))
+(define-key "Super+7" (show-group "7"))
+(define-key "Super+8" (show-group "8"))
+(define-key "Super+9" (show-group "9"))
+(define-key "Super+Shift+1" (move-to-group "1"))
+(define-key "Super+Shift+2" (move-to-group "2"))
+(define-key "Super+Shift+3" (move-to-group "3"))
+(define-key "Super+Shift+4" (move-to-group "4"))
+(define-key "Super+Shift+5" (move-to-group "5"))
+(define-key "Super+Shift+6" (move-to-group "6"))
+(define-key "Super+Shift+7" (move-to-group "7"))
+(define-key "Super+Shift+8" (move-to-group "8"))
+(define-key "Super+Shift+9" (move-to-group "9"))
+(define-key "Super+bracketleft"  (switch-workspace :previous))
+(define-key "Super+bracketright" (switch-workspace :next))
+(define-key "Super+Shift+bracketleft"  (move-window-to-workspace :previous))
+(define-key "Super+Shift+bracketright" (move-window-to-workspace :next))
 
 ;;; Making and deleting a group, and the layout that divides one.  A group with windows
 ;;; in it is not deleted: the command refuses it and the log says why.
-(bind "Super+Shift+n" (create-workspace))
-(bind "Super+Shift+c" (delete-workspace))
-(bind "Super+t"       (cycle-layout))
-(bind "Super+Shift+t" (set-layout :master))
-(bind "Super+r"       (cycle-extent))
-(bind "Super+Shift+r" (cycle-extent :direction :previous))
-(bind "Super+Shift+f" (set-layout :floating))
-(bind "Super+Ctrl+h" (adjust-master-ratio -0.05))
-(bind "Super+Ctrl+l" (adjust-master-ratio 0.05))
+(define-key "Super+Shift+n" (create-workspace))
+(define-key "Super+Shift+c" (delete-workspace))
+(define-key "Super+t"       (cycle-layout))
+(define-key "Super+Shift+t" (set-layout :master))
+(define-key "Super+r"       (cycle-extent))
+(define-key "Super+Shift+r" (cycle-extent :direction :previous))
+(define-key "Super+Shift+f" (set-layout :floating))
+(define-key "Super+Ctrl+h" (adjust-master-ratio -0.05))
+(define-key "Super+Ctrl+l" (adjust-master-ratio 0.05))
 
 ;;; A floating window, nudged by key: Super+Alt and an arrow moves the focused one eight
 ;;; pixels, and Shift with those resizes from that edge.  A nudge that reaches the
 ;;; region's edge or another window's edge lands on it, so a small window is put
 ;;; against a neighbour without counting pixels; a binding that wants a grid too says
 ;;; :grid, as (move-floating :left :grid 16) does.
-(bind "Super+Alt+Left"  (move-floating :left))
-(bind "Super+Alt+Right" (move-floating :right))
-(bind "Super+Alt+Up"    (move-floating :up))
-(bind "Super+Alt+Down"  (move-floating :down))
-(bind "Super+Alt+Shift+Left"  (resize-floating :left))
-(bind "Super+Alt+Shift+Right" (resize-floating :right))
-(bind "Super+Alt+Shift+Up"    (resize-floating :up))
-(bind "Super+Alt+Shift+Down"  (resize-floating :down))
+(define-key "Super+Alt+Left"  (move-floating :left))
+(define-key "Super+Alt+Right" (move-floating :right))
+(define-key "Super+Alt+Up"    (move-floating :up))
+(define-key "Super+Alt+Down"  (move-floating :down))
+(define-key "Super+Alt+Shift+Left"  (resize-floating :left))
+(define-key "Super+Alt+Shift+Right" (resize-floating :right))
+(define-key "Super+Alt+Shift+Up"    (resize-floating :up))
+(define-key "Super+Alt+Shift+Down"  (resize-floating :down))
 
 ;;; The environment every program this session starts is given.  A toolkit that would still
 ;;; rather speak X11 is told to speak Wayland -- which on a compositor with no Xwayland is
@@ -170,7 +170,7 @@
 ;;; the bar inherited it first.  Only programs this session starts are affected; nothing
 ;;; outside it changes.  Remove a line whose program crashes with the variable rather than
 ;;; without it; the value "wayland;xcb" lets Qt fall back to X11 when a plugin is missing.
-(env "MOZ_ENABLE_WAYLAND" "1"                 ; Firefox and Thunderbird
+(set-environment-variables "MOZ_ENABLE_WAYLAND" "1"                 ; Firefox and Thunderbird
      "GDK_BACKEND" "wayland"                  ; GTK 3 and GTK 4
      "QT_QPA_PLATFORM" "wayland;xcb"          ; Qt 5 and Qt 6, with a fallback
      "SDL_VIDEODRIVER" "wayland"              ; SDL2 games and emulators
@@ -181,48 +181,48 @@
 ;;; from an edge or corner, or move a region split's line; Super is the default, and a
 ;;; session nested inside a compositor that takes Super names another one instead.
 ;;
-;; (drag :modifier :alt)
+;; (set-drag-modifier :alt)
 
 ;;; A modifier and the wheel are keys too: one gesture moves one group, whether it is a
 ;;; notch of a wheel or a flick on a touchpad, and an ordinary scroll still goes to the
 ;;; window under the pointer.  ScrollLeft and ScrollRight are the horizontal axis.
-(bind "Super+ScrollDown" (switch-workspace :next))
-(bind "Super+ScrollUp" (switch-workspace :previous))
+(define-key "Super+ScrollDown" (switch-workspace :next))
+(define-key "Super+ScrollUp" (switch-workspace :previous))
 
 ;;; Windows, the session and the chrome.  These restate the built-in defaults so the
 ;;; file shows one map rather than half a one; the unminimize key moves, because Shift
 ;;; with n is new group here.
-(bind "Super+Return" (launch "kitty"))
-(bind "Super+q" (close-window))
-(bind "Super+Shift+q" (kill-window))
-(bind "Super+m" (toggle-maximized))
-(bind "Super+n" (minimize))
-(bind "Super+Shift+m" (unminimize))
-(bind "Super+minus" (scratchpad-toggle))
-(bind "Super+Shift+minus" (move-to-scratchpad))
-(bind "Super+o" (overview-toggle))
-(bind "Super+Escape" (lock))
-(bind "XF86AudioRaiseVolume" (volume "5%+"))
-(bind "XF86AudioLowerVolume" (volume "5%-"))
+(define-key "Super+Return" (launch "kitty"))
+(define-key "Super+q" (close-window))
+(define-key "Super+Shift+q" (kill-window))
+(define-key "Super+m" (toggle-maximized-window))
+(define-key "Super+n" (minimize-focused-window))
+(define-key "Super+Shift+m" (unminimize-window))
+(define-key "Super+minus" (scratchpad-toggle))
+(define-key "Super+Shift+minus" (move-window-to-scratchpad))
+(define-key "Super+o" (overview-toggle))
+(define-key "Super+Escape" (lock-now))
+(define-key "XF86AudioRaiseVolume" (volume "5%+"))
+(define-key "XF86AudioLowerVolume" (volume "5%-"))
 
-;;; Workspaces.  Nine exist by default; the layout section is the rule for every group
-;;; that does not say otherwise, and a workspace-layout gives one group its own rule.
+;;; Workspaces.  Nine exist by default; SET-DEFAULT-LAYOUT is the rule for every group
+;;; that does not say otherwise, and SET-WORKSPACE-LAYOUT gives one group its own rule.
 ;;; The gaps are the session's, so one line spaces every group that names none; a region
 ;;; or a group that wants its own says :gaps and :margin on its layout instead.
-(gaps :width 8 :margin 8)
-(layout :default :master :master-count 1 :master-ratio 0.6)
+(set-gaps :width 8 :margin 8)
+(set-default-layout :master :master-count 1 :master-ratio 0.6)
 ;;; Group 4 is a strip: a new column takes half the screen, and Super+r steps the
 ;;; focused one through a third, a half, two thirds and the whole of it.  A fixed
 ;;; :column-width in pixels is the other way to say how wide a column is.
-(workspace-layout "4" :scrolling :extent-presets (1/3 1/2 2/3 1) :default-extent 1/2)
-(workspace-layout "5" :monocle)
+(set-workspace-layout "4" :scrolling :extent-presets '(1/3 1/2 2/3 1) :default-extent 1/2)
+(set-workspace-layout "5" :monocle)
 
 ;;; Chrome: two-pixel rounded borders, a title bar that asks the client whether it draws
 ;;; its own, and the colours the active and inactive frames use.  :client-side t would say
 ;;; the opposite for the whole session -- every window is told to draw its own decorations
 ;;; and none gets a bar -- which is what a desktop built from toolkits with header bars
 ;;; wants.
-(decoration :border-width 2
+(set-decoration :border-width 2
             :radius 6
             :border-active "#4c7899"
             :border-inactive "#2f343f"
@@ -237,21 +237,21 @@
 ;;; zxdg_decoration_manager_v1 -- GTK does not -- shows that bar *and* this file's bar.
 ;;; :bar :never gives it the frame's border alone, so the window wears one title bar.
 ;;
-;; (rule :app-id "pavucontrol" :bar :never)
+;; (add-window-rule :app-id "pavucontrol" :decoration '(:bar :never))
 
-(rule :app-id "firefox" :workspace "2")
-(rule :app-id "pavucontrol" :float t)
-(rule :title "Picture-in-Picture" :float t)
+(add-window-rule :app-id "firefox" :workspace "2")
+(add-window-rule :app-id "pavucontrol" :float t)
+(add-window-rule :title "Picture-in-Picture" :float t)
 
 ;;; Layers: the bar on top and smart-hidden for a fullscreen window, the wallpaper behind
 ;;; everything.
-(layer-rule :namespace "waybar" :layer :top :hide t)
-(layer-rule :namespace "swaybg" :layer :background)
+(add-layer-rule :namespace "waybar" :layer :top :hide t)
+(add-layer-rule :namespace "swaybg" :layer :background)
 
 ;;; The idle policy: ask for a lock after five minutes and blank the screen after ten,
 ;;; the delays measured from the last input.  The lock program is an ext-session-lock
 ;;; client of your choosing; swaylock is the one this tree's documentation walks through.
-(idle :timeout 300 :blank 600 :lock-command ("swaylock" "-c" "101010"))
+(set-idle-policy :timeout 300 :blank 600 :lock-command '("swaylock" "-c" "101010"))
 
 ;;; A plugin is a file in ~/.config/coppice/plugins/, loaded into its own package.  The
 ;;; tree ships an example at coppice/config/plugins/example.lisp; copy it there and:

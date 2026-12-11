@@ -14,7 +14,7 @@
 ;;;; centred on the pointer, so its hotspot is the middle of the box; the arrow points with
 ;;;; its corner, which is the framework's image and hotspot.
 ;;;;
-;;;; A session may ask for a bigger pointer and for a theme (CURSOR.lisp's (cursor ...)
+;;;; A session may ask for a bigger pointer and for a theme (CURSOR.lisp's SET-CURSOR
 ;;;; section).  A theme is an X cursor directory on disk: the same name the X cursors use
 ;;;; -- left_ptr, sb_h_double_arrow, hand2 -- read by cf.backend.xcursor, which also
 ;;;; scales a picture to the size asked for.  The shape tables stay as the answer for a
@@ -34,7 +34,7 @@
   "The side of a cursor image coppice draws when a session names no size, in layout pixels.
 
 The framework's arrow is the same size and is drawn at the output scale, so a shape here
-grows with the output like every other part of a window.  A (cursor ...) section replaces
+grows with the output like every other part of a window.  SET-CURSOR replaces
 it per session; this is what a session that says nothing gets.")
 
 (defparameter +cursor-theme-names+
@@ -409,3 +409,19 @@ window, where the drag moves it."
       ((or left right) :ew)
       ((or top bottom) :ns)
       (t :move))))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the pointer's picture
+;;; ---------------------------------------------------------------------------
+
+(defun set-cursor (&rest options)
+  "Set the pointer's picture: :size in layout pixels and :theme, an X cursor theme name.
+
+Both are the session's, so the picture is built again at the new size and from the new
+theme.  A theme that has no file for a shape falls back to the built-in table."
+  (let* ((compositor (config-compositor))
+         (plist (copy-list options)))
+    (setf (compositor-cursor-size compositor) (or (getf plist :size) +cursor-size+)
+          (compositor-cursor-theme compositor) (getf plist :theme))
+    (refresh-cursor compositor)
+    plist))

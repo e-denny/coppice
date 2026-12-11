@@ -552,37 +552,33 @@ Core
       from `add-output`/`remove-output` and the framework's outputs (D181)
 - [x] nested and DRM sessions, the seat and device wiring, shutdown that gives the
       screen back, and a state file that remembers each output's workspace (D138)
-- [x] config checker: a safe reader (every `#` macro refused, dedicated package, size and
-      depth caps, line index) and a per-section schema with suggestions and referential
-      checks, used by `--check-config` (D139)
-- [x] lisp config (D141, D183): `init.lisp` evaluated in `COPPICE-USER`, the sections as
-      macros that record their form (`record-section` for a computed one), startup
-      diagnostics that report and recover, and `--debug-config`
+- [x] lisp config (D141, D183): `init.lisp` loaded and evaluated in `COPPICE-USER`, each
+      component set by an ordinary function or macro (`set-default-layout`, `define-region`,
+      `define-key`, `set-environment-variables` and the rest), a fresh configuration applied
+      only when the whole file loaded, startup diagnostics that report and recover, and
+      `--debug-config`
 - [x] hooks and advice: `add-hook`/`remove-hook`/`run-hooks` with the six hooks (startup,
       reload, window map/close, group switch, focus), wired to their events with advice,
       and `advise`/`unadvise` (one piece per position)
 - [x] plugins: `(load-plugin ...)`, `*plugin-path*`, one package per plugin, and
-      `(plugin-unload "name")` -- hooks, advice and commands are recorded with the source
-      that installed them, so an unload removes exactly them and deletes the package
-      (D188).  *Not yet:* an ASDF system offered from the plugin directory
-- [x] config reload: `(coppice:reload-config)`, SIGHUP, a one-second write-date poll of the
-      file, re-evaluation of code and a checked, atomic application of the sections, with a
-      bad file leaving the running state in force; unchanged sections are not reapplied
-      (D188)
-- [x] config tooling: `(current-config)`, `(config-schema)`, `(commands)` (D139, D188)
+      `(plugin-unload "name")` -- hooks and advice are recorded with the source that
+      installed them, so an unload removes exactly them and deletes the package (D188).
+      *Not yet:* an ASDF system offered from the plugin directory
+- [x] config reload: `(coppice:reload-config)`, SIGHUP and a one-second write-date poll of
+      the file; the previous file's keys, rules and settings are removed, then the file is
+      evaluated into the running compositor (D188, D222)
+- [x] config tooling: `(compositor-config-file)` names the file a session is running
+      (D139, D188, D222)
 - [x] a typical configuration ships in `coppice/config/init.lisp` and is what a session
       with no user file reads; `SPAWN` starts the programs it binds and lists, and
-      `--check-config` checks a Lisp file by checking the sections it can see (D190)
-- [x] `define-command` and `(commands)`: a command is an ordinary function plus a registry
-      entry, so a binding, the eval channel and a REPL call the same one (D188)
+      `--check-config` loads a Lisp file without starting a session (D190)
 - [x] layout subclasses as the geometry extension point, an example plugin that carries
       one, and the extension API reference in `docs/config-and-control.md` (D199); a
-      `define-layout` a file writes is registered for the length of a `--check-config`
-      run, so a layout section below it checks clean
+      `define-layout` a file writes is registered when the form is evaluated, so a layout
+      setter below it loads
 - [x] package `coppice`: exported command/query functions with docstrings and lambda lists;
-      one path shared by keybindings, scripts and the REPL (D14, D200); `(commands)` answers
-      a built-in's own docstring rather than a second copy, and advice no longer erases the
-      documentation of the command it wraps
+      one path shared by keybindings, scripts and the REPL (D14, D200); advice no longer
+      erases the documentation of the function it wraps
 - [x] control channel (D201): the opt-in eval socket (`--eval-socket [PATH]`) at mode 0600
       with an `SO_PEERCRED` uid check, forms read by the reader and evaluated from a reactor
       command at the top of a cycle, a wall-clock deadline, errors as values (never the
@@ -611,7 +607,7 @@ Layouts
 - [x] a floating window opens at the size its client asked for, is moved by Super and the
       left button, and is resized from an edge or corner; a client's own `xdg_toplevel.move`
       or `.resize` ends as the same rectangle (D158).  Which modifier it is, is the file's:
-      a `(drag :modifier :alt)` section moves the whole gesture, so a session nested inside
+      `SET-DRAG-MODIFIER` moves the whole gesture, so a session nested inside
       a compositor that takes Super keeps it (D210)
 - [x] a client's own move or resize request on a *tiled* window is refused rather than run
       as a free grab: the arrangement owns a tile's rectangle, and a grab let the window
@@ -631,7 +627,7 @@ Layouts
       the same hit test the press uses, shown while the modifier is held, and kept by a drag
       in flight; the scene's cursor image is replaceable and can outrank a client's (D159)
 - [x] `cursor-shape-v1`, so a client can ask for its own arrow shape (D169)
-- [x] a themed cursor: a `(cursor :size 24 :theme "Adwaita")` section, Xcursor files read
+- [x] a themed cursor: `SET-CURSOR`, with files Xcursor files read
       without a library, the picture chosen for the output's scale, and the built-in tables
       as the fallback for a name a theme does not carry (D197)
 - [x] keyboard move and resize of a floating window: `move-floating` and `resize-floating`
@@ -648,14 +644,15 @@ Layouts
       resizes a floating window; a dwindle frame split's ratio has no command to bind
       (D191, D196, D202, D203)
 - [x] per-group layout on top of the region's: a group carries its own rule, and a
-      `(workspace-layout ...)` by group name reaches both sides of a split; group names and
+      `SET-WORKSPACE-LAYOUT` by group name reaches both sides of a split; group names and
       switching (D148, D149)
-- [x] per-output regions: an `(output "eDP-1" ...)` block gives one output its own tree,
-      named after the connector a VT session programmed; an output the file does not name
-      keeps a one-region screen, and a rule may name an output (D162)
+- [x] per-output regions: `CONFIGURE-OUTPUT` and `DEFINE-REGION` with `:output` give one output its own tree,
+      named after the connector a VT session programmed; an existing output the file does
+      not name keeps its tree, a newly plugged-in one starts on one region, and a rule may
+      name an output (D162)
 - [x] an output name a binding can use: `:region` with `:output` means that screen's region,
       `:output` alone means its primary region, and the pair is checked against the file's
-      `(output ...)` blocks (D204).  Hotplug renders: an output is announced and withdrawn
+      per-output regions (D204).  Hotplug renders: an output is announced and withdrawn
       (D170), a running session can be given another output with its own tree and have it
       taken away (D181), and a VT session adds and removes a screen as a cable moves, with
       the tree the file describes for it (D192); a second physical monitor's walk stays a
@@ -665,7 +662,7 @@ Layouts
       them again and shows the group it was showing (D205).  A region tree stays out of
       the state file: the tree is the arrangement the configuration describes (D143),
       so that half of the item is dropped rather than reversed
-- [x] config sections for a split screen and for a tag set: `(region ...)`, `(split ...)` and
+- [x] config setters for a split screen and for a tag set: `define-region`, `define-split` and
       `(group ...)`, checked together as one tree (D149)
 - [x] binding actions take keyword arguments, so `rotate-frame`, `focus-window`,
       `split-region` and the drag's `end-grab` are reachable from a key (D153)
@@ -695,16 +692,17 @@ Window management
       clickable; a frame with one window puts its title over the picture; a drag carries the
       window's footprint under the pointer; and a window leaving its group rebuilds the
       overview instead of taking it away (D206)
-- [x] window rules (app-id/title → region/group/layout/float): checked with the schema's
-      suggestions, applied when a window maps, first match wins, and a rule's layout goes to
-      the destination group (D157)
+- [x] window rules (app-id/title → region/group/layout/float): added with
+      `add-window-rule`, applied when a window maps, first match wins, and a rule's layout
+      goes to the destination group (D157)
 - [x] window rules that name an output or a size, and `:reapply` for windows already on
       screen: `:output` and `:region` were already there (D162) and `:reapply` came with the
       reload work (D188), so the slice's remainder was `:size` -- a floating window's frame
-      takes the size the rule names, the checker refuses `:size` without `:float t`, and a
-      `:reapply` rule resizes a window that is already floating (D207)
-- [x] layer rules and exclusive zones (D180): a `(layer-rule :namespace ... :layer ...)`
-      section overrides the layer a layer surface asked for, and the region tree is rebuilt
+      takes the size the rule names, a rule that names `:size` without `:float t` is a rule
+      about a window the layout owns, and a `:reapply` rule resizes a window that is already
+      floating (D207)
+- [x] layer rules and exclusive zones (D180): `add-layer-rule`
+      overrides the layer a layer surface asked for, and the region tree is rebuilt
       around the area the exclusive zones leave, so tiling, the cascade and fullscreen stop
       at a bar.  A rule may also name an output, ignore the client's zone, or hide the bar
       while a visible fullscreen window is on its output, its zone released with it
@@ -736,13 +734,13 @@ Window management
       in `coppice/config/init.lisp`, which is also what a session with no user file reads.
       Moving a window to another output, and a default key for nudging a floating window,
       are not in the map
-- [x] the keyboard follows the pointer when a file says so: a `(pointer ...)` section with
+- [x] the keyboard follows the pointer when a file says so: `SET-POINTER` with
       `:focus-follows-mouse` and `:focus-delay` focuses the window under the pointer without
       raising it, and the delay restarts on every motion (D194)
-- [x] the session's spacing: a `(gaps :width N :margin N)` section is the gap and margin
+- [x] the session's spacing: `SET-GAPS` is the gap and margin
       every layout takes unless it names its own, and an edited section re-spaces the groups
       already arranged (D195)
-- [x] client-side decorations as a session setting: `(decoration ... :client-side t)` answers
+- [x] client-side decorations as a session setting: `SET-DECORATION :client-side t` answers
       every negotiation `client-side` and the frames follow the answer, so a desktop of
       header-bar toolkits gets no compositor bar; a reload re-answers the windows on screen
       (D195)
@@ -824,7 +822,7 @@ Protocols (PLAN §6 "phase 6" rows)
 - [ ] `wl_touch` if a touch device is available
 
 Decorations and text
-- [x] a `(decoration ...)` section and per-rule overrides: active/inactive border and
+- [x] `SET-DECORATION` and per-rule `:decoration` overrides: active/inactive border and
       background colours, width, corner radius, bar mode, height, font, title colours, tab
       width (D163).  The radius is checked and stored; the primitives that draw it are the
       item below.
@@ -838,8 +836,8 @@ Decorations and text
       `:bar :auto` reading the client's answer and laying the frame out again when it
       changes (D163).  What the protocol cannot do is make a toolkit drop the header bar it
       draws: GTK 3.24 sees the global and never binds it, so a window shows the compositor's
-      bar and its own at once.  The answer is a rule -- `(rule :app-id "pavucontrol" :bar
-      :never)` -- or `(decoration ... :bar :never)` for the whole session (D209)
+      bar and its own at once.  The answer is a rule -- `(add-window-rule :app-id "pavucontrol" :decoration
+      '(:bar :never))` -- or `:bar :never` in `SET-DECORATION` for the whole session (D209)
 - [x] rounded rectangle primitives in pixman and GLES2, antialiased and cached per size and
       radius, with radius 0 on the existing rectangle path (D163)
 - [x] `cf.text`: Pango/PangoCairo shaped text as a cached image, at the output's scale, with
@@ -858,7 +856,7 @@ Session
 - [x] lock screen flow; idle timeouts; logind sleep/lid; child process supervision.
       *Landed (D174):* the idle clock and its two delays, the blank (a frame with no
       items, the pointer hidden, buffers still released), the lock request hook and
-      coppice's `(idle ...)` section, `(lock)` command and lock-client launcher with
+      coppice's `SET-IDLE-POLICY`, `LOCK-NOW` command and lock-client launcher with
       this session's environment, the supervision that notices an exit, the unlock
       focus restore, and the locked-session input policy (no switcher, grabs or
       bindings; presses and keys to the lock surface; the pointer hidden; a drag

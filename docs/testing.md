@@ -18,7 +18,7 @@ class of bug the others cannot.
 | Interop (real clients against our server; our client against real servers) | protocol conformance | needs a session | minutes |
 | Golden image (headless render → PNG hash) | rendering, damage, transforms, scale | anywhere, no GPU | seconds |
 | Scripted end-to-end (headless compositor + client + assertions) | policy: focus, move, resize, workspace switching | anywhere | minutes |
-| Config and control (reader safety, schema, reload atomicity, eval-channel limits) | the entire user-facing control surface | anywhere | seconds |
+| Config and control (setters, Lisp loading, reload atomicity, eval-channel limits) | the entire user-facing control surface | anywhere | seconds |
 | Soak/chaos (kill clients, exhaust fds, long runs) | lifetime bugs | dedicated machine | hours |
 | Manual hardware (TTY, VT switch, hotplug, suspend) | driver/session integration | real machine | per phase |
 

@@ -68,10 +68,9 @@ one window, a tab stack, or an empty slot; two grouping models (`:desktops` and 
 chosen per region; three layouts (master/stack, dwindle, floating); a client displayed once
 across every output; and an overview over all of it (D142-D146) -- plus headless, nested and
 VT sessions with a state file that remembers each output's group, and a configuration file
-that is read as data, checked against a schema
-and applied.  The design carries that to an evaluated, init.el-style config -- definitions,
-redefinition, hooks, advice and plugins -- with `--check-config` as the non-evaluating
-checker (D137-D141).
+that is Lisp loaded into the image: each setter changes the running compositor, and
+definitions and hooks apply as they are evaluated.  `--check-config` evaluates the file
+against a throwaway session (D137-D141, D222).
 
 Three roadmap quality items are still open and are not gate clauses: fixed-size in/out
 rings, `WAYLAND_DEBUG`-compatible tracing, and surplus-descriptor detection (which needs a
@@ -152,10 +151,10 @@ What exists:
   task" habits are one knob.  Layouts are master/stack, dwindle, floating, scrolling (niri's
   columns), monocle and stacking (sway/ion3), one file each under `coppice/src/layouts/` and
   each registered by name, so `(define-layout :mine ...)` in a config makes `:mine` a layout
-  the schema accepts, and scrolling's columns can be consumed into the one before and
+  the layout registry accepts, and scrolling's columns can be consumed into the one before and
   expelled back out (`consume-frame`, `expel-frame`, D155); a floating frame sits outside a
   group's tiled tree, so one window can float over the arrangement that still tiles the rest
-  (D156); and a `(rule ...)` sends a new window to the region, group or floating frame its
+  (D156); and `ADD-WINDOW-RULE` sends a new window to the region, group or floating frame its
   application id or title asks for (D157); a client is displayed once across every output, enforced where
   membership changes; `(overview)` reports every client of every group of every region
   with the layout's own rectangle, selectable, draggable between layouts and closable; and
@@ -173,9 +172,8 @@ What exists:
   drawn -- a grid of every group of every region, each arrangement scaled into its tile
   with a picture of each window, chosen by keys, click, drag or a close box (D161).  The
   compositor draws a frame's chrome: a border in the active or inactive colour, a
-  background, and one bar that is the shown client's title, configured by a
-  `(decoration ...)` section with per-rule overrides and inset into the client's
-  rectangle, with rounded corners drawn as a cached mask or a GPU shader; a frame with
+  background, and one bar that is the shown client's title, configured by
+  `SET-DECORATION` with per-rule overrides and inset into the client's rectangle, with rounded corners drawn as a cached mask or a GPU shader; a frame with
   several clients shows a tab strip and a press chooses the tab it lands on, and
   `zxdg_decoration_manager_v1` lets a client ask for the compositor's frames or draw its
   own (D163).  Title and tab text is shaped by Pango into a cached image at the output's
@@ -211,7 +209,7 @@ What exists:
   privileged client take the session over: the compositor hides every window, clears the
   output and draws the client's lock surfaces above everything until the client unlocks,
   and a lock client that dies while locked leaves the session locked rather than open
-  (D173).  The flow around it landed with D174: an `(idle ...)` section gives a lock
+  (D173).  The flow around it landed with D174: `SET-IDLE-POLICY` gives a lock
   timeout, a blanking delay and the program that holds the session, the timeout starts
   that program with this session's socket, blanking paints the screen black and gives
   every client its buffer back, while locked only the lock client hears keys and
@@ -219,7 +217,7 @@ What exists:
   switches a VT session's screen off through its CRTC's ACTIVE property -- DPMS in atomic
   form (D182, D185) -- and on again as the waking frame is drawn;
   `scripts/lock-demo.sh` drives it without a person; the lock tool is whatever the user's
-  `(idle :lock-command ...)` names, so `swaylock`, `hyprlock`, `gtklock` or another
+  `:lock-command` names, so `swaylock`, `hyprlock`, `gtklock` or another
   `ext-session-lock-v1` client is a configuration line rather than a change here.  The
   `swaylock` path was walked end to end on a real VT -- keyboard under the lock, a wrong
   password rejected through PAM, the right one unlocking (D184).  logind's sleep
@@ -230,8 +228,7 @@ What exists:
   `swaylock` runs as a third-party lock client: `wl_subcompositor` gives it the indicator
   surface, `wl_compositor` v4 the buffer damage it asks for, and a buffer's pixels now
   outlive the client's `wl_buffer` while they are on screen (D177, D178).
-  A `(layer-rule :namespace ... :layer ...)` section puts a bar or a wallpaper in the
-  layer the session wants, and a bar's exclusive zone shrinks the layout, so windows and
+  `ADD-LAYER-RULE` puts a bar or a wallpaper in the layer the session wants, and a bar's exclusive zone shrinks the layout, so windows and
   fullscreen stop at it rather than going under it (D180).
   Several outputs share one scene: each has its own target, damage, scale, exclusive zones
   and cascade, a window maps on the output under the pointer, fullscreen and screenshots
@@ -249,7 +246,7 @@ What exists:
   screen appears with the tree the configuration describes for it, and a vanished one
   files its windows onto the first screen (D192). A new window joins the focused
   region's selected group and is tiled
-  unless a `(rule ...)` sends it elsewhere -- a rule matches the client's application id or
+  unless `ADD-WINDOW-RULE` sends it elsewhere -- a rule matches the client's application id or
   title and names a region, a group, a layout or a floating frame, and the first match wins
   (D157) -- Alt+j and Alt+k walk the windows, Alt along with 1-9 switches group, a closed
   window's frame is given back, Super+m fills the focused frame's group area with its
@@ -267,45 +264,34 @@ What exists:
   output's first group (D218). The
   configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`, else the first
   `coppice/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in
-  `coppice/config/init.lisp` -- copy it to your home and edit, D190) is *evaluated* Lisp,
-  the way `init.el` is (D141, D183): the sections are macros that record their form, so a file may
-  also define functions, compute a section with `record-section`, add hooks
-  (`*startup-hook*`, `*window-mapped-hook*`, `*focus-changed-hook*` and three more),
-  advise a command, define a command with `(define-command ...)` that a binding may call,
-  or load a plugin and unload it again; `(coppice:reload-config)` re-reads it, SIGHUP
-  reloads it, and an edit on disk is noticed by a one-second poll -- a reload reapplies
-  only the sections that changed, while `--check-config` still reads the file as data with
-  every `#` reader macro disabled and checks it without evaluating anything.  `layout`,
-  `workspace-layout`, `region`, `split`, `group`, `keyboard`, `pointer`, `gaps`, `drag`,
-  `env`, `decoration`, `rule` and `bind` sections are supported, an `(output ...)` block may name
-  its mode and scale, a `(gaps ...)` section is the spacing every layout takes unless it
-  names its own, a `(pointer ...)` section may name the mouse's acceleration, its scrolling
-  direction and whether the keyboard follows the pointer, `(decoration ... :client-side t)`
-  makes the session expect its clients to draw their own decorations, a scrolling layout
-  takes `:extent-presets` and `:default-extent` for its column widths, a binding may name
-  `ScrollUp`, `ScrollDown`, `ScrollLeft` or `ScrollRight` so a modifier and the wheel run a
-  command, `(cursor :size 24 :theme "Adwaita")` draws the pointer at a size and from an
-  X cursor theme's files, a `(drag :modifier :alt)` section moves the press-to-drag gesture
-  off Super, an `(env "GDK_BACKEND" "wayland")` section gives every program the session
-  starts the variables that make a toolkit speak Wayland, and a rule's `:bar` or
-  `:border-width` overrides the chrome one window wears --
-  a region describes a leaf, a split joins two of them into the screen's tree and a group
-  gives one group its own layout, with the tree checked as a whole (D149), an `(output ...)`
-  block gives one output its own tree -- named after the connector a VT session programmed --
-  and an output the file does not name keeps a one-region screen (D162), a rule names a
-  window by its application id or title and says which region, group or floating frame it
-  belongs in (D157), and a binding's
-  action may pass keyword arguments, name a region or a group and step a divider's value, so
-  focus, rotate, split, a group on a named side and the two dividers are keys (D153, D154) --
-  and errors that name the file, line, expected type and a suggested spelling;
-  `--check-config` validates
-  without starting, and `(current-config)` and `(config-schema)` inspect the running image.
-  D141
-  carries the design to an Emacs-like configuration: `init.lisp` evaluated in `coppice-user`,
-  with functions, redefinition, hooks, advice, plugins and an extension API.  The exported
-  query and command functions are the control surface, reachable from a REPL attached to the
-  running image. Reload, hotplug and the eval channel are the next slices
-  (D137-D141, D157).
+  `coppice/config/init.lisp` -- copy it to your home and edit, D190) is Lisp loaded into
+  the image, the way `init.el` is (D141, D183).  There is no schema and no parsing: each
+  component has a setter -- `(set-default-layout :master ...)`, `(define-region "left" ...)`,
+  `(define-key "Super+Return" (launch "kitty"))`, `(set-environment-variables "GDK_BACKEND"
+  "wayland")`, `(set-decoration ...)`, `(add-window-rule ...)`, `(set-pointer ...)`,
+  `(set-keyboard ...)`, `(set-cursor ...)`, `(set-drag-modifier ...)`,
+  `(set-gaps ...)`, `(set-idle-policy ...)`, `(add-layer-rule ...)`,
+  `(configure-output ...)` -- and the file is evaluated, so it may define functions,
+  compute a value, wrap setters in `when` or a loop, add hooks (`*startup-hook*`,
+  `*window-mapped-hook*`, `*focus-changed-hook*` and three more), advise a function,
+  define a command as an ordinary `defun`, or load a plugin and unload it again.
+  Each setter changes the running compositor as it runs: there is no configuration object
+  and no separate apply step.  `(coppice:reload-config)` resets the session to a fresh
+  file's state and evaluates it again, SIGHUP does the same, and an edit on disk is
+  noticed by a one-second poll; a form that signals stops that load, with the changes the
+  forms before it made still in force.  `--check-config` evaluates the file against a
+  throwaway headless compositor, and `(compositor-config-file)` names the file the session
+  is running.  A region describes a leaf, a split joins two of them into the screen's tree
+  (D149), and `(define-region ... :output "DP-1")` gives one output its own tree; an
+  output the file does not name keeps the tree it already had (D162).  A rule names a window by its application id or title and says which
+  region, group or floating frame it belongs in (D157), and a binding's action is ordinary
+  Lisp, so it may pass keyword arguments, name a region or a group and step a divider's
+  value (D153, D154).  A scrolling layout takes `:extent-presets` and `:default-extent`
+  for its column widths, a binding may name `ScrollUp`, `ScrollDown`, `ScrollLeft` or
+  `ScrollRight` so a modifier and the wheel run a command, a rule's `:decoration` plist
+  overrides the chrome one window wears, and `CONFIGURE-OUTPUT` names a screen's mode
+  and scale.  The exported setters, queries and commands are the control surface, reachable
+  from a REPL attached to the running image.
 
 ## What this is
 

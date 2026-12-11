@@ -113,8 +113,7 @@ that crashed on an unanswerable switch request would lose the screen for good."
 
 (defun config-watch-path (compositor)
   "The configuration file COMPOSITOR is running, or NIL when it has none."
-  (let ((config (current-config compositor)))
-    (and config (config-path config))))
+  (compositor-config-file compositor))
 
 (defun reload-config-from-watch (compositor path)
   "Reload COMPOSITOR's configuration from PATH, reporting a failure as a value.
@@ -123,9 +122,7 @@ A file that does not validate must not take the session with it: the error is lo
 the previous configuration stays in force.  Returns true when the new file was applied."
   (handler-case
       (progn
-        (coppice.init:reload-config-for
-         compositor path
-         :known-workspaces (workspace-names (length (workspaces))))
+        (coppice.init:reload-config-for compositor path)
         t)
     (error (condition)
       (srv:log-message :warn "config: ~A was not applied: ~A"
@@ -294,7 +291,7 @@ scanout buffers and its own flip."
          (screen (make-vt-screen :vt-output vt-output :output output)))
     (vt:install-vt-frame-hooks compositor vt-output
                                :state (output-headless output))
-    (install-output-region-tree compositor (compositor-config compositor) output)
+    (install-output-region-tree compositor output)
     (restore-output-windows compositor output)
     (setf (session-screens session)
           (append (session-screens session) (list screen)))
@@ -363,9 +360,7 @@ draw into -- and waits for its own socket instead of taking another screen's."
                ;; An automatic screen followed the card to another socket, so the name
                ;; a configuration and a rule match has to follow it.
                (setf (output-name output) name)
-               (install-output-region-tree compositor
-                                           (compositor-config compositor)
-                                           output))))
+               (install-output-region-tree compositor output))))
           (:unplugged
            (unless (eq screen (first (session-screens session)))
              (setf changed t)
@@ -450,10 +445,11 @@ for the GPU renderer when there is one.
 STATE-FILE is where the current workspaces are remembered and defaults to
 DEFAULT-STATE-FILE; NIL starts a session that writes no state, which is what a test
 wants.  RESTORE-WORKSPACE true starts on the group the state file remembers instead of
-on each output's first group, which is what --restore-workspace asks for (D218).  CONFIG-PATH is the configuration file and defaults to DEFAULT-CONFIG-FILE; a
-missing default file means the built-in defaults, while a named file that does not
-exist or does not validate is an error before any session is created.  NIL starts a
-session with no configuration file at all.
+on each output's first group, which is what --restore-workspace asks for (D218).  CONFIG-PATH is the configuration file and defaults to CONFIG-FILE-FOR-START; a
+missing default file means the built-in defaults.  The session is created first and the
+file is then loaded into it, because the setters change a running compositor; a named
+file that does not exist or that signals is an error and the session is torn down.  NIL
+starts a session with no configuration file at all.
 
 EVAL-SOCKET turns on the eval channel: T takes the default path beside the Wayland
 socket, a string names one, and NIL leaves the channel closed.  EVAL-READ-ONLY refuses
@@ -463,7 +459,9 @@ one form in seconds.
 Signals an error, after tearing down anything it had already opened, when the parent
 is missing, the seat is refused, or the screen cannot be programmed."
   (let* ((state-path (if (eq state-file :default) (default-state-file) state-file))
-         (config (coppice.init:config-for-start config-path workspace-count)))
+         (config-file (cond
+                        ((eq config-path :default) (coppice:config-file-for-start))
+                        (t config-path))))
     (let ((session
            (ecase mode
       (:headless
@@ -602,9 +600,13 @@ is missing, the seat is refused, or the screen cannot be programmed."
                (ignore-errors (srv:close-display (cf:compositor-display compositor))))
              (when seat (ignore-errors (seat:close-session seat)))
              (error condition))))))))
-      (when config
-        (apply-config (session-compositor session) config))
       (setf *session* session)
+      (handler-case
+          (when config-file
+            (coppice.init:load-config (session-compositor session) config-file))
+        (error (condition)
+          (ignore-errors (stop session))
+          (error condition)))
       ;; Startup hooks run once the session can draw and its configuration is in force:
       ;; a hook that maps a window or reads a workspace should see both.
       (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
@@ -709,3 +711,36 @@ twice finds the work already done."
       ;; over; a later session starts with its own titles.
       (ignore-errors (text:clear-cache))))
   session)
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the keyboard
+;;; ---------------------------------------------------------------------------
+
+(defun set-keyboard (&rest options)
+  "Set the keyboard: :rules, :model, :layout, :variant, :options, :repeat-rate,
+:repeat-delay.
+
+The XKB names are the ones a keymap is compiled from, so a German layout is one setting
+rather than two.  :OPTIONS may be a list of XKB options as well as the comma-separated
+string XKB itself takes.  A layout the library refuses is logged and leaves the previous
+keymap working, because a typo in a layout should not cost the keyboard; returns true
+when a keymap was installed."
+  (let* ((compositor (config-compositor))
+         (plist (copy-list options)))
+    (when (config-proper-list-p (getf plist :options))
+      (setf (getf plist :options)
+            (format nil "~{~A~^,~}" (getf plist :options))))
+    (handler-case
+        (let ((keymap (input:compile-keymap
+                       :rules (getf plist :rules)
+                       :model (getf plist :model)
+                       :layout (getf plist :layout)
+                       :variant (getf plist :variant)
+                       :options (getf plist :options))))
+          (cf:install-keymap compositor keymap
+                             :repeat-rate (getf plist :repeat-rate)
+                             :repeat-delay (getf plist :repeat-delay))
+          t)
+      (input:keymap-error (condition)
+        (srv:log-message :warn "config: the keyboard was not installed: ~A" condition)
+        nil))))

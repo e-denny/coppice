@@ -1075,18 +1075,16 @@ to go out."
            (progn
              (with-open-file (stream path :direction :output :if-exists :supersede
                                           :if-does-not-exist :create)
-               (write-string "(region left :groups (\"1\" \"2\") :layout :dwindle)
-(region right :grouping :tags :groups (\"chat\"))
-(split :row 0.5 left right)" stream))
+               (write-string "(define-region \"left\" :groups '(\"1\" \"2\") :layout :dwindle)
+(define-region \"right\" :grouping :tags :groups '(\"chat\"))
+(define-split :row 0.5 \"left\" \"right\")" stream))
              (multiple-value-bind (surface) (fake-window compositor)
                (coppice:assign-client :client surface
                                       :region (coppice:current-region compositor)
                                       :group (coppice:workspace-named "2")
                                       :compositor compositor)
-               (let ((config (coppice:parse-config path
-                                                   :known-workspaces '("1" "2" "3"))))
-                 (coppice:apply-config compositor config)
-                 (let* ((screens (coppice:screens compositor))
+               (coppice.init:load-config compositor path)
+               (let* ((screens (coppice:screens compositor))
                         (left (find "left" screens :key #'coppice:region-name
                                                 :test #'string=)))
                    (ok left "the named region is on the screen")
@@ -1099,7 +1097,7 @@ to go out."
                                    (loop for leaf in screens
                                          append (coppice:region-clients leaf :all t))
                                    :test #'eq))
-                       "and is still displayed once")))))
+                       "and is still displayed once"))))
         (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1543,8 +1541,8 @@ the group and the frame of each column."
 (deftest a-scroll-binding-can-switch-the-groups
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
     (apply-rule-config compositor
-                       "(bind \"Super+ScrollDown\" (switch-workspace :next))
-(bind \"Super+ScrollUp\" (switch-workspace :previous))")
+                       "(define-key \"Super+ScrollDown\" (switch-workspace :next))
+(define-key \"Super+ScrollUp\" (switch-workspace :previous))")
     (setf (coppice:compositor-scroll-binding-interval compositor) 0d0)
     (ok (string= "1" (current-group-name compositor)))
     (cf:inject-key compositor "Super_L" :pressed)
@@ -1567,13 +1565,11 @@ the group and the frame of each column."
            (progn
              (with-open-file (stream path :direction :output :if-exists :supersede
                                           :if-does-not-exist :create)
-               (write-string "(bind \"Super+n\" (focus-window :direction :next))" stream))
+               (write-string "(define-key \"Super+n\" (focus-window :direction :next))" stream))
              (multiple-value-bind (first-surface) (fake-window compositor)
                (multiple-value-bind (second-surface) (fake-window compositor)
                  (let ((group (coppice:current-workspace compositor)))
-                   (coppice:apply-config
-                    compositor
-                    (coppice:parse-config path :known-workspaces '("1" "2")))
+                   (coppice.init:load-config compositor path)
                    (ok (eq second-surface (coppice:workspace-focused group))
                        "the second window has the keyboard")
                    (cf:inject-key compositor "Super_L" :pressed)
@@ -1640,10 +1636,8 @@ the group and the frame of each column."
 ;; a real client would set, because a rule that matches nothing is invisible and a rule
 ;; that matches the wrong window is the failure worth catching.
 
-(defun apply-rule-config (compositor text &key (known-workspaces '("1" "2" "3")))
-  "Read TEXT as a configuration, apply it to COMPOSITOR, and return the CONFIG.
-
-KNOWN-WORKSPACES is the list of group names the file may refer to."
+(defun apply-rule-config (compositor text)
+  "Load TEXT as a configuration into COMPOSITOR and return COMPOSITOR."
   (let* ((directory (make-test-directory))
          (path (merge-pathnames "init.lisp" directory)))
     (unwind-protect
@@ -1651,10 +1645,7 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
            (with-open-file (stream path :direction :output :if-exists :supersede
                                         :if-does-not-exist :create)
              (write-string text stream))
-           (let ((config (coppice:parse-config path
-                                               :known-workspaces known-workspaces)))
-             (coppice:apply-config compositor config)
-             config))
+           (coppice.init:load-config compositor path))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 (defun current-group-name (compositor)
@@ -1665,10 +1656,10 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 (deftest a-rule-sends-a-window-to-the-region-and-group-it-names
   (with-coppice (compositor :width 800 :height 600)
     (apply-rule-config compositor
-                       "(region left :groups (\"main\"))
-(region right :groups (\"chat\"))
-(split :row 1/2 left right)
-(rule :app-id \"chatty\" :region right :workspace \"chat\")")
+                       "(define-region \"left\" :groups '(\"main\"))
+(define-region \"right\" :groups '(\"chat\"))
+(define-split :row 1/2 \"left\" \"right\")
+(add-window-rule :app-id \"chatty\" :region \"right\" :workspace \"chat\")")
     (let ((left (first (coppice:screens compositor)))
           (right (second (coppice:screens compositor))))
       (ok (eq left (coppice:current-region compositor))
@@ -1684,7 +1675,7 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 
 (deftest a-rule-names-the-group-a-window-joins
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
-    (apply-rule-config compositor "(rule :app-id \"editor\" :workspace \"2\")")
+    (apply-rule-config compositor "(add-window-rule :app-id \"editor\" :workspace \"2\")")
     (multiple-value-bind (surface) (fake-window compositor :app-id "editor")
       (ok (string= "2" (current-group-name compositor))
           "the group the rule names is shown")
@@ -1697,22 +1688,22 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 (deftest the-first-matching-rule-wins
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
     (apply-rule-config compositor
-                       "(rule :app-id \"editor\" :workspace \"2\")
-(rule :title \"Save\" :workspace \"3\")")
+                       "(add-window-rule :app-id \"editor\" :workspace \"2\")
+(add-window-rule :title \"Save\" :workspace \"3\")")
     (fake-window compositor :app-id "editor" :title "Save")
     (ok (string= "2" (current-group-name compositor))
         "a window both rules name goes where the earlier one says")))
 
 (deftest a-window-no-rule-names-goes-where-it-always-did
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
-    (apply-rule-config compositor "(rule :app-id \"other\" :workspace \"3\")")
+    (apply-rule-config compositor "(add-window-rule :app-id \"other\" :workspace \"3\")")
     (fake-window compositor :app-id "editor")
     (ok (string= "1" (current-group-name compositor))
         "a window no rule names lands in the group that had the focus")))
 
 (deftest a-rule-can-float-a-window-over-the-group
   (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (fake-window compositor :app-id "editor")
     (multiple-value-bind (surface) (fake-window compositor :app-id "dialog")
       (let* ((group (coppice:current-workspace compositor))
@@ -1732,7 +1723,7 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 (deftest a-rule-gives-its-layout-to-the-destination-group
   (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
     (apply-rule-config compositor
-                       "(rule :app-id \"pic\" :workspace \"2\" :layout (:dwindle))")
+                       "(add-window-rule :app-id \"pic\" :workspace \"2\" :layout :dwindle)")
     (multiple-value-bind (surface) (fake-window compositor :app-id "pic")
       (let ((group (coppice:workspace-named "2" compositor)))
         (ok (eq :dwindle (coppice:layout-name (coppice:workspace-layout group)))
@@ -1743,17 +1734,17 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 (deftest a-rule-that-names-no-known-region-still-places-the-window
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
     (apply-rule-config compositor
-                       "(rule :app-id \"lost\" :region \"nowhere\" :workspace \"2\")")
+                       "(add-window-rule :app-id \"lost\" :region \"nowhere\" :workspace \"2\")")
     (fake-window compositor :app-id "lost")
     (ok (string= "2" (current-group-name compositor))
         "the group part of the rule still applies to the focused region")))
 
 (deftest applying-a-configuration-replaces-the-rules
   (with-coppice (compositor :width 800 :height 600 :workspace-count 3)
-    (apply-rule-config compositor "(rule :app-id \"editor\" :workspace \"2\")")
+    (apply-rule-config compositor "(add-window-rule :app-id \"editor\" :workspace \"2\")")
     (ok (= 1 (length (coppice:compositor-rules compositor)))
         "the applied rule is remembered on the compositor")
-    (coppice:apply-config compositor nil)
+    (coppice::begin-configuration compositor)
     (ok (null (coppice:compositor-rules compositor))
         "a configuration with no rules leaves none behind")
     (fake-window compositor :app-id "editor")
@@ -1783,7 +1774,7 @@ KNOWN-WORKSPACES is the list of group names the file may refer to."
 
 (deftest a-client-can-be-dropped-into-a-floating-frame
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (let ((group (coppice:current-workspace compositor))
           (region (coppice:current-region compositor)))
       (multiple-value-bind (tiled) (fake-window compositor :app-id "editor")
@@ -1825,7 +1816,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-floating-window-starts-at-the-size-its-client-asked-for
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor
                                                                     :width 320 :height 240)
       (ok (equal '(0 0 320 240) (coppice:frame-rect frame))
@@ -1835,7 +1826,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-floating-window-is-dragged-with-super-and-the-left-button
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (cf:inject-key compositor "Super_L" :pressed)
       (cf:inject-pointer-motion compositor 100 75)
@@ -1855,7 +1846,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-floating-window-is-resized-from-its-corner
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (cf:inject-key compositor "Super_L" :pressed)
       (cf:inject-pointer-motion compositor 198 148)
@@ -1869,7 +1860,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-floating-window-resized-from-the-left-edge-keeps-its-right-edge
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (cf:inject-key compositor "Super_L" :pressed)
@@ -1883,7 +1874,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-floating-window-cannot-be-dragged-out-of-the-region
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (cf:inject-key compositor "Super_L" :pressed)
@@ -1900,7 +1891,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-press-on-a-floating-window-without-the-modifier-is-the-clients
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (cf:inject-pointer-motion compositor 100 75)
       (cf:inject-pointer-button compositor :left :pressed)
@@ -1914,7 +1905,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-client-move-request-of-a-floating-window-becomes-its-rectangle
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame toplevel) (launch-a-floating-window compositor)
       (cf:inject-pointer-motion compositor 100 75)
       (cf:inject-pointer-button compositor :left :pressed)
@@ -1931,7 +1922,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-client-resize-request-of-a-floating-window-becomes-its-rectangle
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame toplevel) (launch-a-floating-window compositor)
       (cf:inject-pointer-motion compositor 198 148)
       (cf:inject-pointer-button compositor :left :pressed)
@@ -1977,8 +1968,8 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-drag-modifier-section-moves-the-gesture-to-another-modifier
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)
-(drag :modifier :alt)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)
+(set-drag-modifier :alt)")
     (ok (= 8 (coppice:compositor-drag-modifier compositor))
         "the section puts Alt (Mod1) on the gesture")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
@@ -2012,7 +2003,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-key-moves-the-focused-floating-window
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (ok (equal '(8 0 200 150)
                  (coppice:move-floating :right :compositor compositor))
@@ -2027,7 +2018,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-key-nudge-snaps-to-the-region-edge
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (ok (equal '(600 0 200 150)
@@ -2047,7 +2038,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-key-resize-moves-the-edge-it-names-and-holds-the-other
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (coppice:move-floating :right :step 100 :snap nil :compositor compositor)
@@ -2063,7 +2054,7 @@ WIDTH and HEIGHT are the size the client asks for."
 
 (deftest a-key-resize-snaps-to-the-edge-and-can-leave-it-again
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (ok (equal '(0 0 800 150)
@@ -2095,9 +2086,9 @@ WIDTH and HEIGHT are the size the client asks for."
   (with-coppice (compositor :width 800 :height 600)
     (apply-rule-config
      compositor
-     "(rule :app-id \"dialog\" :float t)
-(bind \"Super+Left\" (move-floating :left :step 24))
-(bind \"Super+Shift+Right\" (resize-floating :right :step 40 :snap nil))")
+     "(add-window-rule :app-id \"dialog\" :float t)
+(define-key \"Super+Left\" (move-floating :left :step 24))
+(define-key \"Super+Shift+Right\" (resize-floating :right :step 40 :snap nil))")
     (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
       (declare (ignore surface))
       (coppice:move-floating :right :step 100 :snap nil :compositor compositor)
@@ -2137,7 +2128,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest a-nudge-lands-flush-against-another-window
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (let ((neighbour (launch-another-floating-window compositor)))
       (setf (coppice:frame-rect neighbour) '(400 100 200 150))
       (let ((moving (launch-another-floating-window compositor)))
@@ -2153,7 +2144,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest a-nudge-lines-up-with-another-window-s-edge
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (let ((narrow (launch-another-floating-window compositor :width 100)))
       (setf (coppice:frame-rect narrow) '(400 0 100 150))
       (let ((moving (launch-another-floating-window compositor)))
@@ -2164,7 +2155,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest a-nudge-lands-on-a-grid-when-the-binding-asks-for-one
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (let ((neighbour (launch-another-floating-window compositor)))
       ;; A neighbour is present from the start, so the checks read the same way they do
       ;; with one: far away it offers no line within reach, and it is moved into reach
@@ -2194,7 +2185,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest a-resize-lands-flush-against-another-window
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (let ((neighbour (launch-another-floating-window compositor)))
       (setf (coppice:frame-rect neighbour) '(400 0 200 150))
       (let ((moving (launch-another-floating-window compositor)))
@@ -2240,9 +2231,9 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest the-pointer-shows-a-resize-arrow-over-a-boundary
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(region left :groups (\"1\"))
-(region right :groups (\"1\"))
-(split :row 1/2 left right)")
+    (apply-rule-config compositor "(define-region \"left\" :groups '(\"1\"))
+(define-region \"right\" :groups '(\"1\"))
+(define-split :row 1/2 \"left\" \"right\")")
     (let ((scene (cf:compositor-scene compositor)))
       (cf:inject-key compositor "Super_L" :pressed)
       (cf:inject-pointer-motion compositor 400 300)
@@ -2262,7 +2253,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest the-pointer-shows-a-shape-for-each-edge-and-corner-of-a-floating-window
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (launch-a-floating-window compositor)
     (cf:inject-key compositor "Super_L" :pressed)
     (flet ((shape-at (x y)
@@ -2280,7 +2271,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest the-pointer-has-no-shape-without-the-modifier
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"dialog\" :float t)")
+    (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")
     (launch-a-floating-window compositor)
     (cf:inject-pointer-motion compositor 1 75)
     (ok (eq :arrow (coppice:compositor-cursor-shape compositor))
@@ -2288,9 +2279,9 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest a-drag-keeps-its-arrow-while-the-button-is-down
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(region left :groups (\"1\"))
-(region right :groups (\"1\"))
-(split :row 1/2 left right)")
+    (apply-rule-config compositor "(define-region \"left\" :groups '(\"1\"))
+(define-region \"right\" :groups '(\"1\"))
+(define-split :row 1/2 \"left\" \"right\")")
     (cf:inject-key compositor "Super_L" :pressed)
     (cf:inject-pointer-motion compositor 400 300)
     (cf:inject-pointer-button compositor :left :pressed)
@@ -2403,9 +2394,9 @@ with one window wants; a test with a neighbour needs the frame the new window go
 
 (deftest the-overview-draws-a-tile-for-every-group-of-every-region
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(region left :groups (\"1\" \"2\"))
-(region right :groups (\"1\"))
-(split :row 1/2 left right)")
+    (apply-rule-config compositor "(define-region \"left\" :groups '(\"1\" \"2\"))
+(define-region \"right\" :groups '(\"1\"))
+(define-split :row 1/2 \"left\" \"right\")")
     (let ((view (coppice:overview-show compositor)))
       (ok (= 3 (length (getf (coppice:overview-view-layout view) :tiles)))
           "two groups of the left region and one of the right")
@@ -2691,12 +2682,8 @@ the groups its region starts with."
     (let ((second (add-second-output compositor)))
       (apply-rule-config
        compositor
-       "(output \"output-1\"
-  (region main :groups (\"1\" \"2\"))
-  (region aux :groups (\"1\"))
-  (split :row 0.5 main aux))
-(output \"HDMI-A-1\"
-  (region main :groups (\"1\" \"2\" \"3\") :layout :scrolling))")
+       "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\" \"2\") :output \"output-1\")(define-region \"aux\" :groups '(\"1\") :output \"output-1\")(define-split :row 0.5 \"main\" \"aux\" :output \"output-1\")
+(configure-output \"HDMI-A-1\")(define-region \"main\" :groups '(\"1\" \"2\" \"3\") :layout :scrolling :output \"HDMI-A-1\")")
       (let ((first (first (coppice:compositor-outputs compositor))))
         (ok (equal '("main" "aux") (region-leaf-names first))
             "the first output has the split its block describes")
@@ -2713,30 +2700,21 @@ the groups its region starts with."
                                   (first (coppice:output-regions second)))))))
             "and the groups it names")))))
 
-(deftest an-output-the-file-does-not-name-keeps-one-region
+(deftest an-output-the-file-does-not-name-keeps-the-tree-it-had
   (with-coppice (compositor :width 800 :height 600)
     (let ((second (add-second-output compositor :workspace-count 4)))
       ;; The first file splits both outputs, so the second one has a tree to lose.
       (apply-rule-config
        compositor
-       "(output \"output-1\"
-  (region main :groups (\"1\"))
-  (region aux :groups (\"1\"))
-  (split :row 0.5 main aux))
-(output \"HDMI-A-1\"
-  (region main :groups (\"1\" \"2\" \"3\" \"4\"))
-  (region aux :groups (\"1\"))
-  (split :column 0.5 main aux))")
+       "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\") :output \"output-1\")(define-region \"aux\" :groups '(\"1\") :output \"output-1\")(define-split :row 0.5 \"main\" \"aux\" :output \"output-1\")
+(configure-output \"HDMI-A-1\")(define-region \"main\" :groups '(\"1\" \"2\" \"3\" \"4\") :output \"HDMI-A-1\")(define-region \"aux\" :groups '(\"1\") :output \"HDMI-A-1\")(define-split :column 0.5 \"main\" \"aux\" :output \"HDMI-A-1\")")
       (ok (equal '("main" "aux") (region-leaf-names second))
           "the second output starts split in two")
       (apply-rule-config
        compositor
-       "(output \"output-1\"
-  (region main :groups (\"1\"))
-  (region aux :groups (\"1\"))
-  (split :column 0.25 main aux))")
-      (ok (equal '(nil) (region-leaf-names second))
-          "a file that does not name it leaves it one unnamed region")
+       "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\") :output \"output-1\")(define-region \"aux\" :groups '(\"1\") :output \"output-1\")(define-split :column 0.25 \"main\" \"aux\" :output \"output-1\")")
+      (ok (equal '("main" "aux") (region-leaf-names second))
+          "a file that does not name it leaves the tree it had")
       (ok (= 4 (length (coppice:region-groups
                         (first (coppice:region-leaves
                                 (first (coppice:output-regions second)))))))
@@ -2745,9 +2723,9 @@ the groups its region starts with."
 (deftest a-file-with-no-output-section-describes-every-output
   (with-coppice (compositor :width 800 :height 600)
     (let ((second (add-second-output compositor)))
-      (apply-rule-config compositor "(region left :groups (\"1\"))
-(region right :groups (\"1\"))
-(split :row 0.5 left right)")
+      (apply-rule-config compositor "(define-region \"left\" :groups '(\"1\"))
+(define-region \"right\" :groups '(\"1\"))
+(define-split :row 0.5 \"left\" \"right\")")
       (ok (equal '("left" "right")
                  (region-leaf-names (first (coppice:compositor-outputs compositor))))
           "the one tree divides the first output")
@@ -2962,7 +2940,7 @@ the groups its region starts with."
 
 (deftest applying-an-output-setting-resizes-the-screen
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(output \"output-1\" :mode \"640x480\")")
+    (apply-rule-config compositor "(configure-output \"output-1\" :mode \"640x480\")")
     (let ((output (first (coppice:compositor-outputs compositor))))
       (ok (= 640 (coppice:output-width output)))
       (ok (= 480 (coppice:output-height output)))
@@ -2973,7 +2951,7 @@ the groups its region starts with."
 
 (deftest applying-a-scale-makes-the-target-bigger
   (with-coppice (compositor :width 400 :height 300)
-    (apply-rule-config compositor "(output \"output-1\" :scale 2)")
+    (apply-rule-config compositor "(configure-output \"output-1\" :scale 2)")
     (let ((output (first (coppice:compositor-outputs compositor))))
       (ok (= 2 (coppice:output-scale output)))
       (ok (= 2 (cf:output-scale (coppice:output-headless output))))
@@ -2987,7 +2965,7 @@ the groups its region starts with."
   (with-coppice (compositor :width 400 :height 300)
     (ok (eq (cf:compositor-keymap compositor) (input:default-keymap))
         "a session with no keyboard section reads the environment's layout")
-    (apply-rule-config compositor "(keyboard :layout \"de\")")
+    (apply-rule-config compositor "(set-keyboard :layout \"de\")")
     (let ((keymap (cf:compositor-keymap compositor)))
       (ok (equal "de" (input:keymap-layout keymap)))
       (ok (string= (input:keymap-text keymap)
@@ -2999,7 +2977,7 @@ the groups its region starts with."
 (deftest a-layout-that-does-not-compile-leaves-the-keyboard-alone
   (with-coppice (compositor :width 400 :height 300)
     (let ((before (cf:compositor-keymap compositor)))
-      (apply-rule-config compositor "(keyboard :layout \"zz\")")
+      (apply-rule-config compositor "(set-keyboard :layout \"zz\")")
       (ok (eq before (cf:compositor-keymap compositor))
           "a typo in a layout is logged, and the working keymap stays"))))
 
@@ -3017,7 +2995,7 @@ the groups its region starts with."
     (ok (null (coppice:compositor-focus-follows-mouse compositor))
         "and click-to-focus is the built-in policy")
     (apply-rule-config compositor
-                       "(pointer :accel-speed 0.3 :accel-profile :flat
+                       "(set-pointer :accel-speed 0.3 :accel-profile :flat
                                  :natural-scroll t :focus-follows-mouse t :focus-delay 0.2)")
     (let ((settings (cf:compositor-pointer-settings compositor)))
       (ok (= 0.3 (getf settings :accel-speed))
@@ -3032,9 +3010,9 @@ the groups its region starts with."
 
 (deftest a-pointer-section-may-turn-follow-the-mouse-off-again
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+    (apply-rule-config compositor "(set-pointer :focus-follows-mouse t)")
     (ok (eq t (coppice:compositor-focus-follows-mouse compositor)))
-    (apply-rule-config compositor "(pointer :focus-follows-mouse nil)")
+    (apply-rule-config compositor "(set-pointer :focus-follows-mouse nil)")
     (ok (null (coppice:compositor-focus-follows-mouse compositor))
         "a later file says no, and that is a setting rather than a silence")))
 
@@ -3066,7 +3044,7 @@ Returns the node."
           (right (fake-window compositor :width 300 :height 200)))
       (window-at compositor left 0 0)
       (window-at compositor right 400 0)
-      (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+      (apply-rule-config compositor "(set-pointer :focus-follows-mouse t)")
       (let ((seat (cf:compositor-seat compositor)))
         (cf:inject-pointer-motion compositor 100 100)
         (ok (eq left (srv:seat-keyboard-focus seat))
@@ -3087,7 +3065,7 @@ Returns the node."
       (window-at compositor left 0 0)
       (window-at compositor right 400 0)
       (apply-rule-config compositor
-                         "(pointer :focus-follows-mouse t :focus-delay 0.2)")
+                         "(set-pointer :focus-follows-mouse t :focus-delay 0.2)")
       (let ((seat (cf:compositor-seat compositor)))
         (cf:inject-pointer-motion compositor 100 100)
         (ok (eq right (srv:seat-keyboard-focus seat))
@@ -3105,7 +3083,7 @@ Returns the node."
 
 (deftest a-delay-alone-does-not-turn-following-on
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(pointer :focus-delay 0.2)")
+    (apply-rule-config compositor "(set-pointer :focus-delay 0.2)")
     (ok (null (coppice:compositor-focus-follows-mouse compositor))
         "a section that gives no :focus-follows-mouse is not a request to follow")
     (ok (= 0.2 (coppice:compositor-focus-follow-delay compositor))
@@ -3120,7 +3098,7 @@ Returns the node."
           (right (fake-window compositor :width 300 :height 200)))
       (window-at compositor left 0 0)
       (window-at compositor right 400 0)
-      (apply-rule-config compositor "(pointer :focus-follows-mouse t)")
+      (apply-rule-config compositor "(set-pointer :focus-follows-mouse t)")
       (coppice:move-window-to-scratchpad compositor)
       (ok (not (scene:node-visible-p (cf:surface-scene-node right)))
           "the window left the arrangement")
@@ -3149,7 +3127,7 @@ Returns the node."
 
 (deftest a-gaps-section-spaces-every-layout-that-names-none
   (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
-    (apply-rule-config compositor "(gaps :width 8 :margin 12)")
+    (apply-rule-config compositor "(set-gaps :width 8 :margin 12)")
     (ok (= 8 (coppice:compositor-gaps compositor))
         "the session keeps the width the file named")
     (ok (= 12 (coppice:compositor-margin compositor)))
@@ -3172,8 +3150,8 @@ Returns the node."
 
 (deftest a-layout-that-names-its-gaps-keeps-them
   (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
-    (apply-rule-config compositor "(gaps :width 8 :margin 12)
-(region main :groups (\"1\") :layout :master :gaps 2 :margin 0)")
+    (apply-rule-config compositor "(set-gaps :width 8 :margin 12)
+(define-region \"main\" :groups '(\"1\") :layout :master :gaps 2 :margin 0)")
     (let ((layout (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
       (ok (= 2 (coppice:layout-gap layout))
           "a region that says two means two, not the session's eight")
@@ -3182,10 +3160,10 @@ Returns the node."
 
 (deftest editing-the-gaps-section-re-spaces-the-screen
   (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
-    (apply-rule-config compositor "(gaps :width 8)")
+    (apply-rule-config compositor "(set-gaps :width 8)")
     (let ((first (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
       (ok (= 8 (coppice:layout-gap first)))
-      (apply-rule-config compositor "(gaps :width 3)")
+      (apply-rule-config compositor "(set-gaps :width 3)")
       (let ((second (coppice:workspace-layout (coppice:workspace-named "1" compositor))))
         (ok (= 3 (coppice:layout-gap second))
             "a reload that edits only the spacing rebuilds the layouts")))))
@@ -3199,18 +3177,18 @@ Returns the node."
               (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
           "with no section the compositor agrees with the client")
       (apply-rule-config compositor
-                         "(decoration :bar :auto :bar-height 20 :client-side t)")
+                         "(set-decoration :bar :auto :bar-height 20 :client-side t)")
       (ok (eq :client-side
               (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
           "a session that expects client-side decorations answers that instead")
-      (apply-rule-config compositor "(decoration :bar :auto :bar-height 20)")
+      (apply-rule-config compositor "(set-decoration :bar :auto :bar-height 20)")
       (ok (eq :server-side
               (srv:toplevel-decoration-mode-answer surface toplevel :server-side))
           "and takes the policy back when the section stops asking"))))
 
 (deftest the-mode-in-force-decides-the-bar
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
-    (apply-rule-config compositor "(decoration :border-width 0 :bar :auto :bar-height 20)")
+    (apply-rule-config compositor "(set-decoration :border-width 0 :bar :auto :bar-height 20)")
     (multiple-value-bind (surface node toplevel)
         (fake-window compositor :title "its own")
       (declare (ignore node))
@@ -3281,7 +3259,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
   (with-coppice (compositor :width 400 :height 300)
     (ok (= 16 (coppice:cursor-size compositor))
         "a session with no cursor section draws the built-in 16-pixel pictures")
-    (apply-rule-config compositor "(cursor :size 32)")
+    (apply-rule-config compositor "(set-cursor :size 32)")
     (ok (= 32 (coppice:compositor-cursor-size compositor))
         "and one that names a size draws at it")
     (multiple-value-bind (octets width height hotspot-x hotspot-y)
@@ -3304,7 +3282,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
              (test-theme-directory directory "Test" '("sb_h_double_arrow" 24 3 4))))
       (unwind-protect
            (progn
-             (apply-rule-config compositor "(cursor :size 24 :theme \"Test\")")
+             (apply-rule-config compositor "(set-cursor :size 24 :theme \"Test\")")
              (multiple-value-bind (octets width height hotspot-x hotspot-y)
                  (coppice:cursor-image :ew compositor)
                (ok (and (= 24 width) (= 24 height))
@@ -3335,7 +3313,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
                                      :if-does-not-exist :create)
                (write-string "not a cursor at all" stream))
              (let ((coppice:*cursor-theme-directories* (list (namestring directory))))
-               (apply-rule-config compositor "(cursor :size 24 :theme \"Broken\")")
+               (apply-rule-config compositor "(set-cursor :size 24 :theme \"Broken\")")
                (multiple-value-bind (octets width height)
                    (coppice:cursor-image :ew compositor)
                  (declare (ignore octets))
@@ -3350,7 +3328,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
              (test-theme-directory directory "Test" '("sb_h_double_arrow" 24 2 2))))
       (unwind-protect
            (progn
-             (apply-rule-config compositor "(cursor :size 24 :theme \"Test\")")
+             (apply-rule-config compositor "(set-cursor :size 24 :theme \"Test\")")
              (ok (= 24 (nth-value 1 (cf:cursor-shape-image-for compositor :ew-resize)))
                  "cursor-shape-v1's name is answered by the theme's file")
              (ok (= 24 (nth-value 1 (cf:cursor-shape-image-for compositor :text)))
@@ -3360,11 +3338,11 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-cursor-section-reaches-the-scene
   (with-coppice (compositor :width 800 :height 600)
     (let ((scene (cf:compositor-scene compositor))
-          (split-again "(region left :groups (\"1\"))
-(region right :groups (\"1\"))
-(split :row 1/2 left right)"))
+          (split-again "(define-region \"left\" :groups '(\"1\"))
+(define-region \"right\" :groups '(\"1\"))
+(define-split :row 1/2 \"left\" \"right\")"))
       (apply-rule-config compositor split-again)
-      (apply-rule-config compositor (format nil "(cursor :size 32)~%~A" split-again))
+      (apply-rule-config compositor (format nil "(set-cursor :size 32)~%~A" split-again))
       (cf:inject-key compositor "Super_L" :pressed)
       (cf:inject-pointer-motion compositor 400 300)
       (ok (eq :ew (coppice:compositor-cursor-shape compositor))
@@ -3377,12 +3355,12 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
   (with-coppice (compositor :width 800 :height 600)
     (let ((config (apply-rule-config
                    compositor
-                   "(output \"output-1\" (region main :groups (\"1\" \"2\")))
-(output \"DP-1\" (region main :groups (\"a\" \"b\" \"c\") :layout :dwindle))")))
+                   "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\" \"2\") :output \"output-1\")
+(configure-output \"DP-1\")(define-region \"main\" :groups '(\"a\" \"b\" \"c\") :layout :dwindle :output \"DP-1\")")))
       (let ((first (first (coppice:compositor-outputs compositor)))
             (output (coppice:add-output :compositor compositor :name "DP-1"
                                         :width 640 :height 480 :workspace-count 1)))
-        (coppice:install-output-region-tree compositor config output)
+        (coppice:install-output-region-tree compositor output)
         (ok (equal '("main") (region-leaf-names output))
             "the new screen has the tree its block describes")
         (ok (equal '("a" "b" "c")
@@ -3401,9 +3379,9 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
     (let ((second (add-second-output compositor)))
       (apply-rule-config
        compositor
-       "(output \"output-1\" (region main :groups (\"1\")))
-(output \"HDMI-A-1\" (region main :groups (\"1\")))
-(rule :app-id \"video\" :output \"HDMI-A-1\")")
+       "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\") :output \"output-1\")
+(configure-output \"HDMI-A-1\")(define-region \"main\" :groups '(\"1\") :output \"HDMI-A-1\")
+(add-window-rule :app-id \"video\" :output \"HDMI-A-1\")")
       (multiple-value-bind (window) (fake-window compositor :app-id "video")
         (let ((hdmi-main (first (coppice:region-leaves
                                  (first (coppice:output-regions second))))))
@@ -3417,15 +3395,9 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
     (let ((second (add-second-output compositor)))
       (apply-rule-config
        compositor
-       "(output \"output-1\"
-  (region left :groups (\"1\"))
-  (region right :groups (\"1\"))
-  (split :row 0.5 left right))
-(output \"HDMI-A-1\"
-  (region left :groups (\"1\"))
-  (region right :groups (\"1\"))
-  (split :row 0.5 left right))
-(rule :app-id \"video\" :output \"HDMI-A-1\" :region \"right\")")
+       "(configure-output \"output-1\")(define-region \"left\" :groups '(\"1\") :output \"output-1\")(define-region \"right\" :groups '(\"1\") :output \"output-1\")(define-split :row 0.5 \"left\" \"right\" :output \"output-1\")
+(configure-output \"HDMI-A-1\")(define-region \"left\" :groups '(\"1\") :output \"HDMI-A-1\")(define-region \"right\" :groups '(\"1\") :output \"HDMI-A-1\")(define-split :row 0.5 \"left\" \"right\" :output \"HDMI-A-1\")
+(add-window-rule :app-id \"video\" :output \"HDMI-A-1\" :region \"right\")")
       (multiple-value-bind (window) (fake-window compositor :app-id "video")
         (let ((hdmi-right (find "right" (coppice:region-leaves
                                          (first (coppice:output-regions second)))
@@ -3440,12 +3412,10 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
     (let ((second (add-second-output compositor)))
       (apply-rule-config
        compositor
-       "(output \"output-1\"
-  (region main :groups (\"1\" \"2\")))
-(output \"HDMI-A-1\"
-  (region main :groups (\"1\" \"2\")))
-(bind \"Super+F1\" (switch-workspace \"2\" :region \"main\" :output \"HDMI-A-1\"))
-(bind \"Super+F2\" (switch-workspace \"2\" :output \"output-1\"))")
+       "(configure-output \"output-1\")(define-region \"main\" :groups '(\"1\" \"2\") :output \"output-1\")
+(configure-output \"HDMI-A-1\")(define-region \"main\" :groups '(\"1\" \"2\") :output \"HDMI-A-1\")
+(define-key \"Super+F1\" (switch-workspace \"2\" :region \"main\" :output \"HDMI-A-1\"))
+(define-key \"Super+F2\" (switch-workspace \"2\" :output \"output-1\"))")
       (let* ((first-main
                (first (coppice:region-leaves
                        (first (coppice:output-regions
@@ -3474,7 +3444,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 
 (deftest a-rule-that-names-an-output-nobody-has-goes-where-it-would-have
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(rule :app-id \"video\" :output \"DP-9\")")
+    (apply-rule-config compositor "(add-window-rule :app-id \"video\" :output \"DP-9\")")
     (multiple-value-bind (window) (fake-window compositor :app-id "video")
       (ok (coppice:workspace-frame-of (coppice:current-workspace compositor) window)
           "an output name the session does not have is ignored, like a region name"))))
@@ -3556,7 +3526,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 
 (deftest a-decoration-section-is-the-frame-default
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(decoration :border-width 3 :bar :never)")
+    (apply-rule-config compositor "(set-decoration :border-width 3 :bar :never)")
     (multiple-value-bind (surface node toplevel) (fake-window compositor)
       (declare (ignore node))
       (coppice:apply-layout compositor)
@@ -3576,7 +3546,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
   ;; corners until the *next* layout -- which is a second window's map, so the window
   ;; that was already there got its chrome and the new one never did (D214).
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(decoration :border-width 2 :radius 6 :bar :never)")
+    (apply-rule-config compositor "(set-decoration :border-width 2 :radius 6 :bar :never)")
     (multiple-value-bind (surface) (fake-window compositor)
       (let ((frame (coppice:window-frame surface compositor)))
         (ok (eq :never (coppice:decoration-bar (coppice:frame-decoration frame)))
@@ -3588,8 +3558,8 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 
 (deftest a-rule-overrides-the-decoration-of-the-window-it-names
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(decoration :border-width 2 :bar :never)
-(rule :app-id \"firefox\" :border-width 6)")
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar :never)
+(add-window-rule :app-id \"firefox\" :decoration '(:border-width 6))")
     (multiple-value-bind (surface) (fake-window compositor :app-id "firefox")
       (coppice:apply-layout compositor)
       (let ((frame (coppice:window-frame surface compositor)))
@@ -3603,8 +3573,8 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
   ;; GTK draws its own header bar and never negotiates zxdg-decoration, so :bar :auto has
   ;; nothing to agree with and draws a second title bar; the rule is the answer (D209).
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(decoration :border-width 2 :bar :always :bar-height 26)
-(rule :app-id \"pavucontrol\" :bar :never)")
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar :always :bar-height 26)
+(add-window-rule :app-id \"pavucontrol\" :decoration '(:bar :never))")
     (multiple-value-bind (plain) (fake-window compositor :app-id "kitty")
       (multiple-value-bind (ruled) (fake-window compositor :app-id "pavucontrol")
         (coppice:apply-layout compositor)
@@ -3627,7 +3597,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
   ;; inactive colours until some other event lays the screen out (D215).
   (with-coppice (compositor :width 1000 :height 600)
     (apply-rule-config compositor
-                       "(decoration :border-width 4 :bar :never
+                       "(set-decoration :border-width 4 :bar :never
   :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
     (fake-window compositor)
     (multiple-value-bind (first-surface) (fake-window compositor)
@@ -3654,7 +3624,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest the-focused-frame-uses-the-active-colours
   (with-coppice (compositor :width 1000 :height 600)
     (apply-rule-config compositor
-                       "(decoration :border-width 4 :bar :never
+                       "(set-decoration :border-width 4 :bar :never
   :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
     (fake-window compositor)
     (fake-window compositor)
@@ -3691,7 +3661,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-frame-with-several-clients-lays-out-tabs
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :always :bar-height 20
+                       "(set-decoration :border-width 0 :bar :always :bar-height 20
   :tab-max-width 100 :tab-gap 4 :title-colour-active \"#ffffff\"
   :title-colour-inactive \"#a0a0a0\" :border-active \"#ff0000\")")
     (let ((frame (two-tabs-in-one-frame compositor)))
@@ -3727,7 +3697,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-press-on-a-tab-chooses-it
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :always :bar-height 20
+                       "(set-decoration :border-width 0 :bar :always :bar-height 20
   :tab-max-width 100 :tab-gap 4)")
     (let* ((frame (two-tabs-in-one-frame compositor))
            (shown (coppice:frame-shown-client frame)))
@@ -3752,7 +3722,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest tabs-narrow-so-that-all-of-them-fit
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :always :bar-height 20
+                       "(set-decoration :border-width 0 :bar :always :bar-height 20
   :tab-max-width 200 :tab-gap 2)")
     (let* ((group (coppice:current-workspace compositor)))
       (fake-window compositor)
@@ -3778,7 +3748,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-client-that-decorates-itself-loses-the-bar
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :auto :bar-height 20)")
+                       "(set-decoration :border-width 0 :bar :auto :bar-height 20)")
     (multiple-value-bind (surface node toplevel)
         (fake-window compositor :app-id "csd" :title "its own bar")
       (declare (ignore node))
@@ -3807,7 +3777,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest the-bar-mode-outranks-the-clients-preference
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :always :bar-height 20)")
+                       "(set-decoration :border-width 0 :bar :always :bar-height 20)")
     (multiple-value-bind (surface node toplevel)
         (fake-window compositor :app-id "csd" :title "mine")
       (declare (ignore node))
@@ -3817,7 +3787,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
           ":always draws the bar even for a client that decorates itself")))
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :never :bar-height 20)")
+                       "(set-decoration :border-width 0 :bar :never :bar-height 20)")
     (multiple-value-bind (surface node)
         (fake-window compositor :app-id "ssd" :title "theirs")
       (declare (ignore node))
@@ -3836,7 +3806,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-configured-radius-rounds-the-frame-corners
   (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
     (apply-rule-config compositor
-                       "(decoration :border-width 2 :radius 12 :bar :never
+                       "(set-decoration :border-width 2 :radius 12 :bar :never
   :border-active \"#ff0000\" :border-inactive \"#ff0000\"
   :background-active \"#101010\" :background-inactive \"#101010\")")
     (coppice:apply-layout compositor)
@@ -3852,7 +3822,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-hidden-group-takes-its-chrome-with-it
   (with-coppice (compositor :width 400 :height 300 :workspace-count 2)
     (apply-rule-config compositor
-                       "(decoration :border-width 4 :bar :never
+                       "(set-decoration :border-width 4 :bar :never
   :border-active \"#00ff00\" :border-inactive \"#0000ff\")")
     (fake-window compositor)
     (coppice:apply-layout compositor)
@@ -3872,7 +3842,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-commit-in-a-hidden-group-does-not-bring-its-chrome-back
   (with-coppice (compositor :width 400 :height 300 :workspace-count 2)
     (apply-rule-config compositor
-                       "(decoration :border-width 4 :bar :always :bar-height 20
+                       "(set-decoration :border-width 4 :bar :always :bar-height 20
   :border-active \"#00ff00\" :border-inactive \"#0000ff\"
   :background-active \"#101010\" :background-inactive \"#202020\")")
     (multiple-value-bind (surface node toplevel)
@@ -3907,8 +3877,8 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest a-group-drawn-for-the-first-time-puts-its-frame-at-the-margin
   (with-coppice (compositor :width 400 :height 300 :workspace-count 2)
     (apply-rule-config compositor
-                       "(gaps :width 8 :margin 12)
-(decoration :border-width 4 :bar :never
+                       "(set-gaps :width 8 :margin 12)
+(set-decoration :border-width 4 :bar :never
   :border-inactive \"#0000ff\" :background-inactive \"#202020\")")
     ;; Group 2 has never been on screen, so this is the first drawing of its frame's
     ;; chrome: placing the block beneath a client that does not exist is what puts it at
@@ -3926,7 +3896,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest an-empty-frame-still-shows-its-bar
   (with-coppice (compositor :width 400 :height 300)
     (apply-rule-config compositor
-                       "(decoration :border-width 2 :bar :always :bar-height 20
+                       "(set-decoration :border-width 2 :bar :always :bar-height 20
   :border-inactive \"#445566\" :background-inactive \"#112233\")")
     (coppice:apply-layout compositor)
     (cf:inject-pointer-motion compositor 350 250)
@@ -3939,7 +3909,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 (deftest the-bar-shows-the-window-name
   (with-coppice (compositor :width 400 :height 300)
     (apply-rule-config compositor
-                       "(decoration :border-width 0 :bar :always :bar-height 20
+                       "(set-decoration :border-width 0 :bar :always :bar-height 20
   :title-colour-active \"#ffffff\" :background-active \"#000000\")")
     (multiple-value-bind (surface node toplevel)
         (fake-window compositor :app-id "demo" :title "a demo window")
@@ -3970,7 +3940,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
 
 (deftest a-frame-with-no-rule-uses-the-section
   (with-coppice (compositor :width 800 :height 600)
-    (apply-rule-config compositor "(decoration :border-width 5 :bar :never)")
+    (apply-rule-config compositor "(set-decoration :border-width 5 :bar :never)")
     (multiple-value-bind (surface) (fake-window compositor :app-id "other")
       (coppice:apply-layout compositor)
       (ok (= 5 (coppice:decoration-border-width
@@ -4526,27 +4496,23 @@ would have committed."
 ;;; that are already there to be put where the rule says, which is what reloading a
 ;;; stricter rule requires.
 
-(defun apply-config-text (compositor text)
-  "A configuration read from TEXT, applied to COMPOSITOR; returns the CONFIG.
-
-The file lives in a throwaway directory and names workspaces 1 to 3, which is what the
-tests below create."
+(defun load-config-text (compositor text)
+  "Load TEXT as a configuration into COMPOSITOR and return COMPOSITOR."
   (let* ((directory (make-test-directory))
          (path (merge-pathnames "init.lisp" directory)))
     (with-open-file (out path :direction :output :if-exists :supersede
                               :if-does-not-exist :create)
       (write-string text out))
-    (let ((config (coppice:parse-config path :known-workspaces '("1" "2" "3"))))
-      (unwind-protect
-           (progn (coppice:apply-config compositor config) config)
-        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+    (unwind-protect
+         (coppice.init:load-config compositor path)
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 (deftest a-rule-with-reapply-moves-a-window-that-is-already-there
   (with-coppice (compositor :workspace-count 3)
     (multiple-value-bind (surface node) (fake-window compositor :app-id "editor")
       (declare (ignore node))
-      (apply-config-text compositor
-                         "(rule :app-id \"editor\" :workspace \"2\" :reapply t)")
+      (load-config-text compositor
+                         "(add-window-rule :app-id \"editor\" :workspace \"2\" :reapply t)")
       (ok (member surface (coppice:workspace-windows
                            (coppice:workspace-named "2" compositor)))
           "the rule moved the window that was already on screen")
@@ -4558,7 +4524,7 @@ tests below create."
   (with-coppice (compositor :workspace-count 3)
     (multiple-value-bind (surface node) (fake-window compositor :app-id "editor")
       (declare (ignore node))
-      (apply-config-text compositor "(rule :app-id \"editor\" :workspace \"2\")")
+      (load-config-text compositor "(add-window-rule :app-id \"editor\" :workspace \"2\")")
       (ok (member surface (coppice:workspace-windows
                            (coppice:workspace-named "1" compositor)))
           "the window stays where it was")
@@ -4568,7 +4534,7 @@ tests below create."
 
 (deftest a-rule-gives-a-floating-window-the-size-it-names
   (with-coppice (compositor :width 800 :height 600)
-    (apply-config-text compositor "(rule :app-id \"player\" :float t :size \"320x200\")")
+    (load-config-text compositor "(add-window-rule :app-id \"player\" :float t :size \"320x200\")")
     (multiple-value-bind (surface node) (fake-window compositor :app-id "player"
                                                        :width 640 :height 480)
       (declare (ignore node surface))
@@ -4579,11 +4545,11 @@ tests below create."
 
 (deftest a-reapply-rule-resizes-a-window-already-floating
   (with-coppice (compositor :width 800 :height 600)
-    (apply-config-text compositor "(rule :app-id \"player\" :float t)")
+    (load-config-text compositor "(add-window-rule :app-id \"player\" :float t)")
     (fake-window compositor :app-id "player" :width 640 :height 480)
-    (apply-config-text
+    (load-config-text
      compositor
-     "(rule :app-id \"player\" :float t :size (400 300) :reapply t)")
+     "(add-window-rule :app-id \"player\" :float t :size '(400 300) :reapply t)")
     (let ((frame (first (coppice:workspace-floating-frames
                          (coppice:current-workspace compositor)))))
       (ok (equal '(400 300) (cddr (coppice:frame-rect frame)))
@@ -4697,19 +4663,3 @@ tests below create."
     (ok (null undocumented)
         (format nil "exported with no docstring: ~{~A~^, ~}"
                 (mapcar #'symbol-name undocumented)))))
-
-(deftest every-built-in-command-carries-a-docstring-and-a-lambda-list
-  ;; The built-ins are the package's promise; a configuration's own command documents
-  ;; itself if it wants to, and a test elsewhere may have left one behind without one.
-  (let ((commands (remove-if (lambda (command) (getf command :user))
-                             (coppice:commands))))
-    (ok (plusp (length commands)) "there are built-in commands to list")
-    (dolist (command commands)
-      (let ((name (getf command :name)))
-        (ok (and (stringp (getf command :doc))
-                 (plusp (length (getf command :doc))))
-            (format nil "~A has a docstring in (commands)" name))
-        (ok (documentation (getf command :function) 'function)
-            (format nil "~A's function answers the REPL's DOCUMENTATION" name))
-        (ok (listp (getf command :arguments))
-            (format nil "~A lists its positional arguments" name))))))

@@ -12,7 +12,7 @@
 ;;;;
 ;;;; A DECORATION is the set of values that say how: widths and radii, the colours of an
 ;;;; active and an inactive frame, and the bar's height, font and colours.  The values
-;;;; come from the configuration's (decoration ...) section, which a (rule ...) may
+;;;; come from SET-DECORATION, which a rule's :decoration plist may
 ;;;; override per window.  A frame resolves its decoration from the client it is showing,
 ;;;; so a tab group wears the decoration of its shown tab, and drawing reads the frame.
 ;;;;
@@ -136,7 +136,7 @@ TAB-MAX-WIDTH and TAB-GAP are the widths a tab strip uses, and BAR-POSITION is :
 (defun make-decoration (&rest plist)
   "A DECORATION with every value, those in PLIST replacing the defaults.
 
-PLIST is keyword/value pairs, the same keys a (decoration ...) section takes; the
+PLIST is keyword/value pairs, the same keys SET-DECORATION takes; the
 configuration has already checked them, so this only fills in what it was not told.
 Returns the decoration."
   (apply #'%make-decoration plist))
@@ -144,7 +144,7 @@ Returns the decoration."
 (defun decoration-plist (decoration)
   "DECORATION as a property list of the values a configuration may set.
 
-The keys are the configuration's own, so a decoration and a (decoration ...) section
+The keys are the configuration's own, so a decoration and SET-DECORATION
 say the same things in the same order; that is what lets a rule's overrides be merged
 into a base without a second vocabulary.  Returns the list."
   (list :border-width (decoration-border-width decoration)
@@ -165,7 +165,7 @@ into a base without a second vocabulary.  Returns the list."
 (defun decoration-over (base overrides)
   "The decoration BASE is, with every key in OVERRIDES replaced by its value.
 
-OVERRIDES is a property list as a (rule ...) section writes it, so a rule that names
+OVERRIDES is a property list as a rule's :decoration writes it, so a rule that names
 one key changes that key and leaves the rest of the frame's chrome as the (decoration
 ...) section or the built-in default said.  Returns a new DECORATION."
   (apply #'make-decoration
@@ -636,3 +636,25 @@ been drawn.  Returns FRAME."
                                :active (frame-decoration-nodes-active nodes)
                                :visible (frame-decoration-nodes-visible nodes))))
     frame))
+
+;;; ---------------------------------------------------------------------------
+;;; Configuring the chrome
+;;; ---------------------------------------------------------------------------
+
+(defun set-decoration (&rest options)
+  "Set the chrome every frame starts from and return the plist it used.
+
+OPTIONS are the keys MAKE-DECORATION takes -- :border-width, :radius, colours such as
+\"#4c7899\", :bar, :bar-height and the rest -- and :client-side asks the session to
+expect its clients to draw their own decorations.  A colour string is converted to the
+renderer's premultiplied value here."
+  (let* ((compositor (config-compositor))
+         (client-side (getf options :client-side))
+         (plist (config-decoration-plist
+                 (plist-without-keys options '(:client-side)))))
+    (setf (compositor-decoration compositor) (apply #'make-decoration plist)
+          (compositor-client-side-decorations compositor) (and client-side t))
+    (answer-decoration-modes compositor)
+    (sync-decorations compositor)
+    (apply-layout compositor)
+    plist))
