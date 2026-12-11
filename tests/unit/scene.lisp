@@ -137,6 +137,21 @@ Returns the surface."
       (declare (ignore x y))
       (ok (null node) "hidden means not there"))))
 
+(deftest a-node-that-is-not-hit-testable-is-passed-through
+  ;; A compositor's own chrome is drawn but is not a thing to click: a frame's border
+  ;; drawn above its client must not swallow the press meant for the window.
+  (let* ((scene (scene:make-scene 100 100))
+         (surface (surface-with-buffer :width 40 :height 40))
+         (window (scene:scene-add-node scene (scene:make-buffer-node surface)
+                                       :x 10 :y 10))
+         (chrome (scene:scene-add-node scene (scene:make-rect-node 60 60 #x80000000)
+                                       :x 5 :y 5)))
+    (ok (eq chrome (scene:scene-hit-test scene 20 20))
+        "the node on top takes the point")
+    (setf (scene:node-hit-test-p chrome) nil)
+    (ok (eq window (scene:scene-hit-test scene 20 20))
+        "a node that is not hit-testable is passed through to the window behind it")))
+
 (deftest a-buffer-node-is-exactly-its-buffer
   (let* ((scene (scene:make-scene 50 50))
          (surface (fake-surface :width 10 :height 6 :mapped-p t))
@@ -1164,6 +1179,51 @@ COMPOSITOR supplies the scene.  Returns (values surface node)."
            (item (find node items :key #'scene:draw-item-node)))
       (ok (equal (list (list 0 0 20 20)) (scene:draw-item-damage item))
           "damage that starts outside the surface keeps only the part inside it"))))
+
+(deftest a-buffer-node-is-drawn-through-its-clip
+  ;; A compositor that draws a window's chrome clips the client's buffer to the window
+  ;; geometry the client declared, so the shadow a client-side decoration paints around
+  ;; it is not drawn over the frame's border.
+  (let* ((scene (scene:make-scene 100 100))
+         (surface (surface-with-buffer :width 100 :height 100))
+         (node (scene:scene-add-node scene (scene:make-buffer-node surface))))
+    (setf (scene:buffer-node-clip node) (list 10 10 40 40))
+    (let* ((items (scene:scene-draw-list scene))
+           (clip (nth (position node items :key #'scene:draw-item-node)
+                      (scene::scene-clip-regions scene items nil))))
+      (ok (region-covers-p clip 30 30) "a pixel inside the clip is drawn")
+      (ok (not (region-covers-p clip 5 5)) "one outside it is not"))))
+
+(deftest a-clipped-buffer-hides-only-what-it-draws
+  ;; What a clipped buffer does not draw, it cannot hide: the background is needed
+  ;; outside the clip, and an item above would otherwise be culled there.
+  (let* ((scene (scene:make-scene 100 100))
+         (surface (surface-with-buffer :width 100 :height 100))
+         (node (scene:scene-add-node scene (scene:make-buffer-node surface))))
+    (setf (srv:surface-opaque-region surface) (list (list 0 0 100 100))
+          (scene:buffer-node-clip node) (list 10 10 40 40))
+    (let ((region (scene:scene-background-region
+                   scene (scene:scene-draw-list scene) nil)))
+      (ok (not (region-covers-p region 30 30))
+          "inside the clip the client covers the background")
+      (ok (region-covers-p region 60 60)
+          "outside it the background shows, because nothing is drawn there"))))
+
+(deftest a-node-can-be-placed-above-a-sibling
+  ;; A frame's border is drawn *over* its client so the border's rounded corners win
+  ;; against the client's square ones; a bar or background stays beneath it.
+  (let* ((scene (scene:make-scene 100 100))
+         (first (scene:scene-add-node scene (scene:make-rect-node 10 10 #xFF000000)))
+         (second (scene:scene-add-node scene (scene:make-rect-node 10 10 #xFF000000)))
+         (third (scene:scene-add-node scene (scene:make-rect-node 10 10 #xFF000000))))
+    (ok (equal (list first second third) (scene:node-children (scene:scene-root scene)))
+        "the nodes start in the order they were added")
+    (scene:scene-place-node-above scene first :above second)
+    (ok (equal (list second first third) (scene:node-children (scene:scene-root scene)))
+        "a node placed above a sibling follows it and keeps the rest in order")
+    (scene:scene-place-node-above scene first)
+    (ok (equal (list second third first) (scene:node-children (scene:scene-root scene)))
+        "with no anchor it goes on top")))
 
 (deftest an-invisible-node-does-not-take-the-items-before-it-with-it
   ;; A hidden window sits in the middle of a group: the items before it are still

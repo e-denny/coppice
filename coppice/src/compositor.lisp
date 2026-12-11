@@ -1923,11 +1923,13 @@ group, layout or floating placement (PLACE-NEW-WINDOW).  Returns its scene node.
                              :key #'output-headless))))
       (when output (setf (focused-output compositor) output)))
     (when (current-region compositor)
+      ;; Raised first: placement syncs the frame's chrome, and the border is drawn above
+      ;; the client, so a raise afterwards would leave the border behind it.
+      (let ((shown (scene-node surface)))
+        (when shown (cf:raise-window-with-popups compositor shown)))
       (place-new-window compositor surface)
       (let ((shown (scene-node surface)))
-        (when shown
-          (setf (scene:node-visible-p shown) t)
-          (cf:raise-window-with-popups compositor shown)))
+        (when shown (setf (scene:node-visible-p shown) t)))
       (cf:request-frame compositor))
     node))
 

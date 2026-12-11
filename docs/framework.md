@@ -488,8 +488,18 @@ node has a position in its parent's space, a visibility flag and a parent.
   and a roleless surface given a node puts it at the output's origin for good (D40).
 - **Stacking** is the order nodes were placed in, not the order they committed in: committing
   is not raising (D31.3). `scene:node-raised` is the call a click-to-raise policy makes, and
-  `scene:scene-place-node-below` puts a node directly beneath a sibling — how a frame's border
-  and bar are drawn under the client they belong to rather than over it.
+  `scene:scene-place-node-below` and `scene:scene-place-node-above` put a node directly beneath
+  or above a sibling. Coppice draws a frame's background and bar beneath the client they belong
+  to and its border above it, so the border's rounded corners are not covered by the client's
+  square ones (D224). A node whose `node-hit-test-p` is NIL is drawn but passed through by the
+  hit test, which is what keeps a border drawn above its client from swallowing the press meant
+  for the window.
+- **A buffer node can be clipped to part of its buffer**: `buffer-node-clip` is a rectangle in
+  surface-local coordinates, or NIL for the whole buffer.  A compositor that draws its own
+  chrome sets it to the client's window geometry (`xdg_surface.set_window_geometry`), so the
+  shadow around a client-side decoration is not drawn over the frame's border or the window
+  beside it.  The clip is intersected with a viewport's destination, and the node's opaque
+  rectangles are clipped with it, so pixels that are not drawn cannot hide anything above them.
 - **A sub-surface is a sibling root node, gathered around its parent's**: a
   `wl_subsurface` gives a second surface a place relative to its parent, and the framework
   keeps the two as separate root nodes because `surface-scene-node` is a buffer node
@@ -523,7 +533,8 @@ node has a position in its parent's space, a visibility flag and a parent.
   resampled from a 16x16 theme image; a themed, per-size cursor is phase 5.
 - **Hit testing**: `(cf.scene:scene-hit-test scene x y)` walks front to back and returns
   `(values node local-x local-y)`; a `buffer-node` is hit only where it is mapped, inside its
-  buffer, and inside its committed **input region** (an empty region makes it click-through).
+  buffer, and inside its committed **input region** (an empty region makes it click-through),
+  and a node whose `node-hit-test-p` is NIL is passed through to what it covers.
   `cf:surface-under-cursor` is the framework's `desktop_view_at`: it turns the node into a
   surface. A popup is hit-testable like any other node, and its node is placed from its
   *parent's* node plus the configure the protocol layer computed (`sync-popup-node`), asked for

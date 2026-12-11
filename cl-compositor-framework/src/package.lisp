@@ -619,6 +619,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:client-cursor-usable-p
    #:scene-add-node
    #:scene-place-node-below
+   #:scene-place-node-above
    #:scene-remove-node
    #:scene-order-nodes
    #:scene-hit-test
@@ -653,6 +654,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:set-node-position
    #:set-node-size
    #:node-visible-p
+   #:node-hit-test-p
    #:node-width
    #:node-height
    #:node-raised
@@ -661,6 +663,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:buffer-node
    #:make-buffer-node
    #:buffer-node-surface
+   #:buffer-node-clip
    #:rect-node
    #:make-rect-node
    #:rect-node-color

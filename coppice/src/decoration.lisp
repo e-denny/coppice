@@ -369,13 +369,23 @@ belong to."
 
 One background shape, one border shape, one text node for a title and one accent for the
 shown tab, all one pixel square until the first drawing sizes them.  Tab text nodes are
-created as the frame's stack grows.  Returns the node record."
-  (%make-frame-decoration-nodes
-   :scene scene
-   :background (scene:make-rect-node 1 1 0)
-   :border (scene:make-rect-node 1 1 0 :thickness 1)
-   :title (scene:make-text-node "")
-   :highlight (scene:make-rect-node 1 1 0)))
+created as the frame's stack grows.  None of them is hit-testable: the chrome is drawn
+for its frame, not for the pointer, and the border is drawn above its client, so a node
+that took the pointer would swallow every press on the window it surrounds.  Returns the
+node record."
+  (let ((nodes
+          (%make-frame-decoration-nodes
+           :scene scene
+           :background (scene:make-rect-node 1 1 0)
+           :border (scene:make-rect-node 1 1 0 :thickness 1)
+           :title (scene:make-text-node "")
+           :highlight (scene:make-rect-node 1 1 0))))
+    (dolist (node (list (frame-decoration-nodes-background nodes)
+                        (frame-decoration-nodes-border nodes)
+                        (frame-decoration-nodes-title nodes)
+                        (frame-decoration-nodes-highlight nodes)))
+      (setf (scene:node-hit-test-p node) nil))
+    nodes))
 
 (defun decoration-nodes (frame scene)
   "FRAME's decoration nodes in SCENE, creating them on first use."
@@ -383,24 +393,38 @@ created as the frame's stack grows.  Returns the node record."
       (setf (frame-decoration-nodes frame) (make-frame-decoration-nodes scene))))
 
 (defun place-decoration-nodes (nodes anchor)
-  "Put NODES' rectangles and text directly beneath ANCHOR in NODES' scene.
+  "Put NODES' rectangles and text around ANCHOR in NODES' scene.
 
 ANCHOR is the frame's shown client node, or NIL for a frame with no visible client, in
-which case the block goes to the bottom of the stack.  Placing the block beneath the
-client is what makes a border belong to the window it surrounds: a client raised by a
-click takes its decoration with it only as far as the block's own place in the stack
-allows, and a tab that is not shown has no decoration of its own.  Returns NODES."
+which case the block goes to the bottom of the stack.  The background, the title and
+the tabs go beneath the client, which is what makes a decoration belong to the window it
+surrounds: a client raised by a click takes them with it only as far as the block's own
+place in the stack allows, and a tab that is not shown has no decoration of its own.
+The border is the exception and goes directly above the client: its rounded corners are
+part of the ring, and the content rectangle is square at its corners, so a border drawn
+underneath would be covered there by the client's own pixels -- square corners over a
+rounded frame.  Above the client, the ring rounds the corner and the frame's outline is
+what the person sees.  Returns NODES."
   (let* ((scene (frame-decoration-nodes-scene nodes))
-         (ordered (append (list (frame-decoration-nodes-background nodes)
-                                (frame-decoration-nodes-border nodes)
-                                (frame-decoration-nodes-title nodes))
-                          (mapcar #'cdr (frame-decoration-nodes-tabs nodes))
-                          (list (frame-decoration-nodes-highlight nodes)))))
-    ;; Beneath a node is inserted immediately before it, so the order of insertion is
-    ;; the order of drawing; with no anchor each insertion goes to the bottom, which
-    ;; means the block is placed in reverse.
-    (dolist (node (if anchor ordered (reverse ordered)))
-      (scene:scene-place-node-below scene node :below anchor))
+         (background (frame-decoration-nodes-background nodes))
+         (border (frame-decoration-nodes-border nodes))
+         (title (frame-decoration-nodes-title nodes))
+         (tabs (mapcar #'cdr (frame-decoration-nodes-tabs nodes)))
+         (highlight (frame-decoration-nodes-highlight nodes)))
+    (cond
+      (anchor
+       ;; Beneath a node is inserted immediately before it, so the order of insertion is
+       ;; the order of drawing; the border is placed separately, above the client.
+       (dolist (node (append (list background title) tabs (list highlight)))
+         (scene:scene-place-node-below scene node :below anchor))
+       (scene:scene-place-node-above scene border :above anchor))
+      (t
+       ;; No client to hang the chrome on: the whole block sits at the bottom of the
+       ;; stack, and each insertion there goes beneath the last, so it is placed in
+       ;; reverse.
+       (dolist (node (reverse (append (list background border title) tabs
+                                      (list highlight))))
+         (scene:scene-place-node-below scene node))))
     (setf (frame-decoration-nodes-anchor nodes) anchor))
   nodes)
 
@@ -428,6 +452,7 @@ client so that rotating tabs reuses the rasters instead of allocating one per dr
     (if entry
         (values (cdr entry) nil)
         (let ((node (scene:make-text-node "")))
+          (setf (scene:node-hit-test-p node) nil)
           (push (cons client node) (frame-decoration-nodes-tabs nodes))
           (values node t)))))
 
@@ -499,6 +524,13 @@ FRAME."
           (when made (setf created t)))))
     (when created
       (place-decoration-nodes nodes anchor))
+    ;; A client raised by a click or by its own map moves above the block it was drawn
+    ;; beneath.  The border is the part that must stay above the client -- its rounded
+    ;; corners are the frame's -- so it is put back on every sync.  The children come
+    ;; out in the order they went in when nothing moved, so the scene's diff sees no
+    ;; change.
+    (when anchor
+      (scene:scene-place-node-above scene border-node :above anchor))
     (set-decoration-rect background x y width height background-colour visible
                          :radius radius)
     (set-decoration-rect border-node x y width height border-colour

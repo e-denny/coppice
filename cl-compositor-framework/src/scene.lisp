@@ -53,14 +53,20 @@
   ((parent :initform nil :accessor node-parent)
    (x :initform 0 :accessor node-x)
    (y :initform 0 :accessor node-y)
-   (visible-p :initform t :accessor node-visible-p))
+   (visible-p :initform t :accessor node-visible-p)
+   ;; Whether the pointer can land on the node.  A compositor's own chrome -- a
+   ;; frame's border, a bar, an accent -- is drawn but is not something to click,
+   ;; and a node that is not hit is passed through to whatever it covers.
+   (hit-test-p :initform t :accessor node-hit-test-p))
   (:documentation
    "Anything that occupies a place in an output's tree.
 
 A node's position is in its parent's coordinate space; the parent of a root
 child is the output, so that position is output-local.  Moving a node changes
 its position and leaves the node itself alone: the node survives frames, which
-is what makes the tree retained rather than immediate."))
+is what makes the tree retained rather than immediate.  HIT-TEST-P defaults to
+true; a node whose pixels the compositor draws for its own reasons sets it to
+NIL, and the hit test then finds whatever is behind it."))
 
 (defclass tree-node (scene-node)
   ((children :initform nil :accessor node-children))
@@ -72,13 +78,22 @@ a group with a fixed place in the stacking order rather than a new kind of
 node."))
 
 (defclass buffer-node (scene-node)
-  ((surface :initarg :surface :reader buffer-node-surface))
+  ((surface :initarg :surface :reader buffer-node-surface)
+   ;; The part of the surface this node draws, in surface-local coordinates, or
+   ;; NIL for the whole buffer.  A compositor that draws a window's chrome sets
+   ;; it to the window geometry the client declared, so the shadow a client-side
+   ;; decoration paints outside its window is not drawn over the frame.
+   (clip :initarg :clip :initform nil :accessor buffer-node-clip))
   (:documentation
    "A mapped wl_surface, drawn from whatever buffer it currently has.
 
 Its size is the buffer's size, the client's own answer, because a compositor
 that thinks a window is bigger than its pixels puts hit-testable area where
-there is nothing to see."))
+there is nothing to see.  CLIP, when given, is the rectangle of the buffer the
+node draws, in surface-local coordinates; pixels outside it are not drawn.  The
+window geometry a client declares (`xdg_surface.set_window_geometry`) is the
+rectangle a compositor that draws its own chrome wants, because the shadow
+around it belongs to the client's decoration and not to the window."))
 
 (defclass rect-node (scene-node)
   ((width :initarg :width :initform 0 :accessor node-width)
@@ -568,6 +583,28 @@ duplicating it.  Returns NODE."
               (cons node children))))
   node)
 
+(defun scene-place-node-above (scene node &key above (x 0) (y 0))
+  "Put NODE in SCENE's root directly above ABOVE, at (X, Y).
+
+ABOVE is a sibling node or NIL; above it in draw order, so a frame's border is drawn
+over the client whose corners it rounds.  NIL puts NODE on top of the stack, above
+every other root child.  NODE is taken out of whatever parent it had first, so placing
+a node twice moves it rather than duplicating it.  Returns NODE."
+  (scene-remove-node node)
+  (let* ((root (scene-root scene))
+         (children (node-children root))
+         (position (and above (position above children :test #'eq))))
+    (setf (node-parent node) root
+          (node-x node) x
+          (node-y node) y
+          (node-children root)
+          (if position
+              (append (subseq children 0 (1+ position))
+                      (list node)
+                      (subseq children (1+ position)))
+              (append children (list node)))))
+  node)
+
 (defun scene-remove-node (node)
   "Take NODE out of its parent's children and clear its parent.
 
@@ -742,8 +779,9 @@ Only buffer nodes and rectangles can be hit; other kinds never are."
 Returns three values: the node, and the hit point's X and Y in that node's own
 space; NIL for all three when nothing takes the point.  The walk is front to
 back, so a window on top of another wins even where they overlap, which is the
-whole point of a stacking order."
-  (when (node-visible-p node)
+whole point of a stacking order.  A node whose HIT-TEST-P is NIL is passed
+through: the compositor drew it, but it is not a thing to click."
+  (when (and (node-visible-p node) (node-hit-test-p node))
     (cond
       ((tree-node-p node)
        (let ((lx (- x (node-x node)))
@@ -948,6 +986,30 @@ does."
                                rect surface-x surface-y scale
                                layout-width layout-height)))))))))
 
+(defun surface-clip-to-device (node origin-x origin-y scale layout-width layout-height)
+  "NODE's clip, in device pixels at ORIGIN, or NIL when it draws the whole buffer.
+
+ORIGIN-X and ORIGIN-Y are the surface's origin in device pixels, LAYOUT-WIDTH and
+LAYOUT-HEIGHT its size in layout coordinates.  The clip is a surface-local rectangle,
+so it maps through the same conversion as a damage rectangle and stays with the node
+when the compositor moves it."
+  (let ((clip (buffer-node-clip node)))
+    (and clip
+         (surface-local-rect-to-device clip origin-x origin-y scale
+                                       layout-width layout-height))))
+
+(defun rect-overlap (a b)
+  "The overlap of device rectangles A and B, as (X Y WIDTH HEIGHT).
+
+A zero width or height means they miss, which is a clip that draws nothing."
+  (destructuring-bind (ax ay aw ah) a
+    (destructuring-bind (bx by bw bh) b
+      (let ((x1 (max ax bx))
+            (y1 (max ay by))
+            (x2 (min (+ ax aw) (+ bx bw)))
+            (y2 (min (+ ay ah) (+ by bh))))
+        (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))
+
 (defun make-buffer-item (node surface scale)
   "Return a draw item for SURFACE drawn at NODE's position, in device pixels.
 
@@ -955,8 +1017,10 @@ The item's destination is the surface's layout size, which a viewport may have
 changed, and its source is the whole buffer unless the client set a viewport source
 rectangle.  A source rectangle is drawn without asking the renderer to crop: the
 whole buffer is stretched into an expanded rectangle and the item is clipped to its
-destination, which is the same linear map seen from the other end.  Damage and
-opaque rectangles stay in the destination's coordinates."
+destination, which is the same linear map seen from the other end.  NODE's CLIP, when
+it has one, bounds the item as well, and the opaque rectangles are clipped with it so
+what is not drawn cannot hide anything above it.  Damage and opaque rectangles stay in
+the destination's coordinates."
   (let* ((buffer (surface-current-buffer surface))
          (buffer-scale (max 1 (or (surface-buffer-scale surface) 1)))
          (node-x (node-x node))
@@ -976,7 +1040,9 @@ opaque rectangles stay in the destination's coordinates."
                (draw-y origin-y)
                (draw-width (scale-length layout-width scale))
                (draw-height (scale-length layout-height scale))
-               (viewport-clip nil))
+               (clip (surface-clip-to-device node origin-x origin-y scale
+                                            layout-width layout-height))
+               (viewport-clip clip))
           (when source
             (destructuring-bind (source-x source-y source-width source-height) source
               (let ((x-scale (/ layout-width source-width))
@@ -991,9 +1057,14 @@ opaque rectangles stay in the destination's coordinates."
                               scale)
                       draw-width (max 1 (round (* full-width x-scale scale)))
                       draw-height (max 1 (round (* full-height y-scale scale)))
-                      viewport-clip (list origin-x origin-y
-                                          (scale-length layout-width scale)
-                                          (scale-length layout-height scale))))))
+                      viewport-clip (if clip
+                                        (rect-overlap clip
+                                                      (list origin-x origin-y
+                                                            (scale-length layout-width scale)
+                                                            (scale-length layout-height scale)))
+                                        (list origin-x origin-y
+                                              (scale-length layout-width scale)
+                                              (scale-length layout-height scale)))))))
           (%make-draw-item
            :node node
            :kind :buffer
@@ -1006,7 +1077,13 @@ opaque rectangles stay in the destination's coordinates."
            :surface-x origin-x
            :surface-y origin-y
            :viewport-clip viewport-clip
-           :opaque (opaque-rects-from-surface surface origin-x origin-y scale)
+           :opaque (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
+                     (if clip
+                         (loop for rect in rects
+                               for overlap = (rect-overlap rect clip)
+                               when (and (plusp (third overlap)) (plusp (fourth overlap)))
+                                 collect overlap)
+                         rects))
            :damage (loop for rect in (surface-damage-since-frame surface)
                          collect (surface-local-rect-to-device
                                   rect origin-x origin-y scale

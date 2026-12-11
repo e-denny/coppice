@@ -317,7 +317,7 @@ to go out."
   ;; shadow's offset taken out, or the window is drawn one shadow down and to the right.
   (with-coppice (compositor :width 800 :height 600)
     (multiple-value-bind (surface node toplevel shell) (fake-window compositor :width 232 :height 249)
-      (declare (ignore node toplevel))
+      (declare (ignore toplevel))
       (setf (srv:xdg-surface-window-geometry shell) (list 16 25 200 200))
       (coppice:apply-layout compositor)
       (ok (equal '(-16 -25) (node-position surface))
@@ -325,7 +325,9 @@ to go out."
       (ok (equal '(0 0)
                  (multiple-value-list
                   (coppice::client-visible-position surface)))
-          "and the window itself is at the tile's origin"))))
+          "and the window itself is at the tile's origin")
+      (ok (equal '(16 25 200 200) (scene:buffer-node-clip node))
+          "the shadow outside it is clipped away, so no chrome is painted over"))))
 
 (deftest a-second-window-is-configured-for-its-slot
   (with-coppice (compositor :width 1000 :height 600)
@@ -1992,7 +1994,10 @@ WIDTH and HEIGHT are the size the client asks for."
       (setf (srv:xdg-surface-window-geometry shell) (list 0 0 232 249))
       (cf:on-surface-commit compositor surface)
       (ok (equal '(2 28) (node-position surface))
-          "the commit puts the buffer where the whole window is the slot"))))
+          "the commit puts the buffer where the whole window is the slot")
+      (ok (equal '(0 0 232 249) (scene:buffer-node-clip
+                                 (cf:surface-scene-node surface)))
+          "and its clip follows the geometry it declared"))))
 
 (deftest a-client-resize-request-of-a-floating-window-becomes-its-rectangle
   (with-coppice (compositor :width 800 :height 600)
@@ -4011,6 +4016,30 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
         (cf:on-surface-commit compositor surface)
         (ok (equal "demo" (scene:text-node-text title))
             "a client with no title is named by its application id")))))
+
+(deftest a-frame-s-border-is-drawn-over-the-client-s-square-corners
+  ;; The content rectangle is square at its corners and the border is a rounded ring;
+  ;; drawn beneath the client, the ring's corner would be covered by the client's own
+  ;; pixels.  The border is therefore drawn after the client, and the chrome that is
+  ;; behind it -- background, bar, tabs -- stays beneath.
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 2 :radius 6 :bar-height 20)")
+    (multiple-value-bind (surface) (fake-window compositor :app-id "demo")
+      (coppice:apply-layout compositor)
+      (let* ((frame (coppice:window-frame surface compositor))
+             (nodes (coppice::frame-decoration-nodes frame))
+             (border (coppice::frame-decoration-nodes-border nodes))
+             (background (coppice::frame-decoration-nodes-background nodes))
+             (client (cf:surface-scene-node surface))
+             (children (scene:node-children
+                        (scene:scene-root (cf:compositor-scene compositor)))))
+        (ok (> (position border children :test #'eq)
+               (position client children :test #'eq))
+            "the border draws after the client it surrounds")
+        (ok (< (position background children :test #'eq)
+               (position client children :test #'eq))
+            "and the background stays behind it")))))
 
 (deftest a-frame-with-no-rule-uses-the-section
   (with-coppice (compositor :width 800 :height 600)

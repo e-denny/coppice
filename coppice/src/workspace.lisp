@@ -480,19 +480,33 @@ it."
                   (+ (scene:node-y node) offset-y)))
         (values 0 0))))
 
+(defun window-geometry-clip (window)
+  "The rectangle of WINDOW's buffer that is the window, or NIL when it is all of it.
+
+A client with client-side decorations declares the window with
+xdg_surface.set_window_geometry and draws a shadow around it.  The frame draws the
+chrome, so the shadow is not part of the window and is not drawn: the node is clipped
+to this rectangle, which is the one the layout placed.  A surface with no geometry is
+its own window, and answering NIL leaves its whole buffer drawn."
+  (let* ((shell (and (typep window 'srv:surface)
+                     (srv:surface-shell-surface window)))
+         (geometry (and shell (srv:xdg-surface-window-geometry shell))))
+    (and geometry (copy-list geometry))))
+
 (defun place-client-node (window x y)
-  "Put WINDOW's node so its window geometry starts at X, Y, and return WINDOW.
+  "Put WINDOW's window geometry at X, Y, and return WINDOW.
 
 The node draws the client's buffer, and a client with client-side decorations draws a
 shadow outside the window it declared: placing the node at X, Y would draw the visible
-window one shadow down and to the right of its slot.  Taking the offset out here is the
-only place a client's node is positioned for a slot, so every layout, maximize and
-overview path inherits the rule.  A surface with no geometry goes exactly to X, Y.  A
-window with no node yet is left alone."
+window one shadow down and to the right of its slot, and its shadow over the frame's
+chrome.  The offset is taken out here and the shadow is clipped away, so every layout,
+maximize and overview path inherits the rule.  A surface with no geometry goes exactly
+to X, Y with its whole buffer drawn.  A window with no node yet is left alone."
   (let ((node (cf:surface-scene-node window)))
     (when node
       (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
-        (scene:set-node-position node (- x offset-x) (- y offset-y)))))
+        (scene:set-node-position node (- x offset-x) (- y offset-y)))
+      (setf (scene:buffer-node-clip node) (window-geometry-clip window))))
   window)
 
 (defun place-window (window x y width height &key visible)
@@ -533,20 +547,15 @@ so anything that would also move the node has to keep out of its way until it en
 
 A client may change its window geometry after it mapped: GTK allocates its shadow a
 commit or two late, and a client that set a geometry and then a different one would
-otherwise stay drawn by the old offset.  The frame remembers its content origin, so the
-node is put back with the current offset -- still the same visible window -- rather than
-left one shadow away from its slot.  A commit during a grab is left to the grab, which
-owns the node's position until it ends.  Does nothing for a frame that has not been laid
-out yet."
+otherwise stay drawn by the old offset and clip.  The frame remembers its content
+origin, so the node is placed there again with the current offset -- still the same
+visible window -- rather than left one shadow away from its slot.  A commit during a
+grab is left to the grab, which owns the node's position until it ends.  Does nothing
+for a frame that has not been laid out yet."
   (let ((origin (frame-content-origin frame))
         (node (cf:surface-scene-node window)))
     (when (and origin node (not (window-grabbed-p node compositor)))
-      (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
-        (let ((x (- (first origin) offset-x))
-              (y (- (second origin) offset-y)))
-          (unless (and (= x (scene:node-x node))
-                       (= y (scene:node-y node)))
-            (scene:set-node-position node x y))))))
+      (place-client-node window (first origin) (second origin))))
   window)
 
 (defun workspace-visible-clients (workspace)
