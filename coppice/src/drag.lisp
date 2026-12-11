@@ -493,8 +493,11 @@ says.  Returns the frame it wrote, or NIL."
 A client moves itself with xdg_toplevel.move from a title bar it drew, and the framework
 runs that as a move grab on the scene node.  For a floating window the node's position is
 not the state -- the frame's rectangle is -- so the drag is written back here; a tiled
-window is arranged by its layout, which the layout pass restores.  A move that was
-superseded commits what it had done rather than losing it, so REASON is not consulted."
+window is arranged by its layout, which the layout pass restores.  The grab moves the
+node, which draws the buffer, so the rectangle is recovered from the window geometry and
+the frame's own chrome: a client-side decoration's shadow and the frame's border and bar
+are all outside the rectangle the person dragged.  A move that was superseded commits
+what it had done rather than losing it, so REASON is not consulted."
   (declare (ignore reason))
   (let ((compositor (coppice-compositor-of-grab grab))
         (node (cf.grab:grab-node grab)))
@@ -505,10 +508,13 @@ superseded commits what it had done rather than losing it, so REASON is not cons
               (floating-frame-of-client compositor client)
             (declare (ignore group region))
             (when frame
-              (let ((rect (frame-rect frame)))
-                (commit-floating-rect compositor client
-                                      (list (scene:node-x node) (scene:node-y node)
-                                            (third rect) (fourth rect))))))))
+              (multiple-value-bind (content-x content-y) (client-visible-position client)
+                (multiple-value-bind (left top)
+                    (frame-content-insets (frame-drawing-decoration frame))
+                  (let ((rect (frame-rect frame)))
+                    (commit-floating-rect compositor client
+                                          (list (- content-x left) (- content-y top)
+                                                (third rect) (fourth rect))))))))))
       (apply-layout compositor)
       (update-cursor-shape compositor))))
 
@@ -517,17 +523,28 @@ superseded commits what it had done rather than losing it, so REASON is not cons
 
 The size is the one the drag asked for, which the grab has already sent as a configure;
 the client's own buffer may still be on its way, and the frame's rectangle is what the
-next layout pass asks for.  A tiled window is put back by the layout pass as above."
+next layout pass asks for.  Both numbers are window-geometry numbers, so the frame's
+rectangle is the size plus the frame's own border and bar, placed from the window's
+visible origin rather than its buffer's.  A tiled window is put back by the layout pass
+as above."
   (declare (ignore reason))
   (let ((compositor (coppice-compositor-of-grab grab))
         (node (cf.grab:grab-node grab)))
     (when compositor
       (let ((client (client-of-node node)))
         (when client
-          (commit-floating-rect compositor client
-                                (list (scene:node-x node) (scene:node-y node)
-                                      (cf.grab:resize-grab-requested-width grab)
-                                      (cf.grab:resize-grab-requested-height grab)))))
+          (multiple-value-bind (frame group region)
+              (floating-frame-of-client compositor client)
+            (declare (ignore group region))
+            (when frame
+              (multiple-value-bind (content-x content-y) (client-visible-position client)
+                (multiple-value-bind (left top right bottom)
+                    (frame-content-insets (frame-drawing-decoration frame))
+                  (commit-floating-rect
+                   compositor client
+                   (list (- content-x left) (- content-y top)
+                         (+ (cf.grab:resize-grab-requested-width grab) left right)
+                         (+ (cf.grab:resize-grab-requested-height grab) top bottom)))))))))
       (apply-layout compositor)
       (update-cursor-shape compositor))))
 

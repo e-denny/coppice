@@ -35,6 +35,7 @@ order and never needs to know the shape of the tree above them."))
   ((stack :initarg :stack :initform nil :accessor frame-stack)
    (shown :initarg :shown :initform 0 :accessor frame-shown)
    (rect :initarg :rect :initform nil :accessor frame-rect)
+   (content-origin :initform nil :accessor frame-content-origin)
    (decoration :initarg :decoration :initform nil :accessor frame-decoration)
    (decoration-nodes :initform nil :accessor frame-decoration-nodes)
    (extent :initarg :extent :initform nil :accessor frame-extent)
@@ -47,7 +48,10 @@ the index of the visible one, so a frame with two or more clients is a tab group
 empty STACK is an empty frame: a slot the user made on purpose and has not filled.
 RECT is the frame's own rectangle, set by a FLOATING layout and ignored by the others;
 it is also where a split remembers where the user put a frame, and the rectangle a
-floating frame keeps because no layout divides the space for it.
+floating frame keeps because no layout divides the space for it.  CONTENT-ORIGIN is
+where the last layout put the content inside the frame, as (X Y), which is what lets a
+commit put a client back when the window geometry it declared changes; it is NIL before
+the first layout.
 
 DECORATION is the DECORATION the frame draws with, resolved from the configuration
 when a client joins it; DECORATION-NODES are the scene nodes that draw it, created on

@@ -1986,15 +1986,19 @@ and MODE describe what changed; the window is what identifies the frame."
             (apply-layout compositor)))))))
 
 (defmethod cf:on-surface-commit ((compositor coppice-compositor) surface)
-  "Redraw the bar of SURFACE's frame: the client may have changed its title.
+  "Redraw the bar of SURFACE's frame, and put the window back if its geometry moved.
 
 A title or an application id is set on the toplevel and arrives with a commit, and the
-bar is the thing that says it.  Only the window's own frame is drawn again; whether the
-rest of the screen changed is the scene's diff to decide.  Returns the framework's
-answer."
+bar is the thing that says it.  A client's window geometry can arrive with a commit too,
+and the node was placed from the geometry the client had then, so the position is
+reconciled with the frame's content origin as well.  Only the window's own frame is
+drawn again; whether the rest of the screen changed is the scene's diff to decide.
+Returns the framework's answer."
   (prog1 (call-next-method)
     (let ((frame (window-frame surface compositor)))
-      (when frame (resync-frame-decoration frame)))))
+      (when frame
+        (resync-frame-decoration frame)
+        (resync-window-position surface frame compositor)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Configuring outputs, rules and region trees

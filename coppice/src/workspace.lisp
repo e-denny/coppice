@@ -452,27 +452,101 @@ do the same thing."
 ;;; Applying the geometry
 ;;; ---------------------------------------------------------------------------
 
-(defun place-window (window x y width height &key visible)
-  "Move WINDOW's node to X, Y and ask its client to be WIDTH by HEIGHT.
+(defun window-geometry-offset (window)
+  "Two values: where WINDOW's buffer starts before its window geometry.
 
-The position is the compositor's to set, so the node moves at once.  The size belongs
-to the client's buffer, so the compositor asks for it with a configure and the client
-answers by committing a buffer of that size.  A window whose toplevel already knows
-this size is not asked again, which keeps a group switch from sending a configure
+A client with client-side decorations draws a shadow around its window and declares the
+visible part with xdg_surface.set_window_geometry, so its buffer -- which is what the
+scene node draws -- begins OFFSET-X and OFFSET-Y before the window the person sees.  A
+surface that set no geometry is its own buffer, and both offsets are zero; so is
+anything that is not a surface.  WINDOW is a mapped client."
+  (let* ((shell (and (typep window 'srv:surface)
+                     (srv:surface-shell-surface window)))
+         (geometry (and shell (srv:xdg-surface-window-geometry shell))))
+    (if geometry
+        (values (first geometry) (second geometry))
+        (values 0 0))))
+
+(defun client-visible-position (window)
+  "Two values: where WINDOW's window geometry starts, in output space.
+
+This is the position of the window the person sees, which is what a floating frame's
+rectangle is in: a buffer drawn with client-side decorations starts one shadow before
+it."
+  (let ((node (cf:surface-scene-node window)))
+    (if node
+        (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
+          (values (+ (scene:node-x node) offset-x)
+                  (+ (scene:node-y node) offset-y)))
+        (values 0 0))))
+
+(defun place-client-node (window x y)
+  "Put WINDOW's node so its window geometry starts at X, Y, and return WINDOW.
+
+The node draws the client's buffer, and a client with client-side decorations draws a
+shadow outside the window it declared: placing the node at X, Y would draw the visible
+window one shadow down and to the right of its slot.  Taking the offset out here is the
+only place a client's node is positioned for a slot, so every layout, maximize and
+overview path inherits the rule.  A surface with no geometry goes exactly to X, Y.  A
+window with no node yet is left alone."
+  (let ((node (cf:surface-scene-node window)))
+    (when node
+      (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
+        (scene:set-node-position node (- x offset-x) (- y offset-y)))))
+  window)
+
+(defun place-window (window x y width height &key visible)
+  "Put WINDOW's window geometry at X, Y and ask its client to be WIDTH by HEIGHT.
+
+X and Y are where the window the person sees begins -- its window geometry, which a
+client-side decoration sets inside its buffer -- and PLACE-CLIENT-NODE takes the
+shadow out, so a client with no decorations and one with a header bar both land in the
+same slot.  The position is the compositor's to set, so the node moves at once.  The
+size belongs to the client's window, so the compositor asks for it with a configure and
+the client answers by committing a buffer around it.  A window whose toplevel already
+knows this size is not asked again, which keeps a group switch from sending a configure
 per window when nothing about the slot changed.  VISIBLE, when given, also sets the
 node's visibility, which is how a hidden tab and a hidden group are both expressed.
 Returns WINDOW."
+  (place-client-node window x y)
   (let ((node (cf:surface-scene-node window)))
-    (when node
-      (scene:set-node-position node x y)
-      (when visible
-        (setf (scene:node-visible-p node) (and visible t)))))
+    (when (and node visible)
+      (setf (scene:node-visible-p node) t)))
   (let* ((shell (and window (srv:surface-shell-surface window)))
          (toplevel (and shell (srv:xdg-surface-role shell))))
     (when (typep toplevel 'srv:xdg-toplevel)
       (unless (and (= width (srv:xdg-toplevel-configure-width toplevel))
                    (= height (srv:xdg-toplevel-configure-height toplevel)))
         (srv:request-toplevel-size toplevel width height))))
+  window)
+
+(defun window-grabbed-p (node compositor)
+  "True when COMPOSITOR's live grab owns NODE.
+
+A grab places the node itself while it runs, by the geometry the client declares now,
+so anything that would also move the node has to keep out of its way until it ends."
+  (let ((grab (and compositor (cf:compositor-grab compositor))))
+    (and grab (eq (cf.grab:grab-node grab) node))))
+
+(defun resync-window-position (window frame compositor)
+  "Put WINDOW's node back where FRAME's content was last placed, and return WINDOW.
+
+A client may change its window geometry after it mapped: GTK allocates its shadow a
+commit or two late, and a client that set a geometry and then a different one would
+otherwise stay drawn by the old offset.  The frame remembers its content origin, so the
+node is put back with the current offset -- still the same visible window -- rather than
+left one shadow away from its slot.  A commit during a grab is left to the grab, which
+owns the node's position until it ends.  Does nothing for a frame that has not been laid
+out yet."
+  (let ((origin (frame-content-origin frame))
+        (node (cf:surface-scene-node window)))
+    (when (and origin node (not (window-grabbed-p node compositor)))
+      (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
+        (let ((x (- (first origin) offset-x))
+              (y (- (second origin) offset-y)))
+          (unless (and (= x (scene:node-x node))
+                       (= y (scene:node-y node)))
+            (scene:set-node-position node x y))))))
   window)
 
 (defun workspace-visible-clients (workspace)
@@ -580,6 +654,7 @@ rectangle the frame was given."
         (multiple-value-bind (content-x content-y content-width content-height)
             (frame-content-rect (frame-drawing-decoration frame)
                                 frame-x frame-y frame-width frame-height)
+          (setf (frame-content-origin frame) (list content-x content-y))
           (sync-frame-maximized-state frame content-width content-height)
           (dolist (client (frame-stack frame))
             ;; Every client of the frame keeps its slot's geometry, so a tab that is

@@ -199,6 +199,22 @@ frame with no title at all is worse than a frame whose title is doubled."
 ;;; Geometry
 ;;; ---------------------------------------------------------------------------
 
+(defun frame-content-insets (decoration)
+  "Four values: the space DECORATION takes on the left, top, right and bottom of a frame.
+
+The border is on every side and the bar on the top or the bottom, whichever
+BAR-POSITION says.  This is the one statement of the division between a frame's chrome
+and its content: FRAME-CONTENT-RECT subtracts these to place a client, and a caller that
+has a content rectangle and wants the frame's own adds them back (a drag writing its
+result into the model)."
+  (let* ((border (max 0 (decoration-border-width decoration)))
+         (bar (if (decoration-bar-drawn-p decoration)
+                  (max 0 (decoration-bar-height decoration))
+                  0))
+         (top (if (eq (decoration-bar-position decoration) :bottom) 0 bar))
+         (bottom (if (eq (decoration-bar-position decoration) :bottom) bar 0)))
+    (values border (+ border top) border (+ border bottom))))
+
 (defun frame-content-rect (decoration x y width height)
   "Four values: the rectangle inside DECORATION's border and bar in X, Y, WIDTH, HEIGHT.
 
@@ -208,16 +224,11 @@ BAR-POSITION says.  That inner rectangle is what the frame's shown client is con
 to, so dragging, hit testing and the client's own pixels all agree with the chrome.  A
 frame too small to hold its chrome still answers a rectangle at least one pixel wide and
 high, because a client is asked for a size and zero is not one."
-  (let* ((border (max 0 (decoration-border-width decoration)))
-         (bar (if (decoration-bar-drawn-p decoration)
-                  (max 0 (decoration-bar-height decoration))
-                  0))
-         (top (if (eq (decoration-bar-position decoration) :bottom) 0 bar))
-         (bottom (if (eq (decoration-bar-position decoration) :bottom) bar 0)))
-    (values (+ x border)
-            (+ y border top)
-            (max 1 (- width (* 2 border)))
-            (max 1 (- height (* 2 border) bottom top)))))
+  (multiple-value-bind (left top right bottom) (frame-content-insets decoration)
+    (values (+ x left)
+            (+ y top)
+            (max 1 (- width left right))
+            (max 1 (- height top bottom)))))
 
 (defun frame-bar-rect (decoration x y width height)
   "The bar's rectangle inside DECORATION in X, Y, WIDTH, HEIGHT, or NIL.

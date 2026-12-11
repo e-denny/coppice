@@ -309,6 +309,24 @@ to go out."
         (ok (equal '(0 0) (node-position surface))
             "a single window is placed at the output's origin")))))
 
+(deftest a-client-with-client-side-decorations-is-placed-by-its-window-geometry
+  ;; A client that draws its own chrome declares the visible window with
+  ;; xdg_surface.set_window_geometry and draws a shadow outside it, so its buffer --
+  ;; what the scene node draws -- starts before the window.  The slot is where the
+  ;; window goes, not where the shadow does: a node placed at the slot must have the
+  ;; shadow's offset taken out, or the window is drawn one shadow down and to the right.
+  (with-coppice (compositor :width 800 :height 600)
+    (multiple-value-bind (surface node toplevel shell) (fake-window compositor :width 232 :height 249)
+      (declare (ignore node toplevel))
+      (setf (srv:xdg-surface-window-geometry shell) (list 16 25 200 200))
+      (coppice:apply-layout compositor)
+      (ok (equal '(-16 -25) (node-position surface))
+          "the buffer starts one shadow up and to the left of the window's slot")
+      (ok (equal '(0 0)
+                 (multiple-value-list
+                  (coppice::client-visible-position surface)))
+          "and the window itself is at the tile's origin"))))
+
 (deftest a-second-window-is-configured-for-its-slot
   (with-coppice (compositor :width 1000 :height 600)
     (fake-window compositor)
@@ -1919,6 +1937,62 @@ WIDTH and HEIGHT are the size the client asks for."
       (coppice:apply-layout compositor)
       (ok (equal '(100 75) (node-position surface))
           "so a later layout pass leaves the window where it was dragged"))))
+
+(deftest a-client-move-of-a-decorated-window-writes-the-window-s-rectangle
+  ;; The grab moves the scene node, which draws the buffer, and a floating frame's
+  ;; rectangle is the visible window plus the frame's own border and bar.  A
+  ;; client-side decoration's shadow is outside both, so neither may be counted as
+  ;; part of the drag: the window lands where the pointer put it, and the next layout
+  ;; pass leaves it there rather than moving it by the chrome and the shadow again.
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 2 :bar-height 26)
+(add-window-rule :app-id \"dialog\" :float t)")
+    (multiple-value-bind (surface node toplevel shell)
+        (fake-window compositor :app-id "dialog" :width 232 :height 249)
+      (declare (ignore node))
+      (setf (srv:xdg-surface-window-geometry shell) (list 16 25 200 200))
+      (coppice:apply-layout compositor)
+      (let* ((frame (first (coppice:workspace-floating-frames
+                            (coppice:current-workspace compositor)))))
+        (ok (equal '(-14 3) (node-position surface))
+            "the buffer sits above and left of the frame's content")
+        (cf:inject-pointer-motion compositor 100 75)
+        (cf:inject-pointer-button compositor :left :pressed)
+        (ok (srv:toplevel-move-requested surface toplevel 1
+                                         (cf:compositor-seat compositor))
+            "the client's own title bar starts a drag")
+        (cf:inject-pointer-motion compositor 200 150)
+        (cf:inject-pointer-button compositor :left :released)
+        (ok (equal '(100 75 232 249) (coppice:frame-rect frame))
+            "the frame's rectangle follows the pointer, not the buffer")
+        (coppice:apply-layout compositor)
+        (ok (equal '(86 78) (node-position surface))
+            "and a layout pass leaves the window exactly where it was dragged")
+        (ok (equal '(102 103) (coppice::frame-content-origin frame))
+            "which is the content origin the frame remembers")))))
+
+(deftest a-client-that-changes-its-window-geometry-is-put-back-at-its-slot
+  ;; A client can change the window geometry after it mapped: GTK allocates its
+  ;; shadow a commit or two late, and a state change can drop it.  The node was placed
+  ;; from the old offset, so the commit puts it back at the frame's content origin with
+  ;; the new one -- the window stays in its slot instead of jumping by the difference.
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 2 :bar-height 26)
+(add-window-rule :app-id \"dialog\" :float t)")
+    (multiple-value-bind (surface node toplevel shell)
+        (fake-window compositor :app-id "dialog" :width 232 :height 249)
+      (declare (ignore node toplevel))
+      (setf (srv:xdg-surface-window-geometry shell) (list 16 25 200 200))
+      (coppice:apply-layout compositor)
+      (ok (equal '(-14 3) (node-position surface))
+          "placed by the window geometry the client first declared")
+      ;; The shadow goes away: the whole buffer is now the window.
+      (setf (srv:xdg-surface-window-geometry shell) (list 0 0 232 249))
+      (cf:on-surface-commit compositor surface)
+      (ok (equal '(2 28) (node-position surface))
+          "the commit puts the buffer where the whole window is the slot"))))
 
 (deftest a-client-resize-request-of-a-floating-window-becomes-its-rectangle
   (with-coppice (compositor :width 800 :height 600)
