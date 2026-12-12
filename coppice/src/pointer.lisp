@@ -57,8 +57,10 @@ the keys until the drop."
                     compositor (srv:surface-shell-surface surface)))
           ;; The same rule as a click: the chrome is the focus's, and this path reaches
           ;; focus without a command.  Nothing else redraws the frame until the pointer
-          ;; settles somewhere that needs a layout.
+          ;; settles somewhere that needs a layout.  The model follows too, or the keys a
+          ;; person presses next would act on the window the pointer left.
           (cf:focus-surface compositor surface)
+          (sync-focused-window compositor)
           (sync-decorations compositor))))))
 
 (defun cancel-focus-follow-timer (compositor)

@@ -162,6 +162,18 @@ COMPOSITOR defaults to *COMPOSITOR*.  This is the command a binding calls."
          (window (and group (workspace-focused group))))
     (and window (minimize-window window compositor))))
 
+(defun ensure-group-shown (group &optional (compositor *compositor*))
+  "Make GROUP the group its region is showing, and return GROUP.
+
+A region displays one group, so a window whose group is hidden has no place to be
+raised on until its group is the one selected: drawing it over the group on screen
+would be two groups on one region.  The minimized way back and an activation both
+arrive with such a window, which is why the switch has one answer."
+  (let ((region (workspace-region group)))
+    (when (and region (not (eq group (region-selection region))))
+      (switch-workspace group :region region :compositor compositor)))
+  group)
+
 (defun restore-minimized-window (group window &optional (compositor *compositor*))
   "Put WINDOW back into GROUP, show it, focus it and return it.
 
@@ -173,9 +185,7 @@ the screen.  Returns WINDOW, or NIL when it was not in GROUP's minimized list."
           (remove window (workspace-minimized group) :test #'eq))
     ;; The window comes to the person who asked for it: a group that is not the one
     ;; on its region would put the restored window back into a hidden group.
-    (let ((region (workspace-region group)))
-      (when (and region (not (eq group (region-selection region))))
-        (switch-workspace group :region region :compositor compositor)))
+    (ensure-group-shown group compositor)
     (let ((node (cf:surface-scene-node window))
           (toplevel (window-toplevel window)))
       (when node (setf (scene:node-visible-p node) t))
@@ -282,12 +292,26 @@ changed, NIL otherwise."
 A minimized client has no frame, so the framework's default -- make the node visible
 and focus it -- would draw a window the model does not contain.  This is the seam
 activation arrives through: an xdg-activation token and a taskbar's activate both end
-here, so the way back is the same for both."
+here, so the way back is the same for both.
+
+An activation is also a focus move that no command makes, so the group is shown first
+and the model and the chrome are brought up to date afterwards: the window a bar chose
+is the one the next key acts on, and a window of a group that is not on its region is
+shown with its group rather than painted over the group that was on screen."
   (let ((group (workspace-holding surface compositor)))
     (if (and group (member surface (workspace-minimized group) :test #'eq))
+        (let ((restored (restore-minimized-window group surface compositor)))
+          (when restored (sync-focused-window compositor))
+          (and restored t))
         (progn
-          (let ((region (workspace-region group)))
-            (when (and region (not (eq group (region-selection region))))
-              (switch-workspace group :region region :compositor compositor)))
-          (and (restore-minimized-window group surface compositor) t))
-        (call-next-method))))
+          ;; Before the raise, not after: selecting a group lays it out and gives its
+          ;; remembered window the keyboard, which would undo the activation's own
+          ;; focus if it came second.  An unmapped surface is left alone, because the
+          ;; framework's answer to it is NIL and nothing should move for it.
+          (when (and group (srv:surface-mapped-p surface))
+            (ensure-group-shown group compositor))
+          (let ((shown (call-next-method)))
+            (when shown
+              (sync-focused-window compositor)
+              (sync-decorations compositor))
+            shown)))))

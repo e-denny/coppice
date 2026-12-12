@@ -1645,6 +1645,36 @@ is due."
   (sync-decorations compositor)
   client)
 
+(defun sync-focused-window (&optional (compositor *compositor*))
+  "Make the group of the client with the keyboard agree that it is focused; return it.
+
+The model's focused client and the seat's keyboard focus are one fact seen from two
+sides.  Every command path keeps them together -- FOCUS-WINDOW and the rest end in
+WORKSPACE-NOTE-FOCUS -- but the keyboard also moves where no command runs: the
+framework's click-to-focus, follow-the-mouse, and a taskbar's activation all reach
+CF:FOCUS-SURFACE directly.  Those three callers call this afterwards, so a key that asks
+for \"the focused window\" cannot act on the window that had the keyboard before -- which
+is what a maximize did when the window was chosen by a click.
+
+A surface that is not a client of a frame -- a bar, a menu, a lock screen, or a window
+that has just mapped -- leaves the model alone, as does a compositor whose seat has no
+keyboard focus: a session losing the keys is not a window taking them.  The screen the
+client is on becomes the focused output, as it does when a window maps or an overview
+tile is chosen, so a key means the screen the person is working on.  Returns the client
+now focused, or NIL."
+  (let* ((seat (and compositor (cf:compositor-seat compositor)))
+         (surface (and seat (srv:seat-keyboard-focus seat)))
+         (frame (and surface (window-frame surface compositor))))
+    (when frame
+      (let ((group (frame-workspace frame compositor)))
+        (when group
+          (workspace-focus-window group surface)
+          (let ((region (workspace-region group)))
+            (when region
+              (setf (focused-output compositor)
+                    (or (region-output region) (focused-output compositor)))))
+          surface)))))
+
 (defun focus-window (&key (direction :next) (compositor *compositor*))
   "Focus a neighbouring client of the current group and return it.
 

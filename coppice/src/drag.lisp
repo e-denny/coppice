@@ -909,10 +909,12 @@ pointer, so the press belongs to the drag that is carrying something."
           (call-next-method))
     ;; A press can change the keyboard focus without going through any command: the
     ;; framework's click-to-focus runs inside CALL-NEXT-METHOD, and a command is not on
-    ;; that path.  The chrome is the focus's -- an active frame wears the active colours
-    ;; -- so it is resolved again here, where every press passes.  A press the compositor
-    ;; took for itself changes no focus and costs one walk over the frames.
+    ;; that path.  Both answers the focus has are resolved again here, where every press
+    ;; passes: the group's focused client, which is what a command acts on, and the
+    ;; chrome, which is the focus's -- an active frame wears the active colours.  A press
+    ;; the compositor took for itself changes no focus and costs one walk over the frames.
     (when (eq state :pressed)
+      (sync-focused-window compositor)
       (sync-decorations compositor))
     ;; A release ends the drag, so the picture goes back to what the pointer is over now;
     ;; a press that started a drag keeps the shape it started with.

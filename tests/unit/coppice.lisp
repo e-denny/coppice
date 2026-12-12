@@ -4511,6 +4511,99 @@ would have committed."
                                        surface))
           "and it maximizes the focused frame"))))
 
+(deftest a-click-moves-the-focus-model-with-the-keyboard
+  ;; The bug this covers: a press focuses the window through the framework's
+  ;; click-to-focus, which is not a command, and the group's focused client stayed on
+  ;; the window the person had just left.  Super+m then maximized the other window.
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (first-surface) (fake-window compositor)
+      (multiple-value-bind (second-surface) (fake-window compositor)
+        (let ((workspace (coppice:current-workspace compositor))
+              (seat (cf:compositor-seat compositor)))
+          (ok (eq second-surface (coppice:workspace-focused workspace))
+              "the last-mapped window is the focused one")
+          (cf:inject-pointer-motion compositor 50 50)
+          (cf:inject-pointer-button compositor :left :pressed)
+          (cf:inject-pointer-button compositor :left :released)
+          (ok (eq first-surface (srv:seat-keyboard-focus seat))
+              "a press gives the clicked window the keyboard")
+          (ok (eq first-surface (coppice:workspace-focused workspace))
+              "and the group's focused client follows it")
+          (ok (coppice:toggle-maximized-window compositor)
+              "maximizing the focused window answers with a frame")
+          (ok (coppice:frame-maximized-p
+               (coppice:workspace-frame-of workspace first-surface))
+              "the clicked window's frame is the one that maximizes")
+          (ok (not (coppice:frame-maximized-p
+                    (coppice:workspace-frame-of workspace second-surface)))
+              "and the window it replaced is left alone"))))))
+
+(deftest following-the-mouse-moves-the-focus-model-with-the-keyboard
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (first-surface) (fake-window compositor)
+      (multiple-value-bind (second-surface) (fake-window compositor)
+        (let ((workspace (coppice:current-workspace compositor)))
+          (ok (eq second-surface (coppice:workspace-focused workspace))
+              "the last-mapped window is the focused one")
+          (coppice:set-focus-follows-mouse compositor t)
+          (cf:inject-pointer-motion compositor 50 50)
+          (ok (eq first-surface
+                  (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
+              "resting the pointer over a window gives it the keyboard")
+          (ok (eq first-surface (coppice:workspace-focused workspace))
+              "and the group's focused client follows it"))))))
+
+(deftest activating-a-window-shows-its-group-and-focuses-it
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (window node) (fake-window compositor)
+      (declare (ignore node))
+      (let* ((first (coppice:current-workspace compositor))
+             (second (coppice:workspace-named "2")))
+        (coppice:assign-client :client window
+                               :region (coppice:current-region compositor)
+                               :group second :compositor compositor)
+        (coppice:switch-workspace "1" :compositor compositor)
+        (ok (eq first (coppice:current-workspace compositor))
+            "group one is the one on screen")
+        (ok (cf:show-and-focus-surface compositor window)
+            "an activation of a window in group two is answered")
+        (ok (eq second (coppice:current-workspace compositor))
+            "and the group it belongs to is shown")
+        (ok (eq window (coppice:workspace-focused second))
+            "with the window as its focused client")
+        (ok (eq window (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
+            "and the keyboard on it")))))
+
+(deftest a-click-on-another-screen-makes-it-the-focused-one
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((second (coppice:add-output :compositor compositor :name "SECOND-1"
+                                     :x 0 :y 0 :width 320 :height 240
+                                     :workspace-count 2)))
+      (coppice:relayout-outputs compositor)
+      (let* ((first (first (coppice:compositor-outputs compositor)))
+             (region (coppice:output-primary-region second)))
+        (multiple-value-bind (window node) (fake-window compositor)
+          (declare (ignore node))
+          (coppice:assign-client :client window :region region
+                                 :group (coppice:region-group region "1")
+                                 :compositor compositor)
+          (setf (coppice:focused-output compositor) first)
+          (cf:inject-pointer-motion compositor 450 50)
+          (ok (eq window (nth-value 0 (cf:surface-under-cursor compositor)))
+              "the pointer is over the window on the second screen")
+          (cf:inject-pointer-button compositor :left :pressed)
+          (cf:inject-pointer-button compositor :left :released)
+          (ok (eq window (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
+              "the press gives that window the keyboard")
+          (ok (eq second (coppice:focused-output compositor))
+              "and the screen it is on becomes the focused one")
+          (ok (coppice:toggle-maximized-window compositor)
+              "maximizing the focused window answers with a frame")
+          (ok (coppice:frame-maximized-p
+               (coppice:workspace-frame-of (coppice:region-selection region)
+                                           window))
+              "which is that window's frame"))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Closing, killing and the scratchpad
 ;;;

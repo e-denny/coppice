@@ -861,7 +861,10 @@ running, so a key press always changes the geometry.  `(toggle-maximized)` fills
 the focused frame's group area with the window and hides the rest, `(minimize)` takes the
 focused window out of the arrangement without closing it, and `(unminimize)` puts the most
 recently minimized window of the group back -- a bar's activate does the same for the
-window it names.  `(close-window)` asks the focused window's client to close and
+window it names.  The focused window is the one with the keyboard, so a click, a rest of
+the pointer in a follow-the-mouse session, or a bar's activate changes what the next key
+acts on, and makes the screen that window is on the focused output (D225).
+`(close-window)` asks the focused window's client to close and
 `(kill-window)` ends that client's connection, which no client can ignore;
 `(move-to-scratchpad)` keeps the focused window out of every arrangement and
 `(scratchpad-toggle)` shows it as a floating frame centred over the selected group, or
