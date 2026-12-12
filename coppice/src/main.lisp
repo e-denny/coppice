@@ -18,7 +18,9 @@
   --headless            draw into memory; input comes from injection (a test backend)
   --nested              run as a window inside the compositor in WAYLAND_DISPLAY
   --drm                 take a VT: a seat, the card it hands out, and that screen
-  --gl                  draw with the GPU (EGL/GLES2) instead of pixman; needs --drm
+  --gl                  draw with the GPU (EGL/GLES2); this is the default, and the flag
+                        is accepted so an older command line keeps working
+  --no-gl               draw with the reference renderer (pixman) instead of the GPU
   --card PATH           the card to take with --drm (default /dev/dri/card0)
   --connector NAME      which output of it to program; with none, every connected
                         connector becomes a screen, the first one first
@@ -45,7 +47,9 @@
   --help                this text
 
 With no mode, coppice nests when WAYLAND_DISPLAY names a live compositor and runs
-headless otherwise.  Alt+Escape quits, Alt+j and Alt+k focus the next and previous
+headless otherwise.  A session draws with the GPU: --no-gl asks for the reference
+renderer, and a machine whose EGL cannot be opened is told so and falls back to it.
+A nested session draws into the parent's buffers, so --no-gl is what it gets either way.  Alt+Escape quits, Alt+j and Alt+k focus the next and previous
 window, and Alt with a digit from 1 to 9 shows that workspace.  SIGINT and SIGTERM stop
 the session as Alt+Escape does, and SIGHUP reloads the configuration; a running session
 also reloads when its configuration file changes on disk.  The running image is the
@@ -77,10 +81,13 @@ WIDTH and HEIGHT."
 ARGUMENTS is the command-line tail as a list of strings.  Signals an error naming the
 offending argument when an option is unknown or a value is missing.  The value none
 for --state-file turns the state file off, and --restore-workspace asks for the
-remembered workspace rather than the first one, which is the default.  Returns :HELP
-when --help was given."
+remembered workspace rather than the first one, which is the default.  GL is ON unless
+--no-gl says otherwise: a compositor draws with the GPU, and --gl stays accepted because
+a command line that names the default it already has is not a mistake (D229).  Returns
+:HELP when --help was given."
   (let ((options '())
         (mode nil)
+        (gl t)
         (help nil)
         (check nil)
         (check-path nil))
@@ -94,7 +101,8 @@ when --help was given."
                  ((string= argument "--headless") (setf mode :headless))
                  ((string= argument "--nested") (setf mode :nested))
                  ((string= argument "--drm") (setf mode :drm))
-                 ((string= argument "--gl") (setf options (list* :gl t options)))
+                 ((string= argument "--gl") (setf gl t))
+                 ((string= argument "--no-gl") (setf gl nil))
                  ((string= argument "--card")
                   (setf options (list* :card (value) options))
                   (skip))
@@ -186,7 +194,8 @@ when --help was given."
     (cond
       (help :help)
       (check (list :check-config check-path))
-      (t (list* :mode (or mode (if (parent-socket-p) :nested :headless)) options)))))
+      (t (list* :mode (or mode (if (parent-socket-p) :nested :headless))
+                :gl gl options)))))
 
 (defun install-stop-signals (session)
   "Stop SESSION cleanly on SIGINT and SIGTERM, and return SESSION.

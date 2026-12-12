@@ -394,6 +394,24 @@ draw into -- and waits for its own socket instead of taking another screen's."
       (relayout-outputs compositor))
     changed))
 
+(defun gpu-renderer-or-reference ()
+  "The GPU renderer when this machine can draw with it, the reference renderer when not.
+
+Signals nothing.  A machine with no libEGL, a driver that cannot take a client's byte
+order, or a GPU stack somebody broke is still a machine this compositor runs on: shm and
+dumb buffers are the ground floor, and the GPU is the faster way to the same pixels.  The
+warning is what keeps that fallback honest -- a session that quietly drew with the
+reference renderer would make a broken GPU stack look like a slow one -- and --no-gl is
+how a person asks for the fallback on purpose."
+  (handler-case
+      (gles2:make-gles2-renderer)
+    (gles2:gles2-error (condition)
+      (srv:log-message
+       :warn
+       "session: the GPU could not be opened (~A); drawing with the reference renderer. Pass --no-gl to ask for this."
+       condition)
+      (cf.render:reference-renderer))))
+
 (defun start (&key (mode :headless)
                    width height (scale nil) (workspace-count 9)
                    (grouping :desktops) (lifecycle :fixed) (minimum 1)
@@ -440,7 +458,9 @@ screen of its own, the first connected one first, placed left to right in the co
 layout space.  A connector plugged in or pulled out later is noticed within a second:
 the new screen appears, the vanished one is removed with its windows filed onto the first
 screen, and every screen keeps its own buffers, its own flip and its own region tree.  RENDERER is the renderer to draw with, and GL asks
-for the GPU renderer when there is one.
+for the GPU renderer when there is one.  GL is not START's default -- the command line is
+where "the GPU unless told otherwise" lives (D229) -- because a caller that builds a
+compositor for a test wants the reference renderer and no driver in the way.
 
 STATE-FILE is where the current workspaces are remembered and defaults to
 DEFAULT-STATE-FILE; NIL starts a session that writes no state, which is what a test
@@ -474,7 +494,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                           :display-name (or display-name "coppice-1")
                           :runtime-dir runtime-dir
                           :renderer (or renderer
-                                        (when gl (gles2:make-gles2-renderer)))
+                                        (when gl (gpu-renderer-or-reference)))
                           :restore-workspace restore-workspace
                           :state-file state-path)))
          (make-instance 'session :mode :headless :compositor compositor)))
@@ -518,6 +538,13 @@ is missing, the seat is refused, or the screen cannot be programmed."
              (extra-outputs '()))
          (handler-case
              (progn
+               ;; The GPU is opened before the seat, so a machine that cannot draw with
+               ;; it says so on a terminal somebody can read, rather than after taking
+               ;; the screen away from the text console this was started from.  What it
+               ;; answers on failure is the reference renderer, not an error: a VT
+               ;; session that drew with pixman yesterday still draws with pixman.
+               (when (and gl (null renderer))
+                 (setf renderer (gpu-renderer-or-reference)))
                (setf seat (handler-case
                               (seat:open-session :name seat-name)
                             (seat:session-error (condition)

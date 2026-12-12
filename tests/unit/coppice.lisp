@@ -865,6 +865,22 @@ to go out."
       (format nil "--restore-workspace asks for the remembered one, got ~S"
               (coppice::parse-arguments '("--restore-workspace")))))
 
+(deftest the-command-line-runs-on-the-gpu
+  ;; A compositor draws with the GPU unless it is told not to (D229): the default is the
+  ;; one the command line writes down, and --no-gl is the only way out of it.  --gl is
+  ;; still accepted, because a script that names the default it already has is not a
+  ;; mistake and should not start failing on an option nobody removed from it.
+  (ok (eq t (getf (coppice::parse-arguments '()) :gl))
+      "a session asks for the GPU when the command line says nothing")
+  (ok (eq t (getf (coppice::parse-arguments '("--drm")) :gl))
+      "and a VT session asks for it too")
+  (ok (null (getf (coppice::parse-arguments '("--no-gl")) :gl))
+      "--no-gl is the reference renderer")
+  (ok (eq t (getf (coppice::parse-arguments '("--gl")) :gl))
+      "while --gl, the spelling from before the default, is still accepted")
+  (ok (null (getf (coppice::parse-arguments '("--gl" "--no-gl")) :gl))
+      "and the last of the two wins, as every option here works"))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Grouping models: desktops and tags
 ;;; ---------------------------------------------------------------------------

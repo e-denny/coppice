@@ -8,12 +8,18 @@
 #   ./scripts/coppice.sh                    a session -- nested when WAYLAND_DISPLAY
 #                                           names a live compositor, headless otherwise
 #   ./scripts/coppice.sh --nested           a window inside the session you are in
-#   ./scripts/coppice.sh --drm --gl         take a VT and draw with the GPU
+#   ./scripts/coppice.sh --drm              take a VT; draws with the GPU
+#   ./scripts/coppice.sh --drm --no-gl      the same, with the reference renderer
 #   ./scripts/coppice.sh --check-config     validate the configuration and exit
-#   ./scripts/coppice.sh --drm --gl --eval-socket --slynk
+#   ./scripts/coppice.sh --drm --eval-socket --slynk
 #
 # Every argument is coppice's own (`./scripts/coppice.sh --help` prints the list);
-# none is interpreted here.  The one thing this script decides is where the Lisp
+# none is interpreted here.  The GPU is the compositor's own default (D229), so it is
+# not passed from here: one place decides how a session draws, and a machine whose EGL
+# cannot be opened is told so and falls back to the reference renderer rather than
+# refusing to start.  `--no-gl` is the way to ask for that deliberately.
+#
+# The one thing this script decides is where the Lisp
 # comes from -- this checkout on ASDF's source registry, and CFFI from Quicklisp,
 # found by scripts/lib.sh -- which is the same image the test scripts load -- and
 # which configuration file a session reads: $XDG_CONFIG_HOME/coppice/init.lisp,
