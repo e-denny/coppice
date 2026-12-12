@@ -46,9 +46,11 @@
   --slynk [PORT]        start a SLYNK server on 127.0.0.1:PORT (default 4005); needs slynk
   --help                this text
 
-With no mode, coppice nests when WAYLAND_DISPLAY names a live compositor and runs
-headless otherwise.  A session draws with the GPU: --no-gl asks for the reference
-renderer, and a machine whose EGL cannot be opened is told so and falls back to it.
+With no mode, coppice takes the screen: it nests when WAYLAND_DISPLAY names a live
+compositor and takes a VT otherwise, so `coppice` from a text console is a session on
+that console.  --headless draws into memory and has to be asked for.  A session draws
+with the GPU: --no-gl asks for the reference renderer, and a machine whose EGL cannot be
+opened is told so and falls back to it.
 A nested session draws into the parent's buffers, so --no-gl is what it gets either way.  Alt+Escape quits, Alt+j and Alt+k focus the next and previous
 window, and Alt with a digit from 1 to 9 shows that workspace.  SIGINT and SIGTERM stop
 the session as Alt+Escape does, and SIGHUP reloads the configuration; a running session
@@ -194,8 +196,7 @@ a command line that names the default it already has is not a mistake (D229).  R
     (cond
       (help :help)
       (check (list :check-config check-path))
-      (t (list* :mode (or mode (if (parent-socket-p) :nested :headless))
-                :gl gl options)))))
+      (t (list* :mode (or mode (default-mode)) :gl gl options)))))
 
 (defun install-stop-signals (session)
   "Stop SESSION cleanly on SIGINT and SIGTERM, and return SESSION.

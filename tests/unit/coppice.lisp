@@ -865,6 +865,21 @@ to go out."
       (format nil "--restore-workspace asks for the remembered one, got ~S"
               (coppice::parse-arguments '("--restore-workspace")))))
 
+(deftest the-command-line-takes-the-screen-when-there-is-no-parent
+  ;; A command line that names no mode is a person starting a compositor, so it means one
+  ;; of the two things that draws: a window inside the session it was started from, or the
+  ;; screen it was started on (D230).  Headless -- the test backend -- used to be the
+  ;; answer here, and a session started that way ran perfectly while drawing nothing.
+  (ok (eq :nested (coppice::default-mode t))
+      "a live parent is a nested session")
+  (ok (eq :drm (coppice::default-mode nil))
+      "no parent is a VT session, not a session in memory")
+  (ok (member (getf (coppice::parse-arguments '()) :mode) '(:nested :drm))
+      (format nil "and a bare command line never starts headless, got ~S"
+              (coppice::parse-arguments '())))
+  (ok (eq :drm (coppice::default-mode (coppice::parent-socket-p "/nonexistent/parent")))
+      "a WAYLAND_DISPLAY naming a socket that is not there is not a parent"))
+
 (deftest the-command-line-runs-on-the-gpu
   ;; A compositor draws with the GPU unless it is told not to (D229): the default is the
   ;; one the command line writes down, and --no-gl is the only way out of it.  --gl is

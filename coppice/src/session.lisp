@@ -72,11 +72,22 @@ socket this has to find.  Returns the path, or NIL when NAME is NIL."
 (defun parent-socket-p (&optional (name (uiop:getenv "WAYLAND_DISPLAY")))
   "True when NAME names a socket that exists.
 
-This is the default mode's question: a compositor started with no mode nests inside
-the session it was started from when that session has a socket, and runs headless
-otherwise."
+This is the default mode's question: a compositor started with no mode nests inside the
+session it was started from when that session has a socket, and takes a VT otherwise.
+"
   (let ((path (parent-socket-path name)))
     (and path (probe-file path) t)))
+
+(defun default-mode (&optional (parent-p (parent-socket-p)))
+  "The mode a command line that names none starts in: :NESTED beside a parent, :DRM on a VT.
+
+PARENT-P is the answer to "is there a session around me", and defaults to whether
+WAYLAND_DISPLAY names a socket that exists.  Two modes and no third: a session either runs
+inside the compositor it was started from or takes the screen, because those are the two
+things a person starting a compositor means.  :HEADLESS draws into memory and exists for
+tests and for a machine with no screen at all, so it has to be asked for by name -- a
+default that quietly drew nothing is what a console start used to get (D230)."
+  (if parent-p :nested :drm))
 
 (defun install-vt-bindings (compositor seat)
   "Bind Ctrl+Alt+F1 through Ctrl+Alt+F12 to a VT switch on SEAT, and return COMPOSITOR.
@@ -548,7 +559,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                (setf seat (handler-case
                               (seat:open-session :name seat-name)
                             (seat:session-error (condition)
-                              (error "a VT session needs a seat this user may take, and this one was refused (~A): run coppice --drm from a text console, not from inside a compositor that already owns the screen"
+                              (error "a VT session needs a seat this user may take, and this one was refused (~A): start coppice from a text console, not from inside a compositor that already owns the screen (--headless draws into memory and takes no seat)"
                                      condition))))
                (setf output (vt:open-vt-output seat :path card :connector connector
                                                     :crtc-id crtc-id :renderer renderer))

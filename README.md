@@ -240,9 +240,12 @@ What exists:
   `coppice:main` nests by default when WAYLAND_DISPLAY names a live compositor -- and takes
   the parent output's scale, so a window inside a scale-2 session draws at density 2 rather
   than presenting a scale-1 buffer to be stretched -- and
-  `--headless`/`--nested`/`--drm` choose explicitly. A session draws with the GPU
-  (EGL/GLES2): `--no-gl` asks for the reference pixman renderer, and a machine whose EGL
-  cannot be opened is told so and falls back to it rather than refusing to start (D229). On a VT every connected connector
+  `--headless`/`--nested`/`--drm` choose explicitly. With no mode a session takes the
+  screen: it nests when WAYLAND_DISPLAY names a live compositor and takes a VT otherwise,
+  so `coppice` typed at a text console is a session on that console; `--headless` draws
+  into memory and has to be asked for (D230). A session draws with the GPU (EGL/GLES2):
+  `--no-gl` asks for the reference pixman renderer, and a machine whose EGL cannot be
+  opened is told so and falls back to it rather than refusing to start (D229). On a VT every connected connector
   becomes a screen of its own, placed left to right with its own frame, regions and
   `wl_output`, and a cable plugged in or pulled out is noticed within a second: the new
   screen appears with the tree the configuration describes for it, and a vanished one
