@@ -246,22 +246,94 @@ width often is not -- 550 fails and 100 does not -- so the rows are padded rathe
 the shape being rejected."
   (logand (+ width 3) (lognot 3)))
 
+(defun coverage-at (x y width height radius thickness)
+  "The coverage of the pixel whose top-left corner is X, Y in a WIDTH x HEIGHT shape.
+
+THICKNESS 0 is a filled shape and a positive value the border band of that width, and
+RADIUS rounds the corners.  Answers 0 to 255.  One function so that a mask's every pixel
+is the same question asked of the same place, whether it is asked about one pixel or
+about a band of them, and so a mask can be checked against the coverage statement
+instead of against itself."
+  (or (if (plusp thickness)
+          (rounded-ring-coverage (+ x 0.5) (+ y 0.5) width height radius thickness)
+          (rounded-coverage (+ x 0.5) (+ y 0.5) width height radius))
+      0))
+
+(defun flat-span (extent radius thickness)
+  "Two values: the pixels of EXTENT whose coverage does not depend on that axis.
+
+A pixel whose centre is at least RADIUS from both ends of a shape is beside the shape's
+straight edge: its distance to the outline has no component along this axis, so every
+pixel of that row (or column) inside this span has the coverage the others have.  RADIUS
+is clamped to half the extent, as ROUNDED-COVERAGE clamps it, and a shape thin enough to
+have no flat part answers an empty range.
+
+A shape with a THICKNESS is a band, and a band's hole ends the span before the outer
+shape's corner does: inside the hole the coverage is zero for a reason the outer shape
+does not explain.  So the span is where the outer shape and the band's inner shape are
+both flat -- and when the band is thick enough to have no hole, there is nothing the
+inner shape stops and the outer one decides alone.  Returns the start and end of a
+half-open range."
+  (let* ((outer-start (max 0 (min radius (floor extent 2))))
+         (outer-end (- extent outer-start))
+         (inner-extent (- extent (* 2 thickness))))
+    (if (or (not (plusp thickness)) (not (plusp inner-extent)))
+        (values outer-start outer-end)
+        (let* ((inner-start (max 0 (min (- radius thickness)
+                                        (floor inner-extent 2))))
+               (start (max outer-start (+ thickness inner-start)))
+               (end (min outer-end (- extent thickness inner-start))))
+          (values start (max start end))))))
+
 (defun make-rounded-mask (width height radius thickness)
   "The coverage mask of a WIDTH x HEIGHT shape: a row-major octet vector.
 
 THICKNESS 0 is a filled shape and a positive value is the border band of that width.
 The vector has one byte per pixel plus the padding MASK-STRIDE describes, and is what
-ROUNDED-MASK caches."
+ROUNDED-MASK caches.
+
+Built band by band, because the coverage of a pixel depends on the shape only through
+its distance to the outline, and that distance is zero for every pixel between the
+corners: FLAT-SPAN names the rows and the columns beside the straight edges, where a
+whole row or column has one coverage, and what is left of the shape after those bands is
+the four corner squares.  A frame's background at 1920x1080 is therefore six hundred
+coverage computations and a row fill per line rather than two million -- and it is built
+on the first frame at a new size, which is exactly the moment a person is waiting: the
+first maximize of a window was measurably slower than the second because the second
+found the shape's mask already cached (D228)."
   (let* ((stride (mask-stride width))
          (octets (make-array (* stride height) :element-type '(unsigned-byte 8)
                                                  :initial-element 0)))
-    (dotimes (y height)
-      (dotimes (x width)
-        (setf (aref octets (+ (* y stride) x))
-              (if (plusp thickness)
-                  (rounded-ring-coverage (+ x 0.5) (+ y 0.5)
-                                         width height radius thickness)
-                  (rounded-coverage (+ x 0.5) (+ y 0.5) width height radius)))))
+    (multiple-value-bind (flat-left flat-right) (flat-span width radius thickness)
+      (multiple-value-bind (flat-top flat-bottom) (flat-span height radius thickness)
+        ;; Between the two flat bands every pixel has the same coverage: a filled shape
+        ;; is solid there and a border band is its hole there.
+        (let ((inside (coverage-at flat-left flat-top width height radius thickness)))
+          (loop for y from flat-top below flat-bottom
+                do (fill octets inside
+                         :start (+ (* y stride) flat-left)
+                         :end (+ (* y stride) flat-right))))
+        ;; A column outside the flat band crosses the flat rows, where the coverage
+        ;; depends on this axis alone, so one answer fills the column.
+        (loop for x below width
+              unless (<= flat-left x (1- flat-right))
+                do (let ((value (coverage-at x flat-top width height radius thickness)))
+                     (loop for y from flat-top below flat-bottom
+                           do (setf (aref octets (+ (* y stride) x)) value))))
+        ;; A row outside the flat band has one coverage between the flat columns and a
+        ;; corner at each end, which is the only place a pixel is asked on its own.
+        (loop for y below height
+              unless (<= flat-top y (1- flat-bottom))
+                do (let ((row (* y stride)))
+                     (fill octets (coverage-at flat-left y width height radius thickness)
+                           :start (+ row flat-left)
+                           :end (+ row flat-right))
+                     (loop for x below flat-left
+                           do (setf (aref octets (+ row x))
+                                    (coverage-at x y width height radius thickness)))
+                     (loop for x from flat-right below width
+                           do (setf (aref octets (+ row x))
+                                    (coverage-at x y width height radius thickness)))))))
     octets))
 
 (defparameter +rounded-mask-cache-size+ 256

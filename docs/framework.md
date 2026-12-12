@@ -624,7 +624,10 @@ node has a position in its parent's space, a visibility flag and a parent.
 - **Rounded rectangles are a renderer primitive** (D163): `FILL-ROUNDED-RECT` and
   `STROKE-ROUNDED-RECT` build or draw an antialiased mask -- cached per size and radius in
   pixman, a signed-distance shader in GLES2 -- and radius 0 takes the existing rectangle path,
-  so every current pixel test stays byte-identical.
+  so every current pixel test stays byte-identical. The pixman mask is built band by band,
+  because a pixel's coverage depends on the shape only through its distance to the outline
+  and that distance is zero between the corners: a frame-sized shape costs its corners, not
+  its area (D228).
 - **A row's picture is a snapshot, taken once** (D52). `scene:snapshot-surface` reads a
   surface's current buffer into premultiplied ARGB8888 at *the resolution it will be drawn at*
   (the layout box times the output scale), and `make-snapshot-node` draws those octets as a box.

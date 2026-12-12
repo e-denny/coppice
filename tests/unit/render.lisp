@@ -826,6 +826,58 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
                "a border of the same size is a second shape"))
       (render:destroy-target target))))
 
+(deftest a-mask-is-the-coverage-of-every-pixel
+  ;; A mask is built band by band rather than pixel by pixel, so the question is whether
+  ;; the bands say what a scan of the whole shape says.  The reference here is
+  ;; ROUNDED-COVERAGE and ROUNDED-RING-COVERAGE -- the statement of what a rounded
+  ;; shape's coverage is at a point -- asked about every pixel of the shape, which is
+  ;; the shape of the question the band construction answers once per band (D228).
+  ;; The shapes are the ones the bands have to get right: no radius, a radius smaller
+  ;; than the border, a border as thick as the radius, a border as thick as the shape, an
+  ;; axis too short for two radii, and both odd and even extents.
+  (dolist (shape '((40 40 0 0) (40 40 6 0) (40 40 6 3) (40 40 6 7)
+                   (40 40 8 8) (31 13 6 0) (31 13 6 1) (31 13 6 6)
+                   (12 12 6 4) (9 7 4 2) (9 7 0 2) (5 5 2 2) (3 17 3 1)
+                   (17 3 3 1) (2 2 1 0) (1 1 0 0) (1 1 0 1) (7 5 3 0)))
+    (destructuring-bind (width height radius thickness) shape
+      (let ((mask (pix::make-rounded-mask width height radius thickness))
+            (stride (pix::mask-stride width))
+            (wrong '()))
+        (dotimes (y height)
+          (dotimes (x width)
+            (let ((want (if (plusp thickness)
+                            (pix::rounded-ring-coverage (+ x 0.5) (+ y 0.5)
+                                                        width height radius thickness)
+                            (pix::rounded-coverage (+ x 0.5) (+ y 0.5)
+                                                   width height radius))))
+              (unless (= want (aref mask (+ (* y stride) x)))
+                (push (list x y want (aref mask (+ (* y stride) x))) wrong)))))
+        (ok (null wrong)
+            (format nil "~S: ~D pixel~:P differ from a scan of the shape, ~S"
+                    shape (length wrong) (subseq wrong 0 (min 4 (length wrong)))))))))
+
+(deftest a-flat-span-is-the-part-of-a-shape-beside-its-straight-edge
+  ;; FLAT-SPAN is the whole reason a mask is fast, so it is asked the questions the
+  ;; bands rely on: which pixels of an axis have zero distance to the outline, and where
+  ;; a band's hole stops that being true.
+  (multiple-value-bind (start end) (pix::flat-span 100 6 0)
+    (ok (equal (list start end) '(6 94))
+        "a radius takes its pixels off both ends"))
+  (multiple-value-bind (start end) (pix::flat-span 100 0 0)
+    (ok (equal (list start end) '(0 100)) "no radius is flat everywhere"))
+  (multiple-value-bind (start end) (pix::flat-span 100 80 0)
+    (ok (equal (list start end) '(50 50))
+        "a radius is clamped to half the extent, as the coverage clamps it"))
+  (multiple-value-bind (start end) (pix::flat-span 100 6 2)
+    (ok (equal (list start end) '(6 94))
+        "a border thinner than the radius stops where the border's own corners do"))
+  (multiple-value-bind (start end) (pix::flat-span 100 6 10)
+    (ok (equal (list start end) '(10 90))
+        "a border thicker than the radius is flat only inside the hole"))
+  (multiple-value-bind (start end) (pix::flat-span 100 6 50)
+    (ok (equal (list start end) '(6 94))
+        "a border as thick as the shape has no hole, so the outer radius decides")))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The seam
 ;;; ---------------------------------------------------------------------------

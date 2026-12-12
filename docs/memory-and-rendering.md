@@ -212,7 +212,11 @@ the thickness, which is a frame's border with round corners. A radius of zero is
 `fill-rect` exactly, on both renderers, so chrome that asks for no rounding keeps the
 pixels it had. The reference renderer caches a coverage mask per (width, height, radius,
 thickness) on the renderer -- a repaint composites a cached mask, a resize pays for one
-mask -- and the GPU renderer computes the same shape's signed distance per fragment.
+mask -- and it builds that mask band by band rather than pixel by pixel: the coverage of
+a pixel is a function of its distance to the outline, that distance is zero for every
+pixel between the corners, so a whole row or column of a side has one coverage and only
+the four corner squares are asked one pixel at a time (D228).  The GPU renderer computes
+the same shape's signed distance per fragment.
 
 - **A target is one drawable surface**, not a frame: an in-memory image (headless), a
   mapping somebody else owns (a nested session's parent buffer, a DRM dumb buffer), and
