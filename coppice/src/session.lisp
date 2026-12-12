@@ -645,7 +645,10 @@ its parent gets a new layout."
         (let ((workspace (current-workspace compositor)))
           (when workspace
             (let ((focus (workspace-focused workspace)))
-              (cf:focus-surface compositor (and (live-window-p focus) focus)))))))
+              (cf:focus-surface compositor (and (live-window-p focus) focus))
+              ;; The chrome was drawn before the keyboard was put back on the window;
+              ;; the active frame is read from the focus stack (D226).
+              (sync-decorations compositor))))))
     ;; A lock client that has exited is noticed here, once per cycle, rather than when
     ;; the next lock is wanted: a lock screen that died has to be in the log.
     (supervise-lock-client compositor)

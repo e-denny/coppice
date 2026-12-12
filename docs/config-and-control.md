@@ -1106,7 +1106,8 @@ same helper, so the border is part of where a window is.
   client, the same operation as `ROTATE-FRAME` with an index.
 - **Active and inactive.**  A frame containing the focused client uses the active colours;
   the rest use the inactive ones.  A focus change damages two borders and two bars, not the
-  screen.
+  screen.  The colours are resolved after the keyboard moves, so a group switch colours the
+  frame it returns to rather than the one it left (D226).
 - **`:bar :auto`** draws a bar for a client that asks for server-side decoration and none
   for one that draws its own; `:always` and `:never` override that.  A client that never
   binds the manager has no preference and gets the bar.  The compositor agrees with the

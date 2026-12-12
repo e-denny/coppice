@@ -474,7 +474,10 @@ to go out."
           "a name already in use is refused"))))
 
 (deftest deleting-a-workspace-returns-to-the-one-before-it
-  (with-coppice (compositor :workspace-count 3)
+  (with-coppice (compositor :workspace-count 3 :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 4 :bar :never
+  :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
     (multiple-value-bind (window) (fake-window compositor)
       (coppice:move-window-to-workspace "3" :compositor compositor)
       (let ((group (coppice:create-workspace :compositor compositor)))
@@ -489,7 +492,39 @@ to go out."
                            (coppice:current-workspace compositor)))
             "the group before it takes the screen")
         (ok (scene:node-visible-p (cf:surface-scene-node window))
-            "and its windows are drawn again")))))
+            "and its windows are drawn again")
+        ;; The chrome is resolved from the focus stack, and the keyboard moved after the
+        ;; layout; the window that comes back has to be coloured active (D226).
+        (cf:inject-pointer-motion compositor 750 550)
+        (cf:render-frame compositor)
+        (ok (= #xFFFF0000 (cf:frame-pixel compositor 0 0))
+            "and the frame that takes the keyboard wears the active colours")))))
+
+(deftest deleting-the-shown-group-colours-the-group-it-reveals
+  ;; The revealed group's remembered window is not the front of the focus stack: the
+  ;; keyboard was left on a window of an earlier group before the empty group was shown.
+  ;; The chrome is drawn before the keyboard moves back, so without a sync the revealed
+  ;; frame is coloured inactive (D226).
+  (with-coppice (compositor :workspace-count 3 :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 4 :bar :never
+  :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
+    (multiple-value-bind (one) (fake-window compositor)
+      (coppice:switch-workspace "2" :compositor compositor)
+      (multiple-value-bind (two) (fake-window compositor)
+        (coppice:switch-workspace "1" :compositor compositor)
+        (ok (eq one (coppice:workspace-focused
+                     (coppice:workspace-named "1" compositor))))
+        (coppice:switch-workspace "3" :compositor compositor)
+        (ok (coppice:delete-workspace :compositor compositor)
+            "the empty group is deleted")
+        (ok (eq two (coppice:workspace-focused
+                     (coppice:current-workspace compositor)))
+            "so the group before it, and its window, come back")
+        (cf:inject-pointer-motion compositor 750 550)
+        (cf:render-frame compositor)
+        (ok (= #xFFFF0000 (cf:frame-pixel compositor 0 0))
+            "and its frame is coloured active")))))
 
 (deftest a-group-with-windows-is-not-deleted
   (with-coppice (compositor :workspace-count 3)
@@ -949,6 +984,36 @@ to go out."
               "the group that holds it is shown")
           (ok (coppice:client-displayed-p surface compositor)
               "and the client is displayed"))))))
+
+(deftest clicking-the-overview-colours-the-client-it-focuses
+  ;; The chrome is resolved from the focus stack, and OVERVIEW-SELECT ran the layout
+  ;; before giving the client the keyboard.  The window of the group it leaves is still
+  ;; at the front of the stack, so without a sync the frame the click chose is drawn
+  ;; inactive (D226).
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 4 :bar :never
+  :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
+    (multiple-value-bind (left) (fake-window compositor)
+      (multiple-value-bind (surface) (fake-window compositor)
+        (let* ((region (coppice:current-region compositor))
+               (one (coppice:region-group region "1"))
+               (two (coppice:region-group region "2")))
+          ;; LEFT stays in group 1 and takes the keyboard back there, so the stack's front
+          ;; is group 1's window when the overview selects group 2's.
+          (coppice:assign-client :client surface :region region :group two
+                                :compositor compositor)
+          (coppice:switch-workspace one :compositor compositor)
+          (ok (eq left (coppice:workspace-focused one)))
+          (let ((entry (find-if (lambda (entry)
+                                  (eq surface (coppice:overview-entry-client entry)))
+                                (coppice:overview compositor))))
+            (ok (eq surface (coppice:overview-select entry compositor)))
+            (cf:inject-pointer-motion compositor 750 550)
+            (cf:render-frame compositor)
+            (ok (= #xFFFF0000 (cf:frame-pixel compositor 0 0))
+                "the frame the click chose is coloured active")))))))
+
 
 (deftest dragging-in-the-overview-moves-a-client-between-regions
   (with-coppice (compositor :width 1200 :height 600)
@@ -3720,6 +3785,29 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
         "focusing a frame colours its border active")
     (ok (= #xFF0000FF (cf:frame-pixel compositor 550 0))
         "and colours the frame it left inactive")))
+
+(deftest a-group-switch-colours-the-group-it-returns-to
+  ;; The bug this covers: SELECT-GROUP laid the screen out and gave the remembered window
+  ;; the keyboard afterwards, and the chrome asks the focus stack which frame is active --
+  ;; so the frame holding the keys was drawn with the inactive colours and stayed that way
+  ;; until some other event redrew the chrome.  The keys went to the right window; every
+  ;; border said none did, which reads as "no window is focused".
+  (with-coppice (compositor :width 1000 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 4 :bar :never
+  :border-active \"#ff0000\" :border-inactive \"#0000ff\")")
+    (fake-window compositor)
+    (fake-window compositor)
+    (coppice:apply-layout compositor)
+    (coppice:switch-workspace "2" :compositor compositor)
+    (fake-window compositor)
+    (coppice:switch-workspace "1" :compositor compositor)
+    (cf:inject-pointer-motion compositor 950 550)
+    (cf:render-frame compositor)
+    (ok (= #xFFFF0000 (cf:frame-pixel compositor 550 0))
+        "the frame holding the keyboard is coloured active again")
+    (ok (= #xFF0000FF (cf:frame-pixel compositor 0 0))
+        "and the other frame is inactive")))
 
 ;;; Tabs
 

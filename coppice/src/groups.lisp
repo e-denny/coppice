@@ -94,7 +94,11 @@ shown leaves the screen alone."
           (apply-layout compositor)
           (let ((focus (or (workspace-focused now)
                            (first (remove nil (workspace-shown-windows now))))))
-            (cf:focus-surface compositor (and (live-window-p focus) focus))))
+            (cf:focus-surface compositor (and (live-window-p focus) focus))
+            ;; The layout above resolved the chrome before the keyboard moved, and the
+            ;; group now on screen took focus only here; the active colours follow the
+            ;; focus stack (D226).
+            (sync-decorations compositor)))
         (when (compositor-state-file compositor)
           (ignore-errors (save-state compositor)))))
     removed))

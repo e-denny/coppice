@@ -1087,7 +1087,9 @@ An entry whose client has gone is a no-op answered with NIL."
               (or (region-output region) (focused-output compositor)))
         (apply-layout compositor)
         (cf:focus-surface compositor client)
-        (cf:request-frame compositor)
+        ;; The layout resolved the chrome against the focus stack as it was before the
+        ;; keyboard moved, so the frame this click chose would be drawn inactive (D226).
+        (sync-decorations compositor)
         client))))
 
 (defun overview-move (entry region &key group frame (compositor *compositor*))
@@ -1541,7 +1543,11 @@ already shown does nothing and is not an error.  Returns GROUP."
       (apply-layout compositor)
       (let ((focus (or (workspace-focused group)
                        (first (remove nil (workspace-shown-windows group))))))
-        (cf:focus-surface compositor (and (live-window-p focus) focus)))
+        (cf:focus-surface compositor (and (live-window-p focus) focus))
+        ;; The chrome is resolved from the focus stack, and the layout above ran before
+        ;; the keyboard moved: without this the group coming back is drawn entirely
+        ;; inactive while its remembered window really has the keys (D226).
+        (sync-decorations compositor))
       (when (compositor-state-file compositor)
         (ignore-errors (save-state compositor))))
     group))
