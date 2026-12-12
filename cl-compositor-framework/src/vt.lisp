@@ -684,6 +684,55 @@ one-second cadence."
       (t :awake))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Which card is the screen
+;;;
+;;; "The screen is card0" is a guess, and one that is wrong on an ordinary desktop: a
+;;; machine here has one GPU enumerated as card1 and no card0 at all, and a box with two
+;;; GPUs, or a vkms test bed beside a real card, has the screen on whichever of them the
+;;; firmware put it on.  A card is not a screen -- what makes it one is a connector with
+;;; something plugged into it -- and the card's own answer is available without DRM
+;;; master, so the choice is asked rather than assumed.
+
+(defun card-has-a-screen-p (path)
+  "True when the card at PATH reports a connector with something plugged into it.
+
+GETRESOURCES and GETCONNECTOR answer without DRM master, so this is a question a
+compositor can ask before it holds the screen.  A card that cannot be opened answers NIL:
+a node this process may not read is not a card a session can take either, and the seat's
+own open is where the reason belongs."
+  (handler-case
+      (let ((device (drm:open-drm-device path)))
+        (unwind-protect
+             (and (drm:drm-inventory-connected-connectors (drm:drm-inventory device)) t)
+          (drm:close-drm-device device)))
+    (drm:drm-error () nil)))
+
+(defun virtual-card-p (path)
+  "True when the card at PATH is a test bed rather than a screen.
+
+vkms answers as a connected connector always, so a machine that has loaded it beside a
+real GPU would otherwise hand a session a screen nobody is looking at."
+  (handler-case
+      (drm:drm-virtual-driver-p (drm:drm-driver-at path))
+    (drm:drm-error () nil)))
+
+(defun choose-card (&key (directory "/dev/dri")
+                         (screen-p #'card-has-a-screen-p)
+                         (virtual-p #'virtual-card-p))
+  "The path of the card a VT session should take when nobody named one, or NIL.
+
+DIRECTORY is where the card nodes are, SCREEN-P the question "does this card have a
+connector plugged in" and VIRTUAL-P "is this card a test bed", both as function designators
+so a check can answer them without a card.  The preference is a real card with a screen,
+then any card with a screen, then the first card -- a device that exists, so that the
+seat's own refusal is what a person reads -- and NIL when there is no card at all."
+  (let* ((paths (drm:drm-device-paths :directory directory))
+         (screens (remove-if-not screen-p paths)))
+    (or (find-if-not virtual-p screens)
+        (first screens)
+        (first paths))))
+
+;;; ---------------------------------------------------------------------------
 ;;; The object a compositor holds
 ;;; ---------------------------------------------------------------------------
 
@@ -714,7 +763,9 @@ enables the output it borrows from first when that one has no screen.  Most comp
 and let this function open the card.
 
 RENDERER is the renderer the frames are drawn with: NIL means the reference renderer,
-and a GPU renderer draws into the same scanout buffers imported as dma-buf.  Signals an
+and a GPU renderer draws into the same scanout buffers imported as dma-buf.  PATH is the
+card; a caller that has not been told which one to take asks CHOOSE-CARD, which is the
+question "which of these has a screen on it" and not a number.  Signals an
 error, after removing the hooks it added, when that first enable fails."
   (let ((output (make-instance 'vt-output
                                :session session :path path

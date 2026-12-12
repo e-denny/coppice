@@ -1722,6 +1722,10 @@ the console.")
   (:export
    #:vt-output-set-power
    #:*dpms-setter*
+   ;; Which card is the screen
+   #:choose-card
+   #:card-has-a-screen-p
+   #:virtual-card-p
    ;; The output
    #:vt-output
    #:open-vt-output

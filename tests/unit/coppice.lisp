@@ -896,6 +896,44 @@ to go out."
   (ok (null (getf (coppice::parse-arguments '("--gl" "--no-gl")) :gl))
       "and the last of the two wins, as every option here works"))
 
+(deftest a-session-takes-the-card-that-has-a-screen
+  ;; --card's default used to be /dev/dri/card0, which is a guess: the machine this was
+  ;; written on enumerates its only GPU as card1 and has no card0 at all, so the session
+  ;; refused to start on the card the person was looking at (D231).  The default asks the
+  ;; cards which of them has something plugged in, preferring a real card over a virtual
+  ;; one, and falls back to the first card so that a refusal names a device that exists.
+  (let* ((directory (make-test-directory))
+         (name #'file-namestring))
+    (unwind-protect
+         (progn
+           (dolist (card '("card0" "card1" "card2"))
+             (with-open-file (stream (merge-pathnames card directory)
+                                     :direction :output :if-exists :supersede
+                                     :if-does-not-exist :create)
+               (declare (ignore stream))))
+           (flet ((choose (&key screens virtuals)
+                    (cf.backend.vt:choose-card
+                     :directory (namestring directory)
+                     :screen-p (lambda (path)
+                                 (member (funcall name path) screens :test #'string=))
+                     :virtual-p (lambda (path)
+                                  (member (funcall name path) virtuals :test #'string=)))))
+             (ok (string= "card0" (funcall name (choose :screens '("card0" "card2")
+                                                        :virtuals '("card2"))))
+                 "a real card with a screen wins over a virtual one")
+             (ok (string= "card2" (funcall name (choose :screens '("card2")
+                                                        :virtuals '("card2"))))
+                 "and a virtual card is better than no screen at all")
+             (ok (string= "card1" (funcall name (choose :screens '("card1"))))
+                 "a card with a screen wins over the cards without one")
+             (ok (string= "card0" (funcall name (choose)))
+                 "no screen anywhere leaves the first card, which exists")
+             (ok (null (cf.backend.vt:choose-card
+                        :directory (namestring (make-test-directory))
+                        :screen-p (constantly nil) :virtual-p (constantly nil)))
+                 "and a machine with no card at all answers NIL rather than a path")))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Grouping models: desktops and tags
 ;;; ---------------------------------------------------------------------------

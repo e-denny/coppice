@@ -21,7 +21,8 @@
   --gl                  draw with the GPU (EGL/GLES2); this is the default, and the flag
                         is accepted so an older command line keeps working
   --no-gl               draw with the reference renderer (pixman) instead of the GPU
-  --card PATH           the card to take with --drm (default /dev/dri/card0)
+  --card PATH           the card to take with --drm (default: the first card with a
+                        connector plugged into it, which is not card0 on every machine)
   --connector NAME      which output of it to program; with none, every connected
                         connector becomes a screen, the first one first
   --parent PATH         the parent's socket (implies --nested)

@@ -27,7 +27,8 @@
   --gl                  draw with the GPU (EGL/GLES2) instead of pixman; the scanout
                         buffer is imported as a dma-buf, so nothing is copied.  Needs
                         --drm and a usable GPU; says so if there is none
-  --card PATH           the card to take with --drm (default /dev/dri/card0)
+  --card PATH           the card to take with --drm (default: the first card with a
+                        connector plugged into it, which is not card0 on every machine)
   --connector NAME      which output of it to program (default: the first connected)
   --parent PATH         the parent's socket (implies --nested)
   --size WxH            output size in layout pixels (default 1280x800)

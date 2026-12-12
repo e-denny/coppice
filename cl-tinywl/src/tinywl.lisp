@@ -667,7 +667,7 @@ parts."))
                    parent-path
                    launch
                    pump
-                   (card "/dev/dri/card0") connector crtc-id
+                   (card nil) connector crtc-id
                    (renderer nil)
                    (gl nil)
                    (seat-name "seat0")
@@ -699,7 +699,8 @@ worth reporting before a window appears.  PUMP is the nested case's escape hatch
 a parent in the same image (see CF.BACKEND.NESTED).
 
 LAUNCH, when given, is a command list started as the session's first client (see
-LAUNCH).  CARD is the DRM device path (\"/dev/dri/card0\" by default) and
+LAUNCH).  CARD is the DRM device path; NIL asks the cards which of them has something
+plugged into it (VT:CHOOSE-CARD), because that is not card0 on every machine (D231).
 CONNECTOR and CRTC-ID choose the output on it, NIL picking the first connected one.
 SEAT-NAME is the seat to take on a VT (\"seat0\" by default).  RENDERER is a CF
 renderer, and GL true asks for the GLES2 renderer.
@@ -758,7 +759,7 @@ WAYLAND_DISPLAY in the environment"))
 
 (defun start-vt (&key width height (scale 1) (background #xFF000000)
                      display-name runtime-dir launch
-                     (card "/dev/dri/card0") connector crtc-id (seat-name "seat0")
+                     (card nil) connector crtc-id (seat-name "seat0")
                      renderer gl
                      (stats-interval (stats-interval-from-environment)))
   "Start tinywl on a VT: a seat, the card it hands out, and a compositor on it.
@@ -779,6 +780,9 @@ came back blank and the compositor has to say what is on it again."
                            ;; usable EGL says so instead of taking the VT and then
                            ;; having nothing to draw with.
                            (cf.render.gles2:make-gles2-renderer))))
+         ;; A card is not a screen, and the card with the screen on it is not card0 on
+         ;; every machine: ask the cards which of them has something plugged in.
+         (card (or card (vt:choose-card)))
          (seat (handler-case (seat:open-session :name seat-name)
                  (seat:session-error (condition)
                    ;; The one failure a person will hit first, and the one whose
@@ -795,6 +799,9 @@ compositor that already owns the screen"
          (frame-log (frame-log-stream-from-environment)))
     (handler-case
         (progn
+          (unless card
+            (error "a VT session needs a card, and /dev/dri has no card* node: is the driver
+loaded?"))
           (setf output (vt:open-vt-output seat :path card :connector connector
                                                     :crtc-id crtc-id
                                                     :renderer renderer))

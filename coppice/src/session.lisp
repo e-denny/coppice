@@ -432,7 +432,7 @@ how a person asks for the fallback on purpose."
                    runtime-dir
                    parent-path
                    pump
-                   (card "/dev/dri/card0") connector crtc-id
+                   (card nil) connector crtc-id
                    (seat-name "seat0")
                    (renderer nil)
                    (gl nil)
@@ -463,7 +463,10 @@ needs a parent, taken from PARENT-PATH or WAYLAND_DISPLAY.  PUMP is the nested
 session's escape hatch when the parent runs in the same image.
 
 CARD, CONNECTOR, CRTC-ID and SEAT-NAME are the VT session's choices: the card to take
-from the seat, the connector to program, the CRTC to use, and the seat's name.  CONNECTOR
+from the seat, the connector to program, the CRTC to use, and the seat's name.  CARD NIL
+asks the cards which of them has a screen and takes that one (VT:CHOOSE-CARD), because the
+screen is not card0 on an ordinary desktop and a default that guessed was a session that
+refused to start on a machine with its GPU enumerated as card1 (D231).  CONNECTOR
 names the first screen; with no CONNECTOR every connected connector of the card becomes a
 screen of its own, the first connected one first, placed left to right in the compositor's
 layout space.  A connector plugged in or pulled out later is noticed within a second:
@@ -561,6 +564,13 @@ is missing, the seat is refused, or the screen cannot be programmed."
                             (seat:session-error (condition)
                               (error "a VT session needs a seat this user may take, and this one was refused (~A): start coppice from a text console, not from inside a compositor that already owns the screen (--headless draws into memory and takes no seat)"
                                      condition))))
+               ;; The card is chosen after the seat and before the screen: a card is not
+               ;; a screen, the card with the screen on it is not card0 on an ordinary
+               ;; desktop, and --card is how a person overrules the guess (D231).
+               (setf card (or card (vt:choose-card)))
+               (unless card
+                 (error "a VT session needs a card, and ~A has no card* node: is the driver loaded, and is /dev/dri there?"
+                        "/dev/dri"))
                (setf output (vt:open-vt-output seat :path card :connector connector
                                                     :crtc-id crtc-id :renderer renderer))
                (unless (vt:vt-output-enabled-p output)
