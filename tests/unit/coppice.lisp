@@ -4492,6 +4492,37 @@ would have committed."
                            (third (first (configure-shapes toplevel)))))
               "and the client is told the state has gone"))))))
 
+(deftest maximizing-a-frame-keeps-the-layouts-margin
+  ;; A maximized frame is the group's area, and the group's area is the region inside the
+  ;; margin the layout keeps between the outer frames and the edge.  Maximum that ignored
+  ;; the margin glued the window to the screen while every other arrangement left a gap,
+  ;; which is one arrangement contradicting the other (D227).
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor "(set-gaps :width 8 :margin 12)")
+    (multiple-value-bind (surface node toplevel)
+        (fake-window compositor :width 100 :height 100)
+      (declare (ignore node))
+      (let ((region (coppice:current-region compositor))
+            (frame (coppice:workspace-frame-of (coppice:current-workspace compositor)
+                                               surface)))
+        (ok (coppice:toggle-maximized-window compositor) "the focused frame maximizes")
+        (ok (coppice:frame-maximized-p frame))
+        (ok (equal (list (+ 12 (coppice:region-x region))
+                         (+ 12 (coppice:region-y region)))
+                   (node-position surface))
+            (format nil "the maximized window is a margin in from the edge, got ~S"
+                    (node-position surface)))
+        (destructuring-bind (width height states) (first (configure-shapes toplevel))
+          (ok (= (- (coppice:region-width region) 24) width)
+              (format nil "and is asked for the width the margin leaves, got ~D" width))
+          (ok (= (- (coppice:region-height region) 24) height)
+              (format nil "and its height, got ~D" height))
+          (ok (member xdg:+xdg-toplevel-state-maximized+ states)
+              "while still being told it is maximized"))
+        (ok (coppice:toggle-maximized-window compositor) "and restored")
+        (ok (equal '(12 12) (node-position surface))
+            "the frame is back where the layout puts it")))))
+
 (deftest a-client-s-maximize-request-goes-through-the-layout
   (with-coppice (compositor :width 1000 :height 600)
     (multiple-value-bind (surface node toplevel) (fake-window compositor)

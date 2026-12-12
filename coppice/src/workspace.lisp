@@ -598,11 +598,12 @@ which the model does not allow."
 Returns a list of (FRAME FRAME-X FRAME-Y FRAME-WIDTH FRAME-HEIGHT), the tiled frames in
 layout order and the floating ones after them.  A floating frame is not in the tree, so
 no policy divides the space for it: it keeps its own rectangle, clamped inside the
-region, or is cascaded when it has none yet.  Empty frames are included, which is what
+region, or is cascaded when it has none yet.  A maximized frame takes the region inside
+the layout's margin, and no policy is asked.  Empty frames are included, which is what
 lets one function draw the screen and another draw an overview of groups that are not
 on screen."
-  (let* ((rects (layout-frame-rects (workspace-effective-layout workspace)
-                                    workspace x y width height))
+  (let* ((layout (workspace-effective-layout workspace))
+         (rects (layout-frame-rects layout workspace x y width height))
          (tiled (length rects))
          (floating (loop for frame in (workspace-floating-frames workspace)
                          for index from tiled
@@ -613,11 +614,17 @@ on screen."
                                                           :offset +floating-cascade-offset+))))))
     ;; A maximized frame is the group's area; the others keep the rectangles the
     ;; layout gave them, because restoring maximized must be a recomputation and not a
-    ;; remembered geometry.  They are hidden until it is.
-    (loop for rect in (append rects floating)
-          collect (if (frame-maximized-p (first rect))
-                      (list (first rect) x y width height)
-                      rect))))
+    ;; remembered geometry.  They are hidden until it is.  The group's area is the
+    ;; region inside the layout's margin, exactly as every other arrangement of the
+    ;; same group is: a maximum that filled the region to the edge would be the one
+    ;; frame with no gap around it, which reads as a different window rather than the
+    ;; same window larger (D227).
+    (multiple-value-bind (area-x area-y area-width area-height)
+        (inset-rect x y width height (layout-margin layout))
+      (loop for rect in (append rects floating)
+            collect (if (frame-maximized-p (first rect))
+                        (list (first rect) area-x area-y area-width area-height)
+                        rect)))))
 
 (defun window-toplevel (window)
   "WINDOW's xdg_toplevel role, or NIL for a surface that has none."

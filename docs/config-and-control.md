@@ -858,7 +858,9 @@ otherwise -- and shows it, `:select nil` makes one without stealing the screen, 
 `(set-layout :dwindle)` gives the group a policy and keeps the gaps and margin in force;
 `(cycle-layout)` steps through the registry and skips a name that builds the policy already
 running, so a key press always changes the geometry.  `(toggle-maximized)` fills
-the focused frame's group area with the window and hides the rest, `(minimize)` takes the
+the focused frame's group area with the window and hides the rest -- the group's area
+being the region inside the layout's `:margin`, so a maximized window keeps the gap every
+other arrangement of the same group has (D227) -- `(minimize)` takes the
 focused window out of the arrangement without closing it, and `(unminimize)` puts the most
 recently minimized window of the group back -- a bar's activate does the same for the
 window it names.  The focused window is the one with the keyboard, so a click, a rest of
