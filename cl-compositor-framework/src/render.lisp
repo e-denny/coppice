@@ -370,8 +370,24 @@ so has alpha."
   (= (wayland.server:shm-buffer-format buffer) 1))
 
 (defmethod buffer-drawable-p ((buffer wayland.server:shm-buffer))
+  "Whether BUFFER's shared-memory pixels can be read right now.
+
+A destroyed wl_buffer is still drawable while a surface shows it: the protocol keeps
+the pixels alive for as long as the surface's current buffer is unreplaced, and the
+pool stays mapped while any buffer points into it.  The question is therefore the
+server's own -- BUFFER-USABLE-P, which shm answers with the buffer's retained state --
+and not the resource id's.
+
+Asking the resource instead is not a narrower answer, it is a *hole* in the screen: the
+scene builds a draw item for anything usable, and that item's opaque rectangle removes
+the background from everything it covers, so a buffer the scene believes in and the
+renderer refuses leaves the pixels neither painted nor repaired.  A wallpaper surface
+that attached a one-pixel buffer to learn its configure and then destroyed it, which is
+what a shell that has not loaded its picture yet sends, covers the whole output that
+way; every strip vacated by a window moving kept the pixels of the frame before it,
+until a lock screen hid the surface and the background was painted there again."
   (and buffer
-       (not (wayland.server:resource-destroyed-p buffer))
+       (wayland.server:buffer-usable-p buffer)
        (plusp (buffer-pixel-width buffer))
        (plusp (buffer-pixel-height buffer))
        (let ((pool (wayland.server:shm-buffer-pool buffer)))

@@ -597,7 +597,11 @@ node has a position in its parent's space, a visibility flag and a parent.
   workspaces, animations and overview possible without a rewrite (D10).
 - **Damage, clipping and culling** are per frame and per item: the diff of two draw lists plus
   the damage clients reported, painted through a pixman region; an item that is opaque hides
-  what is under it; a translucent one hides nothing (D48).
+  what is under it; a translucent one hides nothing (D48). **An opaque item is a promise the
+  renderer has to keep** (D232): the scene builds an item for every buffer it believes is
+  usable, and reads the item's opaque rectangle as "nothing is painted under this", so a
+  renderer that declines to draw one leaves a hole that neither the item nor the background
+  fills — the strip a window vacated keeps the previous frame's pixels for ever.
 - **The overlay is a second root** (D51): `scene-overlay` is drawn after the tree and before the
   cursor, and `scene-add-overlay-node` puts a node in it. Nothing that hit-tests, raises, cycles
   or clamps walks it, so an overlay node cannot be clicked, focused or moved by accident — the

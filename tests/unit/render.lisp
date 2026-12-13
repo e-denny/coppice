@@ -425,6 +425,30 @@ rectangle that disappeared, not because anything remembered the green."
       (ok (= +background+ (cf:frame-pixel compositor 2 2))
           "the area that never held anything stayed background"))))
 
+(deftest a-destroyed-buffer-a-surface-still-shows-is-still-drawable
+  "The scene and the renderer must answer the same question about a buffer's pixels.
+
+A client may destroy its wl_buffer while a surface shows it -- a shell that has not
+loaded its picture yet attaches a one-pixel buffer, commits it, and destroys it -- and
+the protocol keeps the pixels for as long as the surface's current buffer is unreplaced.
+The scene asks BUFFER-USABLE-P and builds a draw item for such a buffer, and an item's
+opaque rectangle removes the background from everything it covers.  A renderer that asked
+its own, stricter question painted nothing there, so the surface became a hole in the
+screen that neither the item nor the background filled: every strip a window vacated kept
+the pixels of the frame before it, until something hid the surface.
+
+Asked with the server's rule, the two cannot disagree, which is what this checks -- a
+picture is the same pixels whether or not the id that named them has gone."
+  (let ((surface (make-drawable-surface :width 8 :height 8)))
+    (let ((buffer (srv:surface-current-buffer surface)))
+      (srv:retain-buffer buffer)
+      (setf (srv:resource-destroyed-p buffer) t)
+      (ok (render:buffer-drawable-p buffer)
+          "a destroyed buffer that a surface still shows can be read")
+      (srv:unretain-buffer buffer)
+      (ok (not (render:buffer-drawable-p buffer))
+          "and one no surface shows any more cannot"))))
+
 (deftest a-translucent-rectangle-does-not-hide-what-is-under-it
   (with-compositor (compositor :width 32 :height 32)
     (setf (cf:compositor-cursor-visible-p compositor) nil)

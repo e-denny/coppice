@@ -229,6 +229,19 @@ the same shape's signed distance per fragment.
   renderers apply the same eight.
 - **A clip is a region**, the same region type as damage and the opaque area; pixman
   clips with it and a GL renderer scissors with it.
+- **`buffer-drawable-p` is the renderer's own answer, and it may never be stricter than
+  the scene's** (D232).  The scene builds a draw item for a buffer that
+  `wayland.server:buffer-usable-p` calls usable — which includes a `wl_buffer` the client
+  destroyed while a surface still shows it, because the protocol keeps those pixels — and
+  an item's opaque rectangle is what removes the background from everything it covers.  A
+  renderer that refused such a buffer while the item still claimed its rectangle painted
+  nothing there *and* suppressed the background, which is a hole in the screen that no
+  repaint repairs: the GPU path did exactly that for a wallpaper surface showing a
+  one-pixel buffer, and every strip a window vacated kept the previous frame's pixels
+  until something hid the surface.  So the shm method asks the server's question and then
+  that the size is positive and the pool still mapped; a renderer that cannot draw a
+  buffer the scene believed in is a bug in one of the two answers, never a reason to skip
+  the pixels.
 - **The renderer is part of the target**, so every drawing call dispatches on the thing
   being drawn into.  A target also remembers its renderer, so a session with two
   renderers cannot mix them by accident.
