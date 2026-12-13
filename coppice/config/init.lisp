@@ -48,7 +48,13 @@
 (defvar *terminal* '("kitty"))
 (defvar *startup-programs*
   '(("waybar")
-    ("swaybg" "-c" "1a1a1a")))
+    ("swaybg" "-c" "1a1a1a")
+    ;; The policy-kit agent.  Without one, anything privileged -- a git push that needs a
+    ;; passphrase, a package manager asking for the superuser -- answers "no agent is
+    ;; available" instead of asking on this screen.  Any agent will do; this is the path
+    ;; mate-polkit installs, and POLKIT-GNOME's is
+    ;; /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1.
+    ("/usr/lib/mate-polkit/polkit-mate-authentication-agent-1")))
 
 (defun launch (&rest words)
   "Start WORDS as a program in this session; (launch \"kitty\") opens a terminal."
@@ -242,6 +248,12 @@
 (add-window-rule :app-id "firefox" :workspace "2")
 (add-window-rule :app-id "pavucontrol" :float t)
 (add-window-rule :title "Picture-in-Picture" :float t)
+;; The policy-kit agent's dialog is a modal question, not a window to tile: floated at its
+;; own size with nothing rearranging around it while it waits for a password.  The app id
+;; is mate-polkit's agent and the title is the dialog's; POLKIT-GNOME's dialog carries the
+;; same title with its own app id, which is why the title rule is there as well.
+(add-window-rule :app-id "polkit-mate-authentication-agent-1" :float t)
+(add-window-rule :title "Authenticate" :float t)
 
 ;;; Layers: the bar on top and smart-hidden for a fullscreen window, the wallpaper behind
 ;;; everything.
