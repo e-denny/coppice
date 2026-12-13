@@ -236,6 +236,14 @@ ARGUMENTS defaults to the process command line.  Returns 0 after a normal stop o
               (when slynk
                 (start-slynk :port slynk))
               (start-logind-monitor (session-compositor session))
+              ;; The session says which display it is, now that the socket is bound and
+              ;; there is a name to say.  This belongs to the program and not to START for
+              ;; the same reason the logind monitor does: a compositor built by a test
+              ;; must not reach for the user manager, and only a person's session has
+              ;; services outside it to tell.
+              (publish-display-name
+               (srv:display-name
+                (cf:compositor-display (session-compositor session))))
               (install-stop-signals session)
               (format t "coppice: ~A session on ~A, ~Dx~D, ~D workspace~:P~%"
                       (string-downcase (symbol-name (session-mode session)))

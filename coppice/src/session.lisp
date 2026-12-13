@@ -89,6 +89,40 @@ tests and for a machine with no screen at all, so it has to be asked for by name
 default that quietly drew nothing is what a console start used to get (D230)."
   (if parent-p :nested :drm))
 
+;;; ---------------------------------------------------------------------------
+;;; Where the session's services look for it
+;;; ---------------------------------------------------------------------------
+
+(defun publish-display-name (name)
+  "Tell the user manager and D-Bus activation that this session is on display NAME.
+
+Anything started outside the compositor -- a portal, a passphrase prompter, a systemd
+user unit -- reads the environment of the user manager and of the session bus, not this
+process's.  A session that does not publish itself leaves them addressing whatever
+compositor was there before it: the one on the VT it was started from, or, for a nested
+session, the parent.  That is a dialog belonging to this session opening on another
+screen, and it is how a user manager comes to say WAYLAND_DISPLAY=wayland-0 while the
+session in front of a person is coppice-1.
+
+Both calls are best effort, and a missing command is skipped rather than signalled: a
+machine with no user manager, no session bus, or no DBUS-UPDATE-ACTIVATION-ENVIRONMENT
+has services that are addressed by hand, which is not a reason to refuse a session.  A
+command that is there and fails is one warning in the log, because the alternative is a
+session whose dialogs quietly appear on the other screen and no record of why.  Returns
+NAME."
+  (let ((assignment (format nil "WAYLAND_DISPLAY=~A" name)))
+    (dolist (command (list (list "systemctl" "--user" "set-environment" assignment)
+                           (list "dbus-update-activation-environment"
+                                 "--systemd" assignment)))
+      (when (program-found-p (first command))
+        (handler-case
+            (uiop:run-program command :output nil :error-output nil
+                                      :ignore-error-status t)
+          (error (condition)
+            (srv:log-message :warn "session: ~A was not told about ~A: ~A"
+                             (first command) name condition)))))
+    name))
+
 (defun install-vt-bindings (compositor seat)
   "Bind Ctrl+Alt+F1 through Ctrl+Alt+F12 to a VT switch on SEAT, and return COMPOSITOR.
 

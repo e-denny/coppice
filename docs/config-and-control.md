@@ -608,6 +608,29 @@ The session's own `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are set last, so a fil
 point a child at the wrong socket by accident.  A program started from another terminal --
 not by this session -- does not see them.
 
+**The session's own environment is inherited, and it is smaller on a VT (D233).**  A session
+started by a login manager gets what the session manager arranged; one started from a text
+console gets the login environment and nothing more, and in particular no `SSH_AUTH_SOCK`,
+although the socket is published to the user manager at login by whichever agent runs there
+(`gcr-ssh-agent`, whose `gcr-prompter` dialog is the password box, or `ssh-agent` under a
+user unit).  `scripts/coppice.sh` therefore takes `SSH_AUTH_SOCK` back from
+`systemctl --user show-environment` when it has none, which is one command and no policy:
+a program in this session reaches the agent it is entitled to, and a git push from a window
+asks with a dialog instead of "no askpass program".  Nothing else is imported -- `PATH`,
+`EDITOR` and the like belong to the shell that started the session, not to the session
+manager.
+
+The same variable a session *is* travels the other way.  Once the Wayland socket is bound,
+the session tells the user manager and the D-Bus activation environment that
+`WAYLAND_DISPLAY` is its own name, because the services on the other side -- a portal, a
+password prompter, any bus-activated program -- read *that* copy, not the session's.  The
+launcher cannot do it, since coppice chooses the socket name; a session that skips it
+leaves those services addressing the compositor it was nested in, or the one on the VT it
+was started from, which is how a dialog belonging to this session opens on the other one.
+Both directions are best effort: no user manager, no session bus or no agent is a session
+with a smaller environment, not a session that refuses to start, and the name a session
+leaves behind when it stops is a dead socket rather than a misdirecting one.
+
 A tiled window's rectangle is the layout's, so a client that asks to move or resize itself
 while it is tiled is refused rather than dragged out of its frame: the request is logged and
 the arrangement keeps the geometry.  A floating window is unaffected -- the drag is written

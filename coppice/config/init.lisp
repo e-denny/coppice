@@ -49,11 +49,12 @@
 (defvar *startup-programs*
   '(("waybar")
     ("swaybg" "-c" "1a1a1a")
-    ;; The policy-kit agent.  Without one, anything privileged -- a git push that needs a
-    ;; passphrase, a package manager asking for the superuser -- answers "no agent is
-    ;; available" instead of asking on this screen.  Any agent will do; this is the path
-    ;; mate-polkit installs, and POLKIT-GNOME's is
-    ;; /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1.
+    ;; The policy-kit agent, so pkexec, a package manager asking for the superuser and
+    ;; an udisks mount ask on this screen instead of answering "no agent is available".
+    ;; A passphrase for an SSH key is not one of those: SSH never asks polkit.  It asks
+    ;; SSH_AUTH_SOCK's agent (gcr-ssh-agent here, whose own dialog is what pops up) and,
+    ;; having no terminal, SSH_ASKPASS.  The socket comes from the session environment,
+    ;; which scripts/coppice.sh takes back from the user manager (D233).
     ("/usr/lib/mate-polkit/polkit-mate-authentication-agent-1")))
 
 (defun launch (&rest words)

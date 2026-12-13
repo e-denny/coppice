@@ -37,6 +37,15 @@
 # CL_WAYLAND_HEAP_MB overrides the heap (default 4096), because a cold image
 # compiles the vendored protocols and that is a sharp allocation peak -- the same
 # variable and the same reason as scripts/run-tests.sh.
+#
+# Two variables leave this script rather than being left to chance, because a session
+# started from a text console inherits less than a session a login manager started
+# (D233).  SSH_AUTH_SOCK is taken back from the user manager when the login environment
+# has none -- that is where gcr-ssh-agent publishes it -- so a program in this session
+# can reach an agent.  WAYLAND_DISPLAY goes the other way, and the session itself
+# publishes it once its socket is bound: the launcher cannot, because coppice chooses
+# the socket name, and a session that does not publish leaves portals and other
+# bus-activated services addressing the compositor it was started from.
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -82,6 +91,23 @@ MESSAGE
   if [ ! -d "$XDG_RUNTIME_DIR" ]; then
     printf 'error: XDG_RUNTIME_DIR (%s) is not a directory\n' "$XDG_RUNTIME_DIR" >&2
     exit 1
+  fi
+
+  # A session started from a text console inherits nothing but the login environment,
+  # while the sockets that serve it belong to the user manager: gcr-ssh-agent, for one,
+  # publishes SSH_AUTH_SOCK with `systemctl --user set-environment` when it starts at
+  # login.  Without taking it back, nothing this session starts can reach an SSH agent --
+  # a git push from a window asks for a passphrase on the terminal it was typed in, and
+  # one from a program with no terminal asks for an askpass program this machine does not
+  # have.  A login manager's session would have handed the variable down; a TTY start has
+  # to fetch it.  Best effort: no user manager means a smaller environment, not a session
+  # that refuses to start, so a missing systemctl or a failing one is not an error.
+  if [ -z "${SSH_AUTH_SOCK:-}" ] && command -v systemctl >/dev/null 2>&1; then
+    agent_socket="$(systemctl --user show-environment 2>/dev/null \
+      | sed -n 's/^SSH_AUTH_SOCK=//p' || true)"
+    if [ -n "$agent_socket" ]; then
+      export SSH_AUTH_SOCK="$agent_socket"
+    fi
   fi
 fi
 

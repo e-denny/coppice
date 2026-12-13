@@ -5010,6 +5010,66 @@ would have committed."
             "the bar comes back when fullscreen ends")))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Publishing the display
+;;;
+;; What matters is not the fork but the pair of assignments the two commands carry: a
+;; compositor that publishes to only one of systemd and D-Bus activation leaves half its
+;; services addressing the previous session.  The commands are faked on PATH and their
+;; words appended to a log, so the assertions are on the exact argv git would not show.
+
+(defun write-fake-command (directory program log)
+  "Write a PROGRAM in DIRECTORY that appends its arguments to LOG, and return its path.
+
+The fake is a two-line shell script: `/bin/sh` is the one interpreter this machine is
+certain to have, and the log's path is written into the script rather than passed, because
+the point of the fake is that nobody has to remember to pass anything."
+  (let ((path (merge-pathnames program directory)))
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (format out "#!/bin/sh~%printf '%s\\n' \"$*\" >> '~A'~%" log))
+    (wayland.ffi:chmod-path (string-right-trim "/" (namestring path)) #o700)
+    path))
+
+(defun call-log (directory)
+  "The words every fake in DIRECTORY was given, one line per call, or NIL."
+  (let ((path (merge-pathnames "calls.log" directory)))
+    (when (probe-file path)
+      (uiop:read-file-string path))))
+
+(deftest publishing-tells-both-the-user-manager-and-d-bus
+  (let* ((directory (make-test-directory))
+         (path (string-right-trim "/" directory))
+         (log (namestring (merge-pathnames "calls.log" directory)))
+         (saved (uiop:getenv "PATH")))
+    (unwind-protect
+         (progn
+           (write-fake-command directory "systemctl" log)
+           (write-fake-command directory "dbus-update-activation-environment" log)
+           (setf (uiop:getenv "PATH") path)
+           (ok (equal "coppice-3" (coppice::publish-display-name "coppice-3"))
+               "the name is answered back")
+           (let ((calls (call-log directory)))
+             (ok (search "--user set-environment WAYLAND_DISPLAY=coppice-3" calls)
+                 "the user manager is given the session's display")
+             (ok (search "--systemd WAYLAND_DISPLAY=coppice-3" calls)
+                 "and so is the D-Bus activation environment")))
+      (setf (uiop:getenv "PATH") saved)
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest publishing-skips-commands-that-are-not-there
+  (let* ((directory (make-test-directory))
+         (path (string-right-trim "/" directory))
+         (saved (uiop:getenv "PATH")))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "PATH") path)
+           (ok (equal "coppice-4" (coppice::publish-display-name "coppice-4"))
+               "a machine with neither command still answers the name")
+           (ok (null (call-log directory))
+               "and nothing was run"))
+      (setf (uiop:getenv "PATH") saved)
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+;;; ---------------------------------------------------------------------------
 ;;; The control surface documents itself
 ;;;
 ;;; Package COPPICE's exports are the API (D14): one path for a binding, a script and the
