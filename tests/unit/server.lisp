@@ -934,8 +934,9 @@ without a nested flet, and the unwind-protect is easier to get right in one plac
 (deftest a-pool-outlives-its-object-while-a-buffer-uses-it
   ;; wl_shm's own words: "a buffer will keep a reference to the pool it was
   ;; created from so it is valid to destroy the pool immediately after creating a
-  ;; buffer from it".  So the mapping belongs to the buffer, and the pool's
-  ;; descriptor is closed as soon as the pool object is gone.
+  ;; buffer from it".  So the mapping -- and the descriptor, which is the only
+  ;; handle a capture can make its writable view from -- belong to the buffer,
+  ;; and both go when it does.
   (with-shm-display (display)
     (let ((socket (raw-connect display)))
       (unwind-protect
@@ -952,7 +953,8 @@ without a nested flet, and the unwind-protect is easier to get right in one plac
                  (send-message socket 4 1 nil)        ; wl_shm_pool.destroy
                  (run-server display)
                  (ok (srv:resource-destroyed-p pool) "the pool object is gone")
-                 (ok (= -1 (srv:shm-pool-fd pool)) "its descriptor is closed")
+                 (ok (plusp (srv:shm-pool-fd pool))
+                     "its descriptor stays while a buffer points into it")
                  (ok (not (cffi:null-pointer-p (srv:shm-pool-mapping pool)))
                      "the pixels stay mapped while a buffer uses them")
                  (ok (not (srv:resource-destroyed-p buffer))
@@ -964,6 +966,7 @@ without a nested flet, and the unwind-protect is easier to get right in one plac
                  (send-message socket 5 0 nil)        ; wl_buffer.destroy
                  (run-server display)
                  (ok (null (srv:shm-pool-mapping pool)) "the mapping is gone")
+                 (ok (= -1 (srv:shm-pool-fd pool)) "and so is the descriptor")
                  (ok (srv:resource-destroyed-p buffer))
                  (let ((events (read-events socket)))
                    (ok (= 1 (length events)) "and one more delete_id, for the buffer"))))

@@ -7,8 +7,12 @@
 ;;;; read-only and shared, because the client keeps writing into it, and treats
 ;;;; a buffer as a subrange of that mapping rather than a copy, so the renderer
 ;;;; reads the client's pixels in place.  The pool keeps the descriptor for a
-;;;; later resize and closes it when the pool object dies; the mapping outlives
-;;;; the pool object and goes away with its last buffer.
+;;;; later resize and for the writable view a capture writes into; the pool
+;;;; object dying ends neither, because a buffer keeps the pool's pixels alive --
+;;;; "it is valid to destroy the pool immediately after creating a buffer from
+;;;; it" -- and a client that does exactly that (grim does, in one flush) still
+;;;; expects its buffer filled.  The mapping and the descriptor both go with the
+;;;; last buffer.
 ;;;;
 ;;;; A second, writable mapping is made on demand, and only for the one request
 ;;;; that needs to write into a client's pixels: a screen capture fills a buffer
@@ -266,19 +270,18 @@ only marked here, and FINISH-SHM-BUFFER completes it when the surface moves on."
   (not (shm-buffer-finished-p buffer)))
 
 (defun destroy-shm-pool (pool)
-  "Release POOL's descriptor, and its mapping when it has no buffers left.
+  "Release POOL's mapping and descriptor when no buffer is left to point into it.
 
-This runs as POOL's destroy function, after the id is unusable.  The descriptor
-goes here because the mapping does not need it, while the mapping stays until
-the last buffer that points into it is destroyed.  Closing it early is not just
-tidiness: a client that destroys its pool and keeps drawing has no business
-keeping a descriptor alive in our process."
+This runs as POOL's destroy function, after the id is unusable.  The protocol says a
+buffer keeps its pool's pixels alive, and clients take that at its word: grim sends
+create_pool, create_buffer and destroy_pool in one flush, long before the copy that
+needs the pixels.  The writable view a screenshot writes into is made lazily from
+this descriptor, so the descriptor cannot leave with the pool's id -- one buffer
+still pointing into the pool needs it -- and it goes instead with the last buffer,
+which is where RELEASE-SHM-POOL-MAPPING closes it."
   (log-message :debug "client ~D: pool ~D destroyed with ~D buffer~:P"
                (client-id (resource-client pool)) (resource-id pool)
                (length (shm-pool-buffers pool)))
-  (when (>= (shm-pool-fd pool) 0)
-    (close-fd (shm-pool-fd pool))
-    (setf (shm-pool-fd pool) -1))
   (when (null (shm-pool-buffers pool))
     (release-shm-pool-mapping pool)))
 
