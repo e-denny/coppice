@@ -482,8 +482,8 @@ insertion path, so their frames are whatever LAYOUT makes of three clients."
       (ok (= 2 (length rects)) "the tile and the floating frame are both reported")
       (ok (equal '(0 0 1000 600) (rest (first rects)))
           "the tile is the whole region, as the layout says")
-      (ok (equal '(0 0 666 400) (rest (second rects)))
-          "the floating frame is cascaded, not tiled")
+      (ok (equal '(167 100 666 400) (rest (second rects)))
+          "the floating frame is centred over the tile, not tiled")
       (ok (eq 'dialog (coppice:frame-shown-client (first (second rects))))
           "and the second rectangle belongs to the floating frame"))))
 

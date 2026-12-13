@@ -465,6 +465,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:split-rects
    #:tile-sizes
    #:cascade-rect
+   #:centred-window-rect
    #:clamp-frame-rect
    #:pair-frames-with-rects
    #:place-window

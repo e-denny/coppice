@@ -226,27 +226,49 @@ pseudo-client is -- answers NIL, and the caller falls back to its own geometry."
   "Put WINDOW in a new floating frame of WORKSPACE and return the frame.
 
 The frame is made outside the group's tiled tree, so no layout divides the space for it.
-It is cascaded from the group's region and sized to what the client asked for -- the
-surface's buffer, bounded by its size hints -- because a floating window's size is the
-client's, not the compositor's; a client with no buffer yet gets the cascade's own two
-thirds.  The client joins the frame as its tab, which is what makes a dialog with a
+It is centred in the group's region -- a window floats to be seen, and a column of
+windows is what it floated out of -- and sized to what the client asked for, the surface's
+buffer bounded by its size hints, because a floating window's size is the client's, not the
+compositor's; a client with no buffer yet gets two thirds of the region.  A second and
+third floating window step down and right from that middle rather than landing on the
+first.  The client joins the frame as its tab, which is what makes a dialog with a
 floating window of its own fit the model.  Returns the frame."
   (let* ((frames (workspace-floating-frames workspace))
          (rect (workspace-region-rect workspace))
-         (cascade (cascade-rect (length frames)
-                                (first rect) (second rect)
-                                (third rect) (fourth rect)
-                                :offset +floating-cascade-offset+))
+         (region-width (third rect))
+         (region-height (fourth rect))
          (size (or (window-preferred-size window)
-                   (list (third cascade) (fourth cascade))))
-         (frame (make-frame
-                 :rect (clamp-frame-rect (list (first cascade) (second cascade)
-                                               (first size) (second size))
+                   (list (floor (* 2 region-width) 3) (floor (* 2 region-height) 3))))
+         (placement (centred-window-rect (length frames)
                                          (first rect) (second rect)
-                                         (third rect) (fourth rect)))))
+                                         region-width region-height
+                                         (first size) (second size)
+                                         :offset +floating-cascade-offset+))
+         (frame (make-frame
+                 :rect (clamp-frame-rect placement
+                                         (first rect) (second rect)
+                                         region-width region-height))))
     (frame-add-client frame window)
     (setf (workspace-floating-frames workspace) (append frames (list frame)))
     frame))
+
+(defun workspace-float-window (workspace window)
+  "Move WINDOW out of WORKSPACE's arrangement and into a floating frame of its own.
+
+WORKSPACE-ADD-WINDOW floats a window that is new to the group; this is the other request,
+the one a rule with :REAPPLY makes about a window that is already tiled: the client keeps
+its membership and leaves the tile it was sharing, its frame is forgotten when that leaves
+nothing in it, and it is given a rectangle of its own.  A window that already floats is
+left where it is, and one that is not in this group at all is not this function's
+business.  Returns the floating frame, or NIL."
+  (let ((frame (workspace-frame-of workspace window)))
+    (cond
+      ((null frame) nil)
+      ((member frame (workspace-floating-frames workspace) :test #'eq) frame)
+      (t
+       (frame-remove-client frame window)
+       (workspace-forget-empty-frame workspace frame)
+       (workspace-add-floating-window workspace window)))))
 
 (defun workspace-forget-empty-frame (workspace frame)
   "Drop FRAME from WORKSPACE if it is empty, and return true when it went.

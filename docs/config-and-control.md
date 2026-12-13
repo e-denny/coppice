@@ -418,7 +418,7 @@ its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CON
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
 | load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
 | define a layout | `layout` (the class), `layout-frame-rects`, `layout-insertion`, `layout-display`, `layout-boundaries`, `define-layout`, `register-layout`, `layout-types`, `layout-documentation`, `make-layout` | `coppice` |
-| build geometry for a layout | `inset-rect`, `split-rects`, `tile-sizes`, `cascade-rect`, `clamp-frame-rect`, `pair-frames-with-rects` | `coppice` |
+| build geometry for a layout | `inset-rect`, `split-rects`, `tile-sizes`, `cascade-rect`, `centred-window-rect`, `clamp-frame-rect`, `pair-frames-with-rects` | `coppice` |
 | read the model | `workspaces`, `workspace-name`, `workspace-windows`, `workspace-frames`, `workspace-shown-windows`, `workspace-layout-setting`, `workspace-focused`, `focused-window`, `window-context`, `compositor-config-file` | `coppice` |
 | drive the session | `focus-window`, `move-window`, `switch-workspace`, `move-window-to-workspace`, `set-layout`, `cycle-layout`, `adjust-master-ratio`, `cycle-extent`, `maximize-window`, `minimize-window`, `close-window`, `overview-toggle` | `coppice` |
 | start a program | `spawn`, `spawn-command`, `program-found-p` | `coppice.init` |
@@ -793,9 +793,12 @@ spec says.
 
 **A floating frame is outside the tiled tree.**  A group's frames are the tree a layout
 divides plus any floating frames, which the layout never sees: a floating frame keeps its own
-rectangle and sits over the tiles.  A floating window starts at the size its client asked for
--- the buffer it committed, bounded by its `min`/`max` size hints -- at the region's corner,
-and each one after that is cascaded a little further in.  Super and the left button inside it
+rectangle and sits over the tiles.  A floating window opens in the middle of its group's
+region, at the size its client asked for -- the buffer it committed, bounded by its
+`min`/`max` size hints -- and each one after that steps a little further down and right, so
+two dialogs are not one on top of the other.  A rule that names a window `:float t` gives
+an open, already-tiled window a floating frame of its own when the rule also says
+`:reapply t`.  Super and the left button inside it
 moves it; within eight pixels of an edge or a corner it resizes from there, with the opposite
 edges held still, the rectangle clamped inside the region and no side below 64 pixels.  The
 window keeps the keyboard, but the slot the next tiled launch fills stays where the user was
@@ -803,7 +806,7 @@ working, so a monocle keeps showing its tile with the dialog above it.  A client
 itself from a title bar it drew (`xdg_toplevel.move`) or asks to be resized ends as the same
 rectangle, so the drag is not undone by the next layout pass.  Closing the floating window
 takes its frame with it, because the frame was made for that client and has no slot to keep
-(D156, D158).
+(D156, D158, D234).
 
 **Dragging a boundary.**  Super and the left button within five pixels of a line starts a
 drag: motion writes the line's ratio and the screen follows, and the release leaves the

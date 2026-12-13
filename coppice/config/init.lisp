@@ -255,6 +255,12 @@
 ;; same title with its own app id, which is why the title rule is there as well.
 (add-window-rule :app-id "polkit-mate-authentication-agent-1" :float t)
 (add-window-rule :title "Authenticate" :float t)
+;; The password dialogs that belong to no window of their own -- a zenity askpass shim, gcr's
+;; prompter for an SSH key -- are questions too, and they set no parent for a compositor to
+;; recognise them by, so each program needs its line.  They float centred, like every window
+;; a rule floats.
+(add-window-rule :app-id "zenity" :float t)
+(add-window-rule :app-id "gcr-prompter" :float t)
 
 ;;; Layers: the bar on top and smart-hidden for a fullscreen window, the wallpaper behind
 ;;; everything.

@@ -174,6 +174,27 @@ region's."
              (frame-y (max y (min frame-y (+ y (- height frame-height))))))
         (list frame-x frame-y frame-width frame-height)))))
 
+(defun centred-window-rect (index x y width height window-width window-height
+                            &key (offset 32))
+  "The rectangle floating window number INDEX gets: centred in X, Y, WIDTH, HEIGHT.
+
+A window floats to be seen, and the middle of the group is where a question is seen: the
+first floating window is centred exactly, and each further one steps OFFSET down and
+right from that middle so two of them are not one on top of the other, wrapped and clamped
+inside the region the way a cascade is.  The size is the window's own, shrunk to the region
+when a client asks for more than there is, because a floating window's size is the client's
+and not the compositor's.  Returns (X Y WIDTH HEIGHT)."
+  (let* ((size-width (max 1 (min window-width width)))
+         (size-height (max 1 (min window-height height)))
+         (centre-x (+ x (floor (- width size-width) 2)))
+         (centre-y (+ y (floor (- height size-height) 2)))
+         (step (* offset index))
+         (max-x (max 0 (- width size-width)))
+         (max-y (max 0 (- height size-height))))
+    (list (min (+ centre-x (mod step (1+ max-x))) (+ x max-x))
+          (min (+ centre-y (mod step (1+ max-y))) (+ y max-y))
+          size-width size-height)))
+
 (defun pair-frames-with-rects (frames rects)
   "FRAMES and RECTS zipped into (FRAME X Y WIDTH HEIGHT), stopping at the shorter one.
 

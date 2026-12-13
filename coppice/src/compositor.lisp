@@ -2181,6 +2181,14 @@ how many windows were moved."
               (assign-client :client window :region region :group group
                              :float (getf rule :float) :focus nil
                              :compositor compositor)
+              ;; A rule that asks for a float and lands on a window that is already
+              ;; tiled: ASSIGN-CLIENT leaves it in the tile it was in, because a
+              ;; window that is new to the group is a different case from one that
+              ;; has been arranged in it (WORKSPACE-ADD-WINDOW).  :reapply is the
+              ;; file saying "do it to this window too", so the window leaves the
+              ;; tile here, before :size measures the frame it will get.
+              (when (getf rule :float)
+                (workspace-float-window group window))
               (when (getf rule :size)
                 (size-floating-window window (getf rule :size) compositor))
               (incf moved))))))
