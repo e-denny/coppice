@@ -85,6 +85,24 @@ MESSAGE
   fi
 fi
 
+# The eval channel is on for every session this launcher starts: a running session
+# answers `(coppice:workspaces)`, `(coppice:switch-workspace "2")` and the rest over a
+# 0600 socket beside the Wayland one, which is the same trust boundary as the session
+# itself.  It is the only way to ask a live session what its frames and layouts actually
+# are, and a defect that shows only on screen in a session nobody can introspect has to
+# be diagnosed from pixels alone.  Naming `--eval-socket PATH` yourself keeps your path;
+# there is no opt-out, because the cost of a session that cannot be asked a question has
+# already been paid once.
+names_eval_socket=0
+for argument in "${arguments[@]}"; do
+  case "$argument" in
+    --eval-socket | --eval-socket=*) names_eval_socket=1 ;;
+  esac
+done
+if [ "$needs_socket" -eq 1 ] && [ "$names_eval_socket" -eq 0 ]; then
+  arguments+=(--eval-socket)
+fi
+
 # The `--` is what makes the arguments the script's own: SBCL ends its option
 # processing there and `uiop:command-line-arguments` keeps them verbatim, leading
 # "--" and all -- hence the REST, which is the tail COPPICE:MAIN parses.
