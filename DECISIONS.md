@@ -14532,3 +14532,373 @@ The drag, resize, nudge and cursor-shape tests that used to read `(0 0 ...)` rea
 rectangles now, which is the same arithmetic shifted, and `a-floating-frame-keeps-its-own-
 rectangle` in `wayland.test.windows` reads the centred rectangle for a client with no
 preferred size.  Suite: 43 suites / 1290 tests green.
+
+## D235 — An output's scale is a ratio, and only the wire rounds it
+
+**What was wrong.**  A 3840x2160 panel at scale 1 draws a desktop half the size a person
+wants, and scale 2 is a third larger than the 1.5 that reads right.  `SET-OUTPUT-SCALE`
+refused anything but a positive integer, and D170 had already said why: fractional-scale was
+implemented per surface (clients hear 120ths), but "the framework's output scale is still an
+integer, so a truly fractional *output* scale is not a configuration this slice can
+produce".  That was true when it was written and stopped being acceptable when the panel was
+the screen somebody used.
+
+**The reference.**  Umbriel, on wlroots, keeps `wlr_output.scale` a `float` from
+configuration to the scene.  Every node is placed in logical coordinates and multiplied by
+the float during the frame, with `scale_length(len, offset, s) = round((offset+len)*s) -
+round(offset*s)` so adjacent rectangles share an edge
+(`types/scene/wlr_scene.c`).  The value becomes an integer only at the protocol edges:
+`wl_output_send_scale` sends `ceil(output->scale)` (`types/output/output.c:39`), the 120ths
+answer is the float times 120, the preferred buffer scale suggestion is
+`ceil(scale)`, and logical output size is `ceil(physical / scale)`.  Ceil, not floor, is
+the whole trick: a 1x buffer upscaled to 1.5 is blur, a 2x buffer downsampled to 1.5 is
+sharp.
+
+**The decision.**  The same contract, built here rather than borrowed (D1, D2).
+
+1. **The scale is a positive rational** on the framework output and on coppice's model:
+   `3/2`, `1.5` and `"1.5"` are one value (`PARSE-SCALE-VALUE` rationalises a float).  No
+   integer check survives in `cf:set-output-scale`, `coppice:set-output-scale`,
+   `--scale` or `configure-output`.
+2. **One conversion, rounded once.**  The scene already multiplied layout by the scale and
+   rounded (`SCALE-COORDINATE`, `SCALE-LENGTH`), the same rounding wlroots' scene applies to
+   a coordinate; wlroots additionally makes a length offset-aware
+   (`round((offset+len)*s) - round(offset*s)`), and this scene does not -- a position and a
+   length are rounded independently, so two adjacent rectangles can overlap by one device
+   pixel at a fractional scale but never leave a hairline gap.  The draw path needed no new
+   arithmetic either way.  Device sizes that the ratio does not make whole round at the
+   boundary that owns them: `OUTPUT-DEVICE-WIDTH`, the target a headless output builds, the
+   card's mode in `SET-OUTPUT-MODE`, and the layout size derived from a mode --
+   `ceil(device / scale)` -- so a screen one device pixel past a whole multiple still has a
+   layout column for its last pixel.
+3. **The wire is where it stops being a ratio.**  `wl_output.scale` carries
+   `(ceiling scale)`, `wl_output.mode` carries the rounded device size, xdg-output keeps
+   the layout rectangle, and `surface-preferred-scale` keeps answering
+   `round(120 * scale)`, which for 3/2 is 180.  A client that cannot draw fractionally
+   renders at 2x and is sampled down; one that can renders 1.5x through its viewport.
+4. **A non-whole ratio is sampled bilinearly.**  `SCALE-FILTER` picks `:nearest` for an
+   integer output scale and `:bilinear` for a fractional one; the scene applies it to
+   client buffers, the cursor pictures and bitmaps, and `composite-bitmap` grew the
+   filter argument to carry it (the pixman and GLES2 paths both already had one for
+   `composite-buffer`).  Nearest at 2x-to-3/2 drops or duplicates rows; whole ratios stay
+   pixel copies, so every existing integer-scale frame is unchanged.
+5. **Text keeps its own resolution.**  `cf.text` takes the ratio as a Pango resolution
+   (144 dpi at 3/2), so a title is real 1.5x glyphs rather than a 2x raster squeezed back;
+   the bitmap fallback has whole-pixel cells, so it rasterises at `ceiling(scale)` and the
+   scene draws the result smaller (the raster carries its own scale back).  A themed
+   cursor picture likewise grew explicit source dimensions: a 24-pixel theme picture in a
+   16-pixel layout box was already being sampled with the wrong stride on any scale above
+   1, and fractional scale would have made that visible on every session with a theme.
+6. **Screencopy rounds edges, not sizes.**  A capture's buffer is
+   `round(right*scale) - round(left*scale)` per axis, and the copy's source origin is the
+   same rounded edge, so a region on a fractional output neither leaves a sliver nor
+   starts half a pixel away.
+7. **Nested sessions stay whole.**  A nested session presents itself through its parent's
+   `wl_surface`, whose buffer scale is an integer; a 3/2 inner output could not be
+   described without the parent showing a window of the wrong size.  `START` rounds a
+   requested fractional `--scale` for `:nested` and logs it, and `ADOPT-PARENT-SCALE` keeps
+   taking the parent's integer (which for a 1.5 parent is its ceiling, 2 -- the parent
+   downsamples it).
+8. **A screen that comes back is laid out in layout coordinates.**  `LAYOUT-SIZE-FOR-MODE`
+   is the one place a connector's device mode becomes a layout size, and every caller
+   that has to ask uses it: a session's first screen, a scale being set, a screen added,
+   and a connector returning from a VT switch or a cable.  That last one was the fourth
+   copy of the arithmetic and the one that forgot the division, so it handed
+   `CF:RESIZE-OUTPUT` -- which speaks layout coordinates -- the mode itself: a 3840x2160
+   panel at 3/2 laid out 3840x2160 and drew a 5760x3240 desktop into a 3840x2160 screen.
+   What a person saw was the top-left two thirds of a desktop one and a half times too
+   large: the bar's right-hand end and every frame's right and bottom border off the
+   screen, and keys that worked -- the binding table was intact and fired -- changing
+   nothing visible.  D170's "fractional *output* scale is not a configuration this
+slice can produce", and the PLAN/roadmap lines that listed fractional output scale as open.
+The per-surface half -- 120ths, notification, viewporter -- is unchanged and is what makes
+this useful to a toolkit.
+
+**Evidence.**  `wayland.test.render` gains
+`a-fractional-scale-is-one-number-from-layout-to-device` (3/2 layout-to-device pixel
+positions, scene scale, target size) and
+`a-scale-that-does-not-multiply-out-to-whole-pixels-is-rounded` (1001 layout pixels at 3/2
+is a 1502-pixel target); `wayland.test.output-protocols` pins the three answers from one
+number -- mode 1200x900 for an 800x600 layout, `wl_output.scale` 2, preferred_scale 180;
+`wayland.test.text` pins the bitmap path's next-whole-scale raster drawn at 1.5 and the
+shaped path's fractional resolution; `wayland.test.screencopy` pins a 3/2 output's device
+buffer and its rounded region edges; `wayland.test.coppice` pins `1.5` stored as 3/2, the
+unchanged layout with a 600x450 target, that 0, -2 and `"big"` are refused with the old
+scale intact, and `LAYOUT-SIZE-FOR-MODE`: 3840x2160 at 3/2 is 2560x1440, the same panel at
+2 is 1920x1080, and 1001x667 at 3/2 is 668x445 -- the round *up* a screen one pixel past
+a whole multiple needs.
+
+The returning-connector defect was found on the live DRM session, not in a test: the
+session's own model said `(3840 2160 3/2)`, its framework output `(3840 2160 3/2)` and
+its scanout `3840x2160`, so the scene was drawing 5760x3240 into the panel.  Resizing the
+framework output to the layout size through the eval socket -- 2560x1440, then
+`SYNC-OUTPUT-SIZE` and `RELAYOUT-OUTPUTS` -- put the model, the framework output and the
+scene scale back in agreement at 2560x1440 by 3/2, which is the same sequence the fixed
+branch performs on the next switch back.  Suite: 43 suites / 1302 tests green.
+
+## D236 — A configuration's modifier is the session's, not a literal
+
+**What was wrong.**  The shipped map is Super.  That is right on a TTY, where coppice owns
+the keyboard, and wrong nested: Umbriel -- and every other parent -- takes Super for its
+own bindings and never passes a press with Super down to the child, so inside a nested
+window the whole map was silent.  The reverse edit was the one made by hand: the live
+configuration was rewritten to Alt, which works nested and is not the desktop convention on
+a TTY, and one file cannot be both.
+
+**The decision.**  The configuration computes its modifier when it is loaded, from the
+session it is being loaded into, and every binding goes through it.
+
+```lisp
+(defparameter *prefix*
+  (if (and *session* (eq (session-mode *session*) :drm)) "Super" "Alt"))
+
+(defun key (chord) (format nil "~A+~A" *prefix* chord))
+(define-key (key "Return") (launch "kitty"))
+```
+
+`SESSION-MODE` is the session's own answer: `:DRM` is a session that took a VT and with it
+the machine's keyboard, so the prefix is Super; `:NESTED` runs inside a compositor that
+already holds Super, so it is Alt; a `:HEADLESS` session has no keyboard and takes Alt so
+that `--check-config`, which loads a file with no session at all, gets the same answer.  The
+choice is `DEFPARAMETER` rather than `DEFVAR` so a reload recomputes it -- a derived value
+should not survive the file that derived it -- although a running session's mode cannot
+change, so in practice a reload reads the same answer.
+
+**The floating layer takes a second modifier.**  `PREFIX+Alt` is the nudge and
+`PREFIX+Alt+Shift` the resize, which is Super+Alt and Super+Alt+Shift on a TTY.  Nested,
+prefixing Alt with Alt is not a chord, and `Alt+arrow` already focuses, so that layer uses
+`PREFIX+Ctrl` instead: `(key2 "Left")` is `Super+Alt+Left` or `Alt+Ctrl+Left`.  This is the
+same split the hand-written nested map had used, now derived instead of copied.  The
+master-ratio adjustments keep `PREFIX+Ctrl+h/l` in both modes because Ctrl is already their
+modifier and does not collide with the floating arrows.
+
+The shipped file also binds `PREFIX+Shift+Escape` to `quit`.  It did not need to before:
+the built-in `Alt+Escape` quit was never shadowed while the file's bindings were all Super.
+Nested, the file's `PREFIX+Escape` lock lands on `Alt+Escape` and takes that key, so the map
+has to offer the command somewhere of its own or a nested session with the shipped file
+could not end itself.  `Alt+Escape` still quits on a TTY, untouched.
+
+**What this supersedes.**  The shipped file's literal `Super+` bindings (D190, D191) and
+the live configuration's literal `Alt+` bindings.  Both now define `*prefix*`, `*floating*`,
+`key` and `key2` in the same words, so the file that a fresh session reads and the file a
+person edits are one map with one rule.  The built-in Alt map is unchanged and still sits
+underneath: on a TTY session `Alt+Escape` still quits after the file has taken
+`Super+Escape` for the lock.
+
+**Evidence.**  The shipped file and the live file were each loaded into a headless
+compositor with `COPPICE:*SESSION*` bound to a `:DRM` session and then a `:NESTED` one, and
+the binding table read back.  DRM: `q` 64 close, `q` 65 quit, `x` 65 kill, `Left` 64 focus,
+65 move, 72 nudge, 73 resize, `h` 68 master ratio, `r` 68 reload.  Nested: the same keys at
+8, 9, 12 and 13 (`Alt`, `Alt+Shift`, `Alt+Ctrl`, `Alt+Ctrl+Shift`), with `Alt+Left` still
+focus and `Alt+Ctrl+Left` still the nudge -- no chord doubled.  A static scan of each file
+finds no duplicate chord within a mode (72 in the live file, 69 in the shipped one).  The
+`wayland.test.init` suite loads the shipped file against a `:DRM` session for the Super map
+and a `:NESTED` one for the Alt map, including that `Alt+Ctrl+Left` is the nudge and nothing
+is answered on Super; both configurations pass `--check-config`.
+
+## D237 — The wheel is applied on wl_pointer.frame, so the seat is version 5
+
+**What was wrong.**  The wheel did nothing over kitty.  It was not the compositor taking the
+event: the live session's key table had no `ScrollDown` binding in force, `on-pointer-axis`
+answers NIL for an unbound scroll, and a probe wrapped around the seat's input driver
+recorded 39 real events -- `(:axis :vertical :value ±15.0d0 :source :scroll-wheel)` -- with
+`kitty` as the pointer focus and no modifier down.  Injecting the same event through
+`cf:inject-pointer-axis` also did not move the terminal; the frame difference that first
+looked like a scroll was the injected command's own output being printed.  So the events
+reached the client and the client ignored them.
+
+The seat advertised `wl_seat` version 4.  Kitty's GLFW accumulates an axis into
+`pointer_curr_axis_info` and raises its scroll event in `pointer_handle_frame`
+(`glfw/wl_init.c`); `wl_pointer.frame` is a version-5 event, so at v4 libwayland never
+delivers the handler's `frame` callback, the accumulated delta is never applied, and the
+wheel is silent.  A v4 seat is not malformed -- the protocol says a client may get no
+frames -- but a client that only applies a gesture on the frame is a client this server had
+never actually served, and the mouse wheel is where that showed.
+
+**The decision.**  Move the seat to version 5 and implement all of it, because the ceiling
+rule is that the advertised version's every event and request is honoured.
+
+1. **Frames.**  `send-pointer-motion`, `-button` and `-axis` end their group with
+   `wl_pointer.frame`, and so do the enter and leave in `set-pointer-focus` and the enter a
+   fresh pointer gets on `get_pointer`.  `SEND-EVENT`'s version gate skips the event on a v4
+   resource, so an older client sees exactly the events it saw before -- the existing
+   server tests that count motion/button/axis and bind v4 are unchanged.
+2. **The axis group has the rest of v5.**  `axis_source` (wheel, finger or continuous),
+   `axis_discrete` for a wheel -- one click is 15 degrees, so the count is `value / 15`
+   rounded, and the event is omitted when that is zero: a high-resolution wheel's
+   fraction of a click must not make a client prefer a discrete zero over the continuous
+   value it was given -- and `axis_stop` when a finger or continuous event arrives with
+   value zero, which is libinput's end-of-sequence rather than a scroll of nothing.  The
+   wheel test is on both spellings the source travels under (`:WHEEL` in the protocol,
+   `:SCROLL-WHEEL` from libinput), because a check for only the first sent a real wheel's
+   axis with no discrete pair.  The source is the device's
+   own: `cf.backend.libinput` passes its event kind through `cf:inject-pointer-axis`'s new
+   `:source`, and the seat names it in the protocol's enum.  A caller that does not know
+   says `:continuous`, which is what the nested backend says today: its parent's
+   `axis_source` event is not decoded yet, and a scroll of the right size from the right
+   direction does not need the label to work.
+3. **`wl_seat.release`.**  The request is version 5, so it had never been reachable; it
+   now destroys the binding.  The resource's destroy-function is `DESTROY-SEAT-RESOURCE`,
+   which existed for this and had never been installed, so a released seat also leaves the
+   seat's binding list instead of being skipped-over forever.
+
+**What this supersedes.**  D27's version-4 ceiling and the roadmap item "`wl_pointer.frame`
+and `wl_seat.release` (a version bump, not a rewrite)", which it turned out to be.  The
+protocol-layer table's `wl_pointer.frame` row -- "one frame per input event batch, always
+last" -- was a statement of intent until now; it is a fact.  High-resolution scroll
+(`axis_value120`, v8) and the `repeated` key state (v10) are still unimplemented and the
+ceiling stays below them.
+
+**Evidence.**  Two new tests in `wayland.test.server`: a v5 pointer hears enter followed by
+its frame, motion followed by its frame, and a wheel as `axis_source(wheel)`, `axis(15)`,
+`axis_discrete(1)`, `frame`; a finger event with value zero is `axis_source(finger)`,
+`axis_stop`, `frame`; and releasing the seat destroys the resource and clears the binding.
+The v4 tests still pass with the same event counts, which is the compatibility claim.
+
+The end-to-end check is the real client, because the failure was the real client's: a
+headless session on the GPU renderer, `kitty sh -c "seq 1 300; sleep 60"` mapped, the pointer
+moved onto it, and one wheel notch injected at `:source :scroll-wheel`.  The frame before
+showed lines 272--300; the frame after showed 267--296.  Kitty had accumulated the axis and
+applied it on the frame -- the thing it could not do at v4.  Suite: 43 suites / 1301 tests
+green.
+
+## D238 — A seat's pause is the input driver's pause, and the framework wires it
+
+**What was wrong.** A VT session lost its pointer and its keyboard for good after the first
+VT switch away and back. On this machine the report was: start coppice on TTY2, switch to
+TTY1, switch back -- the desktop comes back, then the screen goes dark, the pointer does
+not move, no keybinding answers, and the kernel's own `Ctrl+Alt+F1` does not either, so the
+only way out is a reboot.
+
+The input half of that is structural. `cf.session` closes every descriptor the seat handed
+out *before* it runs any compositor hook (`note-seat-disabled`: close the devices,
+acknowledge, then the hooks). libinput's device descriptors are among them, and libinput is
+not told: it keeps devices whose fds the kernel has already closed, its event loop quietly
+loses them (a closed fd is dropped from an epoll set), and nothing ever opens them again.
+`libinput_suspend`/`libinput_resume` are the documented way to say "the devices may have
+been through this", and `cl-tinywl` has called them around the seat's disable and enable
+since the VT slice -- but that wiring lived in the compositor, so `coppice` never had it.
+Grepping the tree for `suspend-input` found two call sites, both in `cl-tinywl`.
+
+The escape half follows from the first, and is worth writing down because it is what makes
+the failure feel like a hang: a compositor holds the kernel console's keys through the same
+grabbed devices, so a compositor whose input is dead is also a machine that cannot leave
+that VT, however healthy its Lisp is. The session was running the whole time -- frames were
+being drawn, the eval socket was answering -- and nothing on screen said so.
+
+**The decision.** The wiring moves to the layer that knows where the descriptors came from.
+`cf:start-input` takes a `:session`, so it, and not every compositor that opens input
+through a seat, connects the driver to the seat's availability
+(`watch-seat-availability`): a disable hook calls `suspend-input`, an enable hook calls
+`resume-input`, and `close-input` removes both again, because an enable that arrived after
+the context was freed would resume a null pointer rather than no-op. `cl-tinywl`'s own copy
+of the pair is deleted; its `resume-hardware` (the suspend/resume walk after a sleep) stays,
+and is unaffected because both calls are idempotent behind the driver's flag.
+
+Three smaller things in the same slice, all of them about the *other* half of the report.
+
+`coppice`'s VT session now logs one line on each side of a switch ("the seat is disabled;
+the screen and the devices are gone", "the seat is enabled; the screen is programmed
+again"): a VT switch was completely silent in coppice's log, which is why this defect had
+to be reported from memory rather than read back afterwards.
+
+A hook on the seat's availability that fails is now logged, not only kept in
+`session-callback-errors`. It is the one place a switch back fails: an enable hook that
+could not take the screen leaves a session that runs, says nothing, and shows a dark
+screen, and a slot nobody reads is not a report.
+
+And a screen that is programmed *again* now says so when the card refuses. Every VT switch
+back comes down this road -- the kernel re-probes the connector, so the hotplug key the
+poll compares has changed and the screen is torn down and programmed again about a second
+after the seat's enable (the existing `a-reprogram-on-a-live-screen-tears-the-old-scanout-down`
+test says the same in one line) -- and a re-program is the one moment the screen holds
+nothing but black. Three holes were open there: `pump-vt-hotplug` swallowed the condition
+(`(error () nil)`), `poll-connectors` had no case for `:failed`, and the repaint after a
+re-program was an indirect consequence of `apply-layout` requesting a frame. The condition
+is now kept on the output and logged once per reason, and `poll-connectors` requests the
+frame itself: a re-program is not a layout change, and a session whose repaint depends on
+the layout having moved is a black screen.
+
+**What this does not claim.** The second half of the report -- the screen going black after
+it came back -- was not *fixed* here, only made visible: the three holes above, plus the
+frame a re-programmed screen needs. The user's answers ruled out the idle policy (under a
+minute away, so neither `blank` at 600 s nor `lock` at 300 s had fired) and DPMS (the
+monitor stayed on, so the darkness was a black frame or a black scanout). What was left was
+a re-program that failed, which now says so, or a re-program that did not need to happen at
+all -- and with the input fixed so the session could be walked properly, the second of
+those turned out to be the answer: the screen came back, went black for about a second, and
+came back again. That is D239.
+
+**Evidence.** `wayland.test.libinput` gains the suite's first real libinput context -- a
+path context with no devices, so nothing is opened and no privilege is needed -- and a seat
+double with no provider behind it: a disable parks the driver (`input-driver-suspended-p`,
+the flag `poll-input` honours), an enable resumes it, and stopping the driver takes both
+hooks back off the seat. `wayland.test.drm-modeset` gains the other half on its recording
+card: a refused re-program answers `:failed`, leaves no screen half taken, keeps the card's
+words on the output and gives the card back, so the retry is from scratch and a card that
+takes it clears the note. The whole suite is green: 43 suites / 1307 tests, and
+`purity`, `loads`, `server` and `fuzz` pass with it; `make input` reports 34 checks and 1
+skip (the seat, which needs a TTY) and `make tinywl` 53 + 62. Unrelated and pre-existing:
+`make scene` fails on this machine, identically in a clean worktree at HEAD, so it is not
+this change's.
+
+What no test can answer is whether the devices and the screen really come back on this
+machine's TTY. That half is the user's walk, and it is what the two switch lines and the
+re-program warning are for: away for under a minute and back, then away for ten and back,
+with the pointer moved and a key pressed after each return.
+
+## D239 — A re-probe is not a cable change
+
+**What was wrong.** With D238 in, a VT switch back worked, and then the screen blink was
+still there: the desktop appeared, went black for about a second, and came back. That is
+exactly two hotplug polls a second apart, and the poll had three ways to be wrong about a
+VT switch.
+
+1. The kernel re-probes a connector on the way back from a switch, and while the probe runs
+   the connector answers `:unknown`. `vt-output-current-connector` read that as "no
+   connector at all", `pump-vt-hotplug` read no connector as the cable going, and the
+   screen was given back -- for a question the card had not answered yet.
+2. A probe whose EDID read fails answers `disconnected`, and the kernel's next probe
+   answers `connected`. A VT switch is exactly when an I2C read fails first and works
+   second, so the same one-poll lie could arrive as a plain `:disconnected`.
+3. The same probe rewrites the mode list it reports (a mode it now calls preferred, a
+   refresh derived again, a mode added or dropped), which changes the hotplug key. The poll
+   treated a changed key as "a different monitor" and programmed the CRTC again -- a
+   modeset for a screen that never moved, and a black frame until the next one.
+
+**The decision.** Three questions instead of one, in `cf.backend.vt`.
+
+1. **Undecided is not news.** A connector status of `:unknown` is a probe in flight:
+   `vt-output-current-connector` keeps the connector it had, and `pump-vt-hotplug` answers
+   `:unchanged` without touching the key. A screen showing a picture is not given back for
+   a question the card has started answering.
+2. **One "gone" is grace; two is a cable.** The screen is given back on the second poll in
+   a row that says the connector is not there, not the first. A cable that really went is
+   noticed within two seconds, and a probe that lied once costs nothing. The count is a
+   slot on the output (`missing-polls`), reset by any poll that finds the connector.
+3. **A changed key asks about the mode, not about the key.** The screen is programmed again
+   only when the mode it is showing is no longer on offer -- which is what
+   `revalidate-vt-screen` already computes, and what `adopt-vt-connector` forces when the
+   socket is another one. Otherwise the new key is recorded against the same scanout and
+   nothing moves, because the only thing that changed is the card's words.
+
+`coppice` says when any of this happens: `:unplugged`, `:replugged` and `:reprogrammed` each
+log a line naming the connector, since each of them is a second of no picture. A *plain* VT
+switch back is now supposed to reach none of them, which is what makes the next occurrence
+readable: a session that logs one has found something else.
+
+**What this gives up.** A cable pulled on purpose leaves the last picture up for one extra
+second before the screen is given back. That is the price of not believing a single
+`disconnected`, and it is the same second a person sees when they plug a cable back in.
+
+**Evidence.** `wayland.test.drm-modeset` gains three tests and two of D62's are amended to
+say why they now poll twice: an undecided connector is `:unchanged` and the scanout is not
+touched; a re-probed mode list that still offers the mode programs nothing (no new
+`:set-crtc` in the card's call log, the same scanout, the same mode); and an undecided
+answer followed by a connected one settles to `:unchanged` twice, rather than re-deciding
+every second. The amended ones are the unplugged cable (first poll keeps the picture,
+second gives the screen back), the returned cable (two polls to give it back, then
+`:replugged`) and the named connector waited for. The whole suite is green: 43 suites /
+1307 tests. What a test cannot answer is whether the kernel on this machine actually
+reports `:unknown` or a failed EDID read across a switch; that is the user's walk, and the
+three log lines are what will say which of the three it was if it is still there.

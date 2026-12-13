@@ -237,7 +237,7 @@ compositor is open below.
 - [ ] `cf.types.xdg-shell`: map/unmap events, layout placement, activation policy
 
 `cf.types.seat`
-- [x] capabilities; keyboard/pointer objects; enter/leave (`wl_seat` v4, D27)
+- [x] capabilities; keyboard/pointer objects; enter/leave (`wl_seat` v5, D27, D237)
 - [x] keymap memfd + `repeat_info`; modifiers; key events (D28)
 - [x] pointer motion/button/axis; `set_cursor` accepted and recorded
 - [x] a cursor actually drawn (phase 3c: the built-in arrow; client cursor *surfaces* and
@@ -262,7 +262,9 @@ compositor is open below.
       when the client answers; Escape-to-cancel bound by default is still open
 - [x] popup grabs: owner-events, dismissed by a press outside the stack or by Escape (phase 3f)
 - [x] grabs: `begin-move`/`begin-resize` from `move`/`resize`, serial validation (phase 3d, D33)
-- [ ] `wl_pointer.frame` and `wl_seat.release` (a version bump, not a rewrite)
+- [x] `wl_pointer.frame`, `axis_source`, `axis_stop`, `axis_discrete` and
+      `wl_seat.release` (D237): the version-5 half of the pointer, so a client that
+      batches a gesture until the frame applies it -- kitty's wheel was the one that did not
 - [x] the key table covers the keys a session needs, and `tests/unit/input.lisp` asserts it: TLDE
       (between Escape and 1) was missing, so `` ` `` and `~` could not be typed at all until 3h
 - [ ] F5–F12 and the numeric keypad are not in the table either (no terminal needs them, and a
@@ -353,7 +355,13 @@ explicitly authorized step (it maps a window on the user's desktop).
       with the compositor's own keys (D60)
 - [x] hotplug: a pulled cable gives the screen back and keeps the card, a returned one is
       reprogrammed with its own mode (D62, polled -- no udev). Walked 2026-11-27 on `card1`:
-      several pull/replace cycles, the desktop back with its windows each time
+      several pull/replace cycles, the desktop back with its windows each time. The poll is
+      patient with the kernel's own re-probe (D239): an undecided connector is not news, the
+      screen is given back on the second consecutive "gone" rather than the first, and a
+      rewritten mode list does not re-program a screen whose mode is still on offer -- a VT
+      switch back used to be a second of black for exactly those three reasons. A refusal
+      that used to be swallowed is one log line per reason (`vt-note-reprogram-failure`,
+      D238)
 - [x] multi-output in the framework: several outputs sharing one scene, each with its own
       target, damage, scale, usable area and cascade; windows placed on the output under the
       pointer, per-output fullscreen, screencopy, session lock and `wl_surface.enter` (D181)
@@ -364,6 +372,10 @@ explicitly authorized step (it maps a window on the user's desktop).
 
 `cf.backend.libinput`, `cf.input` (xkbcommon)
 - [x] libinput context: udev (assign seat, hotplug) and path (add by name) (D56)
+- [x] the seat's pause is the driver's pause: a driver given a `:session` is suspended
+      across every disable and resumed after every enable by `start-input` itself, so a
+      compositor cannot forget the pair and lose its pointer and keyboard on the first VT
+      switch back (D238)
 - [x] keyboard and pointer decoding; per-device settings (tap-to-click, natural scrolling) (D56)
 - [x] natural scrolling only on devices with gestures, so a wheel keeps libinput's
       direction; `Print` writes a PNG of the frame (D76)
@@ -552,6 +564,12 @@ Core
       from `add-output`/`remove-output` and the framework's outputs (D181)
 - [x] nested and DRM sessions, the seat and device wiring, shutdown that gives the
       screen back, and a state file that remembers each output's workspace (D138)
+- [x] a VT switch away and back leaves a session with a pointer and a keyboard: the seat's
+      disable and enable are what suspend and resume the input driver, wired by the
+      framework in `start-input` rather than by each compositor (D238).  What is still owed
+      is the live walk -- away for a minute and back, away for ten (the idle policy's
+      `blank`) and back -- with the switch's two new log lines read against the idle
+      policy's, and with the pointer and a key pressed after each return
 - [x] lisp config (D141, D183): `init.lisp` loaded and evaluated in `COPPICE-USER`, each
       component set by an ordinary function or macro (`set-default-layout`, `define-region`,
       `define-key`, `set-environment-variables` and the rest), a fresh configuration applied
@@ -784,6 +802,10 @@ Protocols (PLAN §6 "phase 6" rows)
       rectangles and their resize updates, preferred scale in 120ths, and double-buffered
       crop/scale with the commit-time errors; the framework also announces and withdraws
       an extra output, though it still renders one scene
+- [x] a fractional *output* scale (D235): 3/2 and friends as a positive ratio end to end,
+      `wl_output.scale` its ceiling, the 120ths answer the real value, rounded device
+      sizes and modes, a bilinear sampler for non-whole ratios, fractional Pango
+      resolution, and no blurry text on the clients that speak fractional-scale
 - [x] `cursor-shape-v1` (D169): the manager and per-pointer device, the enter-serial
       and focus gates, version-gated shapes, and a table of framework-drawn pictures
       with the scene's gesture override still winning; the tablet half is refused

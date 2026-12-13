@@ -257,8 +257,10 @@ client's buffer scale divided out (D49). **Buffer age** is tracked per slot for 
 backend's two buffers, which damage the parent surface with what they painted (D50). Gate
 clause 19 is a real client at buffer scale 1 and 2 on scale-1 and scale-2 outputs, with
 transforms 90 and 180, plus the invariant that an incrementally painted frame equals a full
-repaint pixel for pixel. What is still open: fractional scale (`wp-fractional-scale`, phase 5),
-`wp_viewport`, damage *buffer* coordinates (v4), and a themed cursor per scale -- the
+repaint pixel for pixel. What landed later: fractional *output* scale is a ratio (3/2 is
+2560x1440 on a 4K panel), with `wl_output.scale` its ceiling and the 120ths answer the real
+value (D235). What is still open: damage *buffer* coordinates (v4) and a themed cursor per
+scale -- the
 *scale* half landed in 5h (D127: a pointer is pre-scaled into the plane's picture), the
 *theme* half is `cursor-shape-v1` in phase 6.
 
@@ -1078,7 +1080,8 @@ a region tree in the state file (structure belongs to the configuration, D143).
 1. kitty/foot, Firefox or Chromium, a GTK4 app, a Qt app: all work, all day.
 2. Clipboard both ways, primary selection, drag and drop between apps.
 3. Two outputs at different scales; windows move between them; fractional scaling is
-   correct (no blurry text where the client supports it).
+   correct (no blurry text where the client supports it) -- a 3/2 output is a supported
+   configuration (D235).
 4. Screenshots and screen sharing via `xdg-desktop-portal` + screencopy.
 5. Session lock works and survives a lid close.
 6. Hotplug, suspend/resume, VT switch: no crash, no lost clients.

@@ -594,6 +594,41 @@ default method -- the protocol layer's -- stores nothing."
     (ok (= +background+ (cf:frame-pixel-device compositor 19 19))
         "and not one device pixel earlier")))
 
+(deftest a-fractional-scale-is-one-number-from-layout-to-device
+  ;; A 4K panel at 3/2 is the case this exists for: 2560x1440 layout by 3840x2160 device
+  ;; pixels.  The scene converts with the ratio itself, not with its ceiling -- the
+  ;; ceiling is a client's buffer scale and a protocol argument, not a drawing density
+  ;; -- so a rectangle at an odd layout coordinate lands on the rounded device pixel
+  ;; rather than every other one being drawn twice.
+  (with-compositor (compositor :width 100 :height 80 :scale 3/2)
+    (ok (= 3/2 (cf:compositor-scale compositor))
+        "an output's scale may be a ratio")
+    (ok (= 100 (cf:compositor-width compositor)) "its layout size is what was asked for")
+    (ok (= 150 (cf:compositor-device-width compositor))
+        "and its target is the layout size times 3/2")
+    (ok (= 3/2 (scene:scene-scale (cf:compositor-scene compositor)))
+        "the scene converts with the same ratio")
+    (setf (cf:compositor-cursor-visible-p compositor) nil)
+    (scene:scene-add-node (cf:compositor-scene compositor)
+                          (scene:make-rect-node 41 30 #xFF00FF00) :x 10 :y 10)
+    (cf:render-frame compositor)
+    (ok (= #xFF00FF00 (cf:frame-pixel-device compositor 15 15))
+        "layout (10,10) starts at device (15,15)")
+    (ok (= +background+ (cf:frame-pixel-device compositor 14 14))
+        "and not one device pixel earlier")))
+
+(deftest a-scale-that-does-not-multiply-out-to-whole-pixels-is-rounded
+  ;; 1001 layout pixels at 3/2 is 1501.5 device pixels, and a render target is a whole
+  ;; number of them.  Rounding at the one place that converts is what keeps the target,
+  ;; the damage rectangles and the output's announced mode agreeing.
+  (with-compositor (compositor :width 1001 :height 667 :scale 3/2)
+    (ok (= 1502 (cf:compositor-device-width compositor))
+        "1501.5 device pixels is a 1502-pixel target")
+    (ok (= 1001 (cf:compositor-width compositor))
+        "and the layout size stays the one the caller asked for")
+    (ok (= 1001 (cf:output-width (first (cf:compositor-outputs compositor))))
+        "the output model agrees with the compositor")))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Buffer age: the nested backend's two slots
 ;;; ---------------------------------------------------------------------------
@@ -968,8 +1003,8 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
   target)
 
 (defmethod render:composite-bitmap ((target recording-target) octets width height
-                                    &key x y dest-width dest-height)
-  (declare (ignore octets))
+                                    &key x y dest-width dest-height filter)
+  (declare (ignore octets filter))
   (push (list :composite-bitmap width height x y dest-width dest-height)
         (recording-target-calls target))
   target)

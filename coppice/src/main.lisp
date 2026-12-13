@@ -27,7 +27,8 @@
                         connector becomes a screen, the first one first
   --parent PATH         the parent's socket (implies --nested)
   --size WxH            output size in layout pixels (default 1280x800)
-  --scale N             device pixels per layout pixel (default 1)
+  --scale N             device pixels per layout pixel (default 1); 1.5 or 3/2 is
+                        a fractional scale, and a 4K panel at 2 is 1920x1080
   --workspaces N        how many workspaces each output has (default 9)
   --seat NAME           the seat to take with --drm (default seat0)
   --display NAME        the name of our socket (default coppice-1)
@@ -121,9 +122,10 @@ a command line that names the default it already has is not a mistake (D229).  R
                     (setf options (list* :width width :height height options)))
                   (skip))
                  ((string= argument "--scale")
-                  (let ((scale (parse-integer (value) :junk-allowed t)))
-                    (unless (and scale (plusp scale))
-                      (error "~A is not a scale; it must be a positive integer" (value)))
+                  (let ((scale (parse-scale-value (value))))
+                    (unless scale
+                      (error "~A is not a scale; it must be a positive number such as 2 or 1.5"
+                             (value)))
                     (setf options (list* :scale scale options)))
                   (skip))
                  ((string= argument "--workspaces")

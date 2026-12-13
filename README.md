@@ -259,11 +259,14 @@ What exists:
   arrangement without closing it and Super+Shift+n brings the newest one back (D186),
   Super+Shift+q asks the focused window's client to close while Super+Shift+x ends its
   connection, and Super+minus shows or hides a scratchpad window kept out of every
-  arrangement (D187). The shipped configuration maps the desktop on Super -- arrows and
-  h/j/k/l focus by screen direction, the same keys with Shift move the focused window,
-  digits show a group and Shift+digit files the window into it, brackets step a group,
-  Shift+n and Shift+c make and delete one, Super+t cycles the layout, Super+Escape locks
-  (D191) -- and the current group per output is written to
+  arrangement (D187). The shipped configuration maps the desktop on `PREFIX` -- arrows
+  and h/j/k/l focus by screen direction, the same keys with Shift move the focused
+  window, digits show a group and Shift+digit files the window into it, brackets step a
+  group, Shift+n and Shift+c make and delete one, `PREFIX+t` cycles the layout,
+  `PREFIX+Escape` locks (D191) -- where `PREFIX` is Super when coppice has the machine's
+  keyboard (a TTY session) and Alt when it runs nested inside a compositor that already
+  holds Super, because that parent does not pass it down (D236). The current group per
+  output is written to
   `$XDG_STATE_HOME/coppice/state.sexp` atomically, so `--restore-workspace` can bring a
   session back to the group it was showing; without that flag a session starts on each
   output's first group (D218). The

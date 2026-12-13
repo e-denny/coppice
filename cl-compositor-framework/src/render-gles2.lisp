@@ -1997,12 +1997,13 @@ context."
         t))))
 
 (defmethod composite-bitmap ((target gles2-target) octets width height
-                             &key (x 0) (y 0) dest-width dest-height)
+                             &key (x 0) (y 0) dest-width dest-height (filter :nearest))
   "Draw premultiplied ARGB8888 OCTETS over the target, scaled when asked.
 
 OCTETS is an (UNSIGNED-BYTE 8) vector of WIDTH x HEIGHT pixels, each a little-endian
 0xAARRGGBB word; X and Y default to 0, and DEST-WIDTH and DEST-HEIGHT default to WIDTH and
-HEIGHT, so the bitmap is drawn at 1:1 unless a size is given.  The pixels go through the
+HEIGHT, so the bitmap is drawn at 1:1 unless a size is given.  FILTER is :NEAREST (the
+default) or :BILINEAR, the same choice COMPOSITE-BUFFER takes.  The pixels go through the
 scratch texture, which is right because a bitmap is drawn once.  Returns T."
   (when (and (plusp width) (plusp height))
     (bind-target target)
@@ -2019,7 +2020,7 @@ scratch texture, which is right because a bitmap is drawn once.  Returns T."
                              (draw-texture renderer target
                                            (renderer-scratch-texture renderer)
                                            x y draw-width draw-height
-                                           width height 0 :nearest nil)))
+                                           width height 0 filter nil)))
         (%gl-disable +gl-blend+))))
   t)
 

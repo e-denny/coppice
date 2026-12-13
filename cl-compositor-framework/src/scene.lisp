@@ -35,8 +35,17 @@
 ;;;; The tree is retained, not rebuilt per frame, because rules, workspaces,
 ;;;; overview and animations all need the node to exist between frames.
 ;;;;
-;;;; Layer-shell layers, fractional scaling (wp-fractional-scale) and the
-;;;; effects passes are not part of this package.
+;;;; The output scale is a positive rational, not necessarily a whole number: a 4K panel
+;;;; at 3/2 is 2560x1440 layout coordinates by 3840x2160 device pixels.  Every conversion
+;;;; below multiplies by that number and rounds, so a position and a length are each whole
+;;;; device pixels; two adjacent rectangles can overlap by one pixel at a fractional scale
+;;;; but never leave a gap, which is the error that would show as a hairline.  A buffer or
+;;;; bitmap whose draw ratio is not whole is sampled bilinearly; a whole ratio is a pixel
+;;;; copy.  Clients are told a whole number and the fractional answer in 120ths by the
+;;;; server (wp-fractional-scale), so a client that cannot speak fractional scale draws at
+;;;; ceiling(scale) and is sampled down here.
+;;;;
+;;;; Layer-shell layers and the effects passes are not part of this package.
 (in-package #:cl-user)
 
 (in-package #:cf.scene)
@@ -117,8 +126,8 @@ rectangle stroked: four rectangles cannot round a corner."))
    ;; The bitmap's own pixel size, which is not always the size it is drawn: the
    ;; cursor is 16x16 pixels and is drawn 32x32 at scale 2, while a snapshot is
    ;; taken at the size it will be drawn, so the two agree.
-   (source-width :initarg :source-width :initform 0 :reader bitmap-node-source-width)
-   (source-height :initarg :source-height :initform 0 :reader bitmap-node-source-height))
+   (source-width :initarg :source-width :initform 0 :accessor bitmap-node-source-width)
+   (source-height :initarg :source-height :initform 0 :accessor bitmap-node-source-height))
   (:documentation
    "Pixel memory the compositor owns, not a client's: premultiplied ARGB8888,
 row-major.
@@ -205,6 +214,19 @@ lets a row with no title still have a row."))
 image nodes can be asked for their octets by their own name."
   (bitmap-node-octets node))
 
+(defun image-node-source-size (node)
+  "Return NODE's picture pixel size as two values, WIDTH and HEIGHT.
+
+A bitmap node's drawn box is in layout pixels and its picture is in pixels of its
+own: the built-in arrow is a 16-pixel picture in a 16-pixel box at any scale, a themed
+one is a 24-pixel picture in a 16-pixel box on a 3/2 output, and a snapshot is taken at
+the size it is drawn.  A source size that was never stated is the node's own size, which
+is the 1:1 case and the reason the slot defaults to zero."
+  (values (let ((source (bitmap-node-source-width node)))
+            (if (plusp source) source (node-width node)))
+          (let ((source (bitmap-node-source-height node)))
+            (if (plusp source) source (node-height node)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Constructors
 ;;; ---------------------------------------------------------------------------
@@ -283,20 +305,25 @@ Returns a boolean."
   (and (text-node-font node) (text:available-p)))
 
 (defun text-node-raster (node &optional (scale 1))
-  "Return NODE's text as premultiplied ARGB8888 at SCALE; three values.
+  "Return NODE's text as premultiplied ARGB8888 at SCALE; four values.
 
-SCALE is the output's scale, defaulting to 1, and is rounded to an integer of at
-least 1.  The raster is cached on the text, the colour, the font, the maximum
-width, the scale and the path taken, so a frame that draws the same title twice
-allocates nothing for it.  A shaped raster that Pango cannot produce falls back
-to the bitmap font rather than leaving the bar empty.
+SCALE is the output's scale, defaulting to 1, and may be fractional: a 3/2 output
+asks Pango for a 1.5-times resolution, so the glyphs are drawn at the density they
+are shown at rather than rastered larger and resampled.  The bitmap fallback font
+has whole-pixel cells, so it is rastered at the next whole scale and the caller
+draws the result smaller; the fourth value is the whole scale the octets were made
+at, which is SCALE itself for the shaped path.  The raster is cached on the text,
+the colour, the font, the maximum width, the scale and the path taken, so a frame
+that draws the same title twice allocates nothing for it.  A shaped raster that
+Pango cannot produce falls back to the bitmap font rather than leaving the bar
+empty.
 
-Returns (values OCTETS WIDTH HEIGHT), with WIDTH and HEIGHT in device pixels;
-WIDTH is zero for empty text."
-  (let* ((scale (max 1 (round scale)))
-         (shaped (text-node-shaped-p node))
+Returns (values OCTETS WIDTH HEIGHT RASTER-SCALE), with WIDTH and HEIGHT in the
+pixels of the raster; WIDTH is zero for empty text."
+  (let* ((shaped (text-node-shaped-p node))
+         (raster-scale (if shaped (max 1 scale) (max 1 (ceiling scale))))
          (key (list (text-node-text node) (text-node-colour node)
-                    (text-node-font node) (text-node-max-width node) scale
+                    (text-node-font node) (text-node-max-width node) raster-scale
                     shaped)))
     (unless (equal key (text-node-cache-key node))
       (multiple-value-bind (octets width height)
@@ -310,12 +337,13 @@ WIDTH is zero for empty text."
         (when (null octets)
           (multiple-value-setq (octets width height)
             (font:rasterize-text (text-node-fitted-text node)
-                                 (text-node-colour node) scale)))
-        (setf (text-node-cache node) (list octets width height)
+                                 (text-node-colour node) raster-scale)))
+        (setf (text-node-cache node) (list octets width height raster-scale)
               (text-node-cache-key node) key)))
     (values (first (text-node-cache node))
             (second (text-node-cache node))
-            (third (text-node-cache node)))))
+            (third (text-node-cache node))
+            (fourth (text-node-cache node)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Layout size: what a surface occupies
@@ -458,6 +486,12 @@ override this method."
    (cursor-shape-octets :initform nil :accessor scene-cursor-shape-octets)
    (cursor-shape-width :initform 0 :accessor scene-cursor-shape-width)
    (cursor-shape-height :initform 0 :accessor scene-cursor-shape-height)
+   ;; The picture's own pixel size, which is the layout size only when the art was
+   ;; drawn at one device pixel per layout pixel.  A themed cursor on a 3/2 output
+   ;; is a 24-pixel picture shown as a 16-pixel box, so the two numbers are not the
+   ;; same and a sampler told the wrong one reads a stride that is not the image's.
+   (cursor-shape-source-width :initform 0 :accessor scene-cursor-shape-source-width)
+   (cursor-shape-source-height :initform 0 :accessor scene-cursor-shape-source-height)
    (cursor-shape-hotspot-x :initform 0 :accessor scene-cursor-shape-hotspot-x)
    (cursor-shape-hotspot-y :initform 0 :accessor scene-cursor-shape-hotspot-y)
    (cursor-override-p :initform nil :accessor scene-cursor-override-p)
@@ -495,33 +529,47 @@ other nodes.  Returns the scene."
                           :root root :overlay overlay :cursor cursor)))
 
 (defun set-scene-cursor-shape-image (scene shape octets width height
-                                      &key hotspot-x hotspot-y)
+                                      &key hotspot-x hotspot-y
+                                        source-width source-height)
   "Make SHAPE's image the named cursor SCENE draws for the client.
 
 SHAPE is the keyword the client named, or NIL to withdraw the shape; OCTETS,
 WIDTH and HEIGHT describe the compositor's picture for it, and HOTSPOT-X and
-HOTSPOT-Y default to 0.  The shape is drawn after a client's cursor surface and
-before the compositor's own image, so a gesture that sets CURSOR-OVERRIDE-P still
-wins.  Passing NIL as SHAPE clears the stored pixels.  Returns SCENE."
+HOTSPOT-Y default to 0.  SOURCE-WIDTH and SOURCE-HEIGHT are the picture's own
+pixel size and default to WIDTH and HEIGHT: a theme on a fractional output has
+more pixels than the box it is shown in, and the sampler has to be told which.
+The shape is drawn after a client's cursor surface and before the compositor's own
+image, so a gesture that sets CURSOR-OVERRIDE-P still wins.  Passing NIL as SHAPE
+clears the stored pixels.  Returns SCENE."
   (setf (scene-cursor-shape scene) shape
         (scene-cursor-shape-octets scene) (if shape octets nil)
         (scene-cursor-shape-width scene) (if shape (or width 0) 0)
         (scene-cursor-shape-height scene) (if shape (or height 0) 0)
+        (scene-cursor-shape-source-width scene)
+        (if shape (or source-width width 0) 0)
+        (scene-cursor-shape-source-height scene)
+        (if shape (or source-height height 0) 0)
         (scene-cursor-shape-hotspot-x scene) (if shape (or hotspot-x 0) 0)
         (scene-cursor-shape-hotspot-y scene) (if shape (or hotspot-y 0) 0))
   scene)
 
-(defun set-scene-cursor-image (scene octets width height &key hotspot-x hotspot-y)
-  "Make OCTETS, WIDTH x HEIGHT layout pixels, the pointer image SCENE draws itself.
+(defun set-scene-cursor-image (scene octets width height &key hotspot-x hotspot-y
+                                                          source-width source-height)
+  "Make OCTETS, drawn as a WIDTH x HEIGHT layout box, the pointer image SCENE draws.
 
 The compositor owns this image: it is what is drawn when no client has installed a
 cursor, and what is drawn instead of a client's while the scene's CURSOR-OVERRIDE-P is
-true.  HOTSPOT-X and HOTSPOT-Y default to 0, so an image drawn like the built-in arrow
+true.  SOURCE-WIDTH and SOURCE-HEIGHT are the picture's own pixel size and default to
+WIDTH and HEIGHT; a themed picture on a scale-2 output is twice the layout size, and
+the node has to carry both numbers or the sampler reads the wrong stride.
+HOTSPOT-X and HOTSPOT-Y default to 0, so an image drawn like the built-in arrow
 points with its top-left corner; a resize arrow gives the centre of its 16x16 box and
 therefore sits under the pointer.  Replacing the pixels in place is the whole operation
 because a cursor is composited last and has no children.  Returns SCENE."
   (let ((cursor (scene-cursor scene)))
     (setf (bitmap-node-octets cursor) octets
+          (bitmap-node-source-width cursor) (or source-width width 0)
+          (bitmap-node-source-height cursor) (or source-height height 0)
           (node-width cursor) width
           (node-height cursor) height
           (scene-cursor-image-hotspot-x scene) (or hotspot-x 0)
@@ -829,6 +877,8 @@ treats it as \"no surface takes this input\" rather than as a window."
   surface
   buffer
   (transform 0)
+  ;; :nearest or :bilinear, chosen once for the output's scale by SCALE-FILTER.
+  (filter :nearest)
   colour
   octets
   ;; The bitmap's own pixel size, when it differs from the drawn size (a
@@ -863,6 +913,9 @@ bitmap, which colour."
         (draw-item-octets item)
         (draw-item-width item)
         (draw-item-height item)
+        (draw-item-source-width item)
+        (draw-item-source-height item)
+        (draw-item-filter item)
         (draw-item-viewport-clip item)
         (draw-item-radius item)
         (draw-item-thickness item)))
@@ -889,6 +942,17 @@ A corner radius and a border thickness are unlike a width: zero is a value with 
 meaning -- a square corner, no border -- so a small one rounds to zero instead of
 being widened to a pixel."
   (max 0 (round (* value scale))))
+
+(defun scale-filter (scale)
+  "The sampler for a picture drawn on an output at SCALE.
+
+A whole-number scale is a pixel copy at an integer ratio, and nearest-neighbour is
+both faster and sharper than any interpolation.  A fractional scale is a ratio no
+pixel grid shares -- a 2x buffer on a 3/2 output -- where nearest would drop or
+duplicate rows and leave a window with a visible comb; there bilinear sampling is
+the only honest answer.  The rule is about the output rather than each item so
+that every item on one output samples the same way."
+  (if (integerp scale) :nearest :bilinear))
 
 (defun surface-local-rect-to-device (rect surface-x surface-y scale
                                      &optional surface-width surface-height)
@@ -1076,6 +1140,11 @@ the destination's coordinates."
            :height draw-height
            :surface-x origin-x
            :surface-y origin-y
+           ;; A client's buffer is sampled at the output's scale over its own buffer
+           ;; scale.  On a whole-number output that ratio is whole for every client,
+           ;; so the buffer is copied pixel for pixel; on a fractional one it is not,
+           ;; and the downscale is bilinear.
+           :filter (scale-filter scale)
            :viewport-clip viewport-clip
            :opaque (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
                      (if clip
@@ -1108,8 +1177,10 @@ put pixels in it."
 
 SCALE is the output scale.  The item carries the client's image when one is
 usable and the built-in arrow otherwise.  The arrow is drawn at 16x16 layout
-pixels, so it grows with the output scale, nearest-neighbour, rather than being
-resampled to some other size; it stays an arrow."
+pixels, so it grows with the output scale rather than being resampled to some
+other size; it stays an arrow.  The sampler is the output's (SCALE-FILTER): a
+whole scale keeps the arrow's hard edge, a fractional one interpolates it so the
+edge is even."
   (let ((cursor (scene-cursor scene))
         (surface (scene-cursor-surface scene)))
     (cond
@@ -1141,6 +1212,7 @@ resampled to some other size; it stays an arrow."
             :height (max 1 (round (/ (* display-height scale) buffer-scale)))
             :surface-x x
             :surface-y y
+            :filter (scale-filter scale)
             :damage (multiple-value-bind (layout-width layout-height)
                         (surface-layout-size surface)
                       (loop for rect in (surface-damage-since-frame surface)
@@ -1162,8 +1234,11 @@ resampled to some other size; it stays an arrow."
         :width (scale-length (scene-cursor-shape-width scene) scale)
         :height (scale-length (scene-cursor-shape-height scene) scale)
         :octets (scene-cursor-shape-octets scene)
-        :source-width (scene-cursor-shape-width scene)
-        :source-height (scene-cursor-shape-height scene)
+        :source-width (let ((source (scene-cursor-shape-source-width scene)))
+                        (if (plusp source) source (scene-cursor-shape-width scene)))
+        :source-height (let ((source (scene-cursor-shape-source-height scene)))
+                         (if (plusp source) source (scene-cursor-shape-height scene)))
+        :filter (scale-filter scale)
         :cursor-p t))
       ((and (scene-cursor-visible-p scene) (node-visible-p cursor))
        (%make-draw-item
@@ -1176,6 +1251,7 @@ resampled to some other size; it stays an arrow."
         :octets (image-node-octets cursor)
         :source-width (node-width cursor)
         :source-height (node-height cursor)
+        :filter (scale-filter scale)
         :cursor-p t))
       (t nil))))
 
@@ -1233,7 +1309,9 @@ X and Y are NODE's accumulated parent position in layout coordinates, and SCALE
 is the output scale.  The picture's own size and the size it is drawn are two
 different numbers: the cursor's are 16x16 pixels into 16x16 layout coordinates
 (so 32x32 device pixels at scale 2), a snapshot's are equal by construction, and
-neither is the other's business."
+neither is the other's business.  A picture drawn at a fractional ratio -- the
+built-in 16-pixel arrow on a 3/2 output, 16 pixels into 24 -- is sampled
+bilinearly so it keeps its shape instead of growing an uneven edge."
   (let ((width (scale-length (node-width node) scale))
         (height (scale-length (node-height node) scale))
         (source-width (bitmap-node-source-width node))
@@ -1246,6 +1324,7 @@ neither is the other's business."
                      :octets (bitmap-node-octets node)
                      :source-width (if (plusp source-width) source-width width)
                      :source-height (if (plusp source-height) source-height height)
+                     :filter (scale-filter scale)
                      :cursor-p nil)))
 
 (defun collect-draw-items (node base-x base-y scale items)
@@ -1305,21 +1384,31 @@ than as the body of it."
          ;; picture's own size.
          (push (make-bitmap-item node x y scale) items))
         ((text-node-p node)
-         ;; Rasterised at the output's scale and drawn 1:1: a glyph cell is
-         ;; SCALE x SCALE device pixels, so text is crisp at scale 2 rather than
-         ;; an upscaled 5x7 picture.  Empty text has no item at all.
-         (multiple-value-bind (octets width height) (text-node-raster node scale)
+         ;; Rasterised at the output's scale and drawn at the size it came back:
+         ;; a shaped raster is already the device size it is shown at, so text is
+         ;; crisp at any scale rather than an upscaled 5x7 picture.  The bitmap
+         ;; fallback font has whole-pixel cells, so it is rastered at the next
+         ;; whole scale and drawn smaller, which is why the drawn size is derived
+         ;; from the raster's own scale rather than assumed equal.  Empty text has
+         ;; no item at all.
+         (multiple-value-bind (octets width height raster-scale)
+             (text-node-raster node scale)
            (when (and (plusp width) (plusp height))
-             (push (%make-draw-item :node node
-                                    :kind :image
-                                    :x (scale-coordinate x scale)
-                                    :y (scale-coordinate y scale)
-                                    :width width :height height
-                                    :octets octets
-                                    :source-width width
-                                    :source-height height
-                                    :cursor-p nil)
-                   items)))))))
+             (let* ((drawn-width (max 1 (round (* width (/ scale raster-scale)))))
+                    (drawn-height (max 1 (round (* height (/ scale raster-scale))))))
+               (push (%make-draw-item :node node
+                                      :kind :image
+                                      :x (scale-coordinate x scale)
+                                      :y (scale-coordinate y scale)
+                                      :width drawn-width :height drawn-height
+                                      :octets octets
+                                      :source-width width
+                                      :source-height height
+                                      :filter (if (= raster-scale scale)
+                                                  :nearest
+                                                  (scale-filter scale))
+                                      :cursor-p nil)
+                     items))))))))
   items)
 
 (defun offset-draw-item (item dx dy)
@@ -1626,7 +1715,8 @@ whatever the renderer call returns."
                               :y (draw-item-y item)
                               :width (draw-item-width item)
                               :height (draw-item-height item)
-                              :transform (draw-item-transform item)))
+                              :transform (draw-item-transform item)
+                              :filter (draw-item-filter item)))
     (:rect
      (cond
        ((plusp (draw-item-thickness item))
@@ -1652,7 +1742,8 @@ whatever the renderer call returns."
                               (draw-item-source-height item)
                               :x (draw-item-x item) :y (draw-item-y item)
                               :dest-width (draw-item-width item)
-                              :dest-height (draw-item-height item)))))
+                              :dest-height (draw-item-height item)
+                              :filter (draw-item-filter item)))))
 
 (defun scene-render-items (scene target &key items damage blank)
   "Draw ITEMS onto TARGET; return the surfaces to release and present.

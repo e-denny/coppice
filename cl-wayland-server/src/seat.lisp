@@ -1,16 +1,21 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; wl_seat version 4, with wl_pointer, wl_keyboard and wl_touch
+;;;; wl_seat version 5, with wl_pointer, wl_keyboard and wl_touch
 ;;;; (docs/framework.md §5).
 ;;;;
-;;;; Version 4 is a deliberate ceiling: it is the newest version whose every
-;;;; request and event this server can honour.  Version 5 adds wl_pointer.frame,
-;;;; axis_source, axis_stop and wl_seat.release, version 6 wheel tilt, version 8
-;;;; high-resolution scroll, and version 10 the "repeated" key state;
-;;;; advertising them would promise events that are never sent.  The version
-;;;; gate in SEND-EVENT is what makes that promise checkable rather than
-;;;; aspirational.
+;;;; Version 5 is the newest version whose every request and event this server
+;;;; honours: it adds wl_pointer.frame, axis_source, axis_stop and axis_discrete,
+;;;; and wl_seat.release, and all five are implemented below.  Version 6 adds
+;;;; wheel tilt, version 8 high-resolution scroll, version 9 the axis relative
+;;;; direction and version 10 the "repeated" key state; advertising them would
+;;;; promise events that are never sent.  The version gate in SEND-EVENT is what
+;;;; makes that promise checkable rather than aspirational.
+;;;;
+;;;; The frame is the one that matters to a client: a toolkit that accumulates a
+;;;; gesture until the frame -- kitty's GLFW, GTK's axis smoothing -- never
+;;;; applies a scroll from a v4 seat, which is why this server moved to v5
+;;;; (D237).
 ;;;;
 ;;;; The shape of the file follows the protocol:
 ;;;;
@@ -28,13 +33,14 @@
 
 (in-package #:wayland.server)
 
-(defconstant +seat-version+ 4
+(defconstant +seat-version+ 5
   "The wl_seat version this server advertises: the newest version whose every
 request and event it implements.
 
-A wl_pointer, wl_keyboard or wl_touch created from a v4 seat is v4 too: the
-client asks for the version its seat has, and version 4 is the last one without
-wl_pointer.frame or wl_seat.release.")
+A wl_pointer, wl_keyboard or wl_touch created from a v5 seat is v5 too: the
+client asks for the version its seat has.  Version 5 adds wl_pointer.frame,
+axis_source, axis_stop and axis_discrete, and wl_seat.release; SEND-EVENT's
+version gate keeps a v4 client from hearing any of them.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; Creating a seat
@@ -69,6 +75,7 @@ which seat it is: the initial events (name, then capabilities) go out there."
 RESOURCE is the client's wl_seat, and its seat slot is filled in here.  Returns
 RESOURCE."
   (setf (seat-resource-seat resource) seat)
+  (setf (resource-destroy-function resource) #'destroy-seat-resource)
   (push resource (seat-bindings seat))
   (wl-seat.name resource (seat-name seat))
   (wl-seat.capabilities resource (seat-capabilities seat))
@@ -301,6 +308,7 @@ the client that owns the new surface hear enter.  Returns the serial used."
         (dolist (pointer (seat-pointer-for-client seat (resource-client old)))
           (when (eq old (pointer-surface pointer))
             (wl-pointer.leave pointer serial old)
+            (wl-pointer.frame pointer)
             (setf (pointer-surface pointer) nil))))
       (setf (seat-pointer-focus seat) surface
             (seat-pointer-x seat) x
@@ -308,6 +316,7 @@ the client that owns the new surface hear enter.  Returns the serial used."
       (when surface
         (dolist (pointer (seat-pointer-for-client seat (resource-client surface)))
           (wl-pointer.enter pointer serial surface x y)
+          (wl-pointer.frame pointer)
           (setf (pointer-enter-serial pointer) serial
                 (pointer-surface pointer) surface))))
     serial))
@@ -384,7 +393,8 @@ when it has none."
           (seat-pointer-y seat) y)
     (dolist (pointer (seat-pointer-for-client seat (resource-client surface)))
       (when (eq surface (pointer-surface pointer))
-        (wl-pointer.motion pointer time x y)))
+        (wl-pointer.motion pointer time x y)
+        (wl-pointer.frame pointer)))
     t))
 
 (defun send-pointer-button (seat button state &key (time (seat-time)))
@@ -410,25 +420,68 @@ owns, not something a grab can infer from the event that started it."
           (wl-pointer.button pointer serial time button
                              (if (eq state :pressed)
                                  +wl-pointer-button-state-pressed+
-                                 +wl-pointer-button-state-released+))))
+                                 +wl-pointer-button-state-released+))
+          (wl-pointer.frame pointer)))
       serial)))
 
-(defun send-pointer-axis (seat axis value &key (time (seat-time)))
-  "Deliver one axis event to the focused client.
+(defun pointer-axis-number (axis)
+  "The wl_pointer axis value for AXIS, a keyword, or a number passed through."
+  (case axis
+    (:vertical +wl-pointer-axis-vertical-scroll+)
+    (:horizontal +wl-pointer-axis-horizontal-scroll+)
+    (t axis)))
 
-AXIS is :VERTICAL or :HORIZONTAL.  VALUE is the scroll amount in surface units
-and TIME defaults to SEAT-TIME.  Returns true when the seat has a pointer focus,
-and NIL when it has none."
-  (let ((surface (seat-pointer-focus seat)))
+(defun pointer-axis-source-number (source)
+  "The wl_pointer.axis_source value for SOURCE.
+
+SOURCE is one of the backend's own spellings (:SCROLL-WHEEL, :SCROLL-FINGER,
+:SCROLL-CONTINUOUS) or the protocol's name (:WHEEL, :FINGER, :CONTINUOUS); a
+value already numeric is passed through.  The default, :CONTINUOUS, is what a
+caller that does not know the device means."
+  (case source
+    ((:wheel :scroll-wheel) +wl-pointer-axis-source-wheel+)
+    ((:finger :scroll-finger) +wl-pointer-axis-source-finger+)
+    ((:continuous :scroll-continuous) +wl-pointer-axis-source-continuous+)
+    (t source)))
+
+(defun send-pointer-axis (seat axis value &key (time (seat-time)) (source :continuous))
+  "Deliver one axis event, with the version-5 framing, to the focused client.
+
+AXIS is :VERTICAL or :HORIZONTAL, VALUE the scroll amount in surface units, TIME
+defaults to SEAT-TIME, and SOURCE is the device's kind (:WHEEL, :FINGER or
+:CONTINUOUS).  A v5 client hears axis_source, the axis, axis_discrete for a wheel
+and then frame, in that order; a v4 client hears only the axis, because
+SEND-EVENT skips an event newer than its resource.  A zero-valued finger or
+continuous event is the end of a scroll sequence, so it becomes axis_stop rather
+than an axis of zero.
+
+Returns true when the seat has a pointer focus, and NIL when it has none."
+  (let ((surface (seat-pointer-focus seat))
+        (number (pointer-axis-number axis))
+        ;; The backend's spelling is :SCROLL-WHEEL and the protocol's is :WHEEL;
+        ;; both mean the same device, and only a wheel has discrete clicks.
+        (wheel-p (member source '(:wheel :scroll-wheel))))
     (unless surface
       (return-from send-pointer-axis nil))
     (dolist (pointer (seat-pointer-for-client seat (resource-client surface)))
       (when (eq surface (pointer-surface pointer))
-        (wl-pointer.axis pointer time
-                         (if (eq axis :vertical)
-                             +wl-pointer-axis-vertical-scroll+
-                             +wl-pointer-axis-horizontal-scroll+)
-                         value)))
+        (wl-pointer.axis-source pointer (pointer-axis-source-number source))
+        (if (and (zerop value) (not wheel-p))
+            (wl-pointer.axis-stop pointer time number)
+            (progn
+              (wl-pointer.axis pointer time number value)
+              ;; A wheel reports its turn in degrees, and one click is 15 of
+              ;; them; a client that prefers discrete steps (kitty's GLFW does)
+              ;; needs the click count to scroll the same distance as its peers.
+              ;; A high-resolution wheel sends a fraction of a click, and a
+              ;; discrete event of zero would make such a client prefer that
+              ;; zero over the real continuous value: the event is omitted
+              ;; instead, so the client falls back to the axis it was given.
+              (when wheel-p
+                (let ((clicks (round value 15)))
+                  (when (plusp (abs clicks))
+                    (wl-pointer.axis-discrete pointer number clicks))))))
+        (wl-pointer.frame pointer)))
     t))
 
 ;;; ---------------------------------------------------------------------------
@@ -440,8 +493,8 @@ and NIL when it has none."
 
 Signals a protocol error (+WL-SEAT-ERROR-MISSING-CAPABILITY+) when the seat's
 current capability bitmask lacks the pointer bit.  The new pointer takes the
-binding's version, so a v4 seat yields a v4 wl_pointer, and it is recorded on
-the binding.
+binding's version -- a client that bound the seat at v4 gets a v4 pointer and no
+frames -- and it is recorded on the binding.
 
 When the seat already has a pointer focus and that surface belongs to the same
 client, the pointer receives enter at once with the seat's recorded position: a
@@ -475,6 +528,7 @@ here).  Until an enter arrives the pointer is simply blank."
           (let ((serial (display-next-serial (seat-display seat))))
             (wl-pointer.enter pointer serial
                               focus (seat-pointer-x seat) (seat-pointer-y seat))
+            (wl-pointer.frame pointer)
             (setf (pointer-enter-serial pointer) serial
                   (pointer-surface pointer) focus))))
       pointer)))
@@ -542,9 +596,9 @@ one is answered rather than refused.  See the TOUCH class docstring."
                    (client-id client) (resource-id touch))
       touch)))
 
-;; wl_seat.release is version 5 and the seat advertises version 4, so dispatch
-;; answers the request as invalid_method; a v4 client releases its wl_seat by
-;; closing the connection, which is what the protocol prescribes.
+(defmethod wl-seat.release ((binding seat-resource))
+  "The client released its wl_seat (version 5): destroy the binding."
+  (destroy-resource binding))
 
 (defun destroy-seat-resource (binding)
   "A client's wl_seat is gone: its pointer/keyboard/touch objects die with it.

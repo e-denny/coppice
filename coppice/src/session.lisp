@@ -81,7 +81,7 @@ session it was started from when that session has a socket, and takes a VT other
 (defun default-mode (&optional (parent-p (parent-socket-p)))
   "The mode a command line that names none starts in: :NESTED beside a parent, :DRM on a VT.
 
-PARENT-P is the answer to "is there a session around me", and defaults to whether
+PARENT-P is the answer to `is there a session around me', and defaults to whether
 WAYLAND_DISPLAY names a socket that exists.  Two modes and no third: a session either runs
 inside the compositor it was started from or takes the screen, because those are the two
 things a person starting a compositor means.  :HEADLESS draws into memory and exists for
@@ -317,13 +317,19 @@ scanout buffers and its own flip."
                     (cf:output-scale (output-headless first-output))
                     1))
          (name (or (vt:vt-output-connector-name vt-output) "output"))
+         (mode-width (vt:vt-output-width vt-output))
+         (mode-height (vt:vt-output-height vt-output))
+         ;; The mode is device pixels and the scale may be fractional, so the layout size
+         ;; is the mode over the scale, rounded up (LAYOUT-SIZE-FOR-MODE).
+         (layout-width (nth-value 0 (layout-size-for-mode mode-width mode-height scale)))
+         (layout-height (nth-value 1 (layout-size-for-mode mode-width mode-height scale)))
          (output (add-output
                   :compositor compositor
                   :name name
                   :description (format nil "coppice output ~A" name)
                   :target nil
-                  :width (max 1 (floor (vt:vt-output-width vt-output) scale))
-                  :height (max 1 (floor (vt:vt-output-height vt-output) scale))
+                  :width layout-width
+                  :height layout-height
                   :scale scale
                   :workspace-count (region-group-count primary)
                   :grouping (region-grouping primary)
@@ -398,15 +404,42 @@ draw into -- and waits for its own socket instead of taking another screen's."
                   (output (vt-screen-output screen))
                   (name (or (vt:vt-output-connector-name vt-output)
                             (output-name output))))
-             (cf:resize-output (output-headless output)
-                               (vt:vt-output-width vt-output)
-                               (vt:vt-output-height vt-output))
+             ;; A connector's mode is device pixels and RESIZE-OUTPUT speaks layout
+             ;; coordinates, so the mode is divided by the screen's scale here.  A screen
+             ;; that came back from a VT switch went through this branch with the device
+             ;; size as its layout and the whole desktop was drawn one scale too large:
+             ;; a 3840x2160 panel at 3/2 laid out 3840x2160 and drew 5760x3240 into it
+             ;; (D235).
+             (multiple-value-bind (layout-width layout-height)
+                 (layout-size-for-mode (vt:vt-output-width vt-output)
+                                       (vt:vt-output-height vt-output)
+                                       (output-scale output))
+               (cf:resize-output (output-headless output) layout-width layout-height))
              (unless (string-equal name (output-name output))
                ;; An automatic screen followed the card to another socket, so the name
                ;; a configuration and a rule match has to follow it.
                (setf (output-name output) name)
-               (install-output-region-tree compositor output))))
+               (install-output-region-tree compositor output))
+             ;; A screen that was programmed again holds nothing but the black its mode
+             ;; was set with, so the frame that paints it is requested here and not left
+             ;; to the layout below: a re-program is not a layout change, and a session
+             ;; whose repaint depends on the layout having moved is a black screen.
+             (cf:request-frame compositor)
+             ;; Said out loud because it is a black frame: a screen that comes back is a
+             ;; second of no picture, and a log that does not say when is a log that
+             ;; cannot explain one.  A VT switch back is *not* supposed to reach here --
+             ;; the poll keeps a screen whose connector the kernel has merely re-probed
+             ;; (D239) -- so a session that logs this line after a switch has found
+             ;; something else.
+             (srv:log-message :info "session: ~A is ~A at ~Dx~D"
+                              name
+                              (if (eq verdict :replugged) "back" "programmed again")
+                              (vt:vt-output-width vt-output)
+                              (vt:vt-output-height vt-output))))
           (:unplugged
+           (srv:log-message :info "session: ~A went away; its screen is given back"
+                            (or (vt:vt-output-connector-name (vt-screen-vt-output screen))
+                                (output-name (vt-screen-output screen))))
            (unless (eq screen (first (session-screens session)))
              (setf changed t)
              (push screen gone))))))
@@ -479,9 +512,11 @@ how a person asks for the fallback on purpose."
   "Start coppice and return its SESSION.
 
 MODE is :HEADLESS (the default), :NESTED or :DRM.  WIDTH and HEIGHT are the output's
-layout size and SCALE is device pixels per layout coordinate; a mode supplies a default
-when they are NIL -- 1 for a headless session and a VT, and the parent output's own scale
-for a nested one, so a window inside a scale-2 compositor is not stretched.  WORKSPACE-COUNT is how many groups the output starts with, GROUPING is the output's
+layout size and SCALE is device pixels per layout coordinate, which may be a fraction
+such as 3/2; a mode supplies a default when they are NIL -- 1 for a headless session and
+a VT, and the parent output's own scale for a nested one, so a window inside a scale-2
+compositor is not stretched.  A nested session rounds a fractional SCALE because its
+parent's wl_surface carries an integer buffer scale, and says so in the log.  WORKSPACE-COUNT is how many groups the output starts with, GROUPING is the output's
 grouping model (:DESKTOPS or :TAGS), and LIFECYCLE with MINIMUM says whether that set is
 fixed or grown and pruned as clients come and go (D142, D147).
 BACKGROUND is the premultiplied 0xAARRGGBB colour the frame is cleared to.
@@ -507,7 +542,7 @@ layout space.  A connector plugged in or pulled out later is noticed within a se
 the new screen appears, the vanished one is removed with its windows filed onto the first
 screen, and every screen keeps its own buffers, its own flip and its own region tree.  RENDERER is the renderer to draw with, and GL asks
 for the GPU renderer when there is one.  GL is not START's default -- the command line is
-where "the GPU unless told otherwise" lives (D229) -- because a caller that builds a
+where `the GPU unless told otherwise' lives (D229) -- because a caller that builds a
 compositor for a test wants the reference renderer and no driver in the way.
 
 STATE-FILE is where the current workspaces are remembered and defaults to
@@ -549,15 +584,30 @@ is missing, the seat is refused, or the screen cannot be programmed."
       (:nested
        (let* ((parent (parent-socket-path (or parent-path
                                               (uiop:getenv "WAYLAND_DISPLAY"))))
+              ;; A nested session presents itself through its parent's wl_surface, and
+              ;; that protocol has an integer buffer scale: a 3/2 inner output could not
+              ;; be described without the parent showing a window of the wrong size.
+              ;; The nearest whole scale is the honest answer, and the parent still
+              ;; does no stretching -- its own answers (wl_output.scale's ceiling) are
+              ;; already the density it asked for.
+              (nested-scale (and scale
+                                 (if (integerp scale)
+                                     scale
+                                     (max 1 (round scale)))))
               (backend nil))
          (unless parent
            (error "a nested session needs a parent: --parent PATH, or WAYLAND_DISPLAY in the environment"))
+         (when (and scale (/= scale nested-scale))
+           (srv:log-message
+            :info
+            "session: a nested window draws at the parent's whole-number scale, so ~A is ~D here"
+            scale nested-scale))
          (handler-case
              (progn
                (setf backend (nested:start-nested
                               :parent-path parent
                               :width (or width 1280) :height (or height 800)
-                              :scale scale
+                              :scale nested-scale
                               :display-name (or display-name "coppice-1")
                               :runtime-dir (or runtime-dir
                                                (uiop:getenv "XDG_RUNTIME_DIR"))
@@ -620,8 +670,12 @@ is missing, the seat is refused, or the screen cannot be programmed."
                (let* ((device-width (vt:vt-output-width output))
                       (device-height (vt:vt-output-height output))
                       (layout-scale (or scale 1))
-                      (layout-width (or width (max 1 (floor device-width layout-scale))))
-                      (layout-height (or height (max 1 (floor device-height layout-scale)))))
+                      (derived-width (nth-value 0 (layout-size-for-mode
+                                                   device-width device-height layout-scale)))
+                      (derived-height (nth-value 1 (layout-size-for-mode
+                                                    device-width device-height layout-scale)))
+                      (layout-width (or width derived-width))
+                      (layout-height (or height derived-height)))
                  (setf compositor
                        (make-coppice
                         :width layout-width :height layout-height
@@ -644,6 +698,27 @@ is missing, the seat is refused, or the screen cannot be programmed."
                          (declare (ignore session))
                          (cf:request-frame compositor)))
                  (setf input (cf:start-input compositor :session seat))
+                 ;; Input's own suspend and resume hooks came with START-INPUT: the
+                 ;; driver is the only thing that can reopen what the seat took away, and
+                 ;; a compositor that has to remember the pair is a compositor with no
+                 ;; pointer and no keyboard after its first VT switch (D238).  What is
+                 ;; added here runs after them and says what happened, because a VT switch
+                 ;; was completely silent in this session's log and a session that came
+                 ;; back wrong has to be diagnosed from what it said at the moment it did.
+                 (seat:add-session-disable-hook
+                  seat (lambda (session)
+                         (declare (ignore session))
+                         (srv:log-message
+                          :info
+                          "session: the seat is disabled; the screen and the devices are gone")))
+                 (seat:add-session-enable-hook
+                  seat (lambda (session)
+                         (declare (ignore session))
+                         (srv:log-message
+                          :info "session: the seat is enabled; the screen is ~A"
+                          (if (vt:vt-output-screen-p output)
+                              "programmed again"
+                              "still waiting for a connector"))))
                  (install-vt-bindings compositor seat)
                  (setf session
                        (make-instance 'session :mode :drm :compositor compositor

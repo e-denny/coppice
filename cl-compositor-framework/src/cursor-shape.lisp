@@ -292,6 +292,10 @@ default answers the framework's own 16-pixel table (CURSOR-SHAPE-IMAGE), which i
 session with no cursor theme and no size draws; a compositor that loads a theme or draws
 bigger gives its own answers here, and the scene is told whichever picture comes back.
 
+Answers five values -- octets, width, height, hotspot X and Y -- and a themed answer may
+add SOURCE-WIDTH and SOURCE-HEIGHT, the picture's own pixel size when it is not the layout
+box it is shown in (a 24-pixel theme picture in a 16-pixel box on a 3/2 output).
+
 The seam exists because the protocol names a shape while the *art* is the session's: two
 sessions on one machine may want their own theme, and a compositor that themed its arrow
 and not its I-beam would be half a cursor.")

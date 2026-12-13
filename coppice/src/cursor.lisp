@@ -226,11 +226,13 @@ the renderer then has to enlarge, which is the blur the size setting exists to a
 (defun theme-image-picture (path size scale)
   "PATH's picture for a cursor SIZE layout pixels wide on a SCALE-times screen.
 
-Returns five values: the premultiplied octets, the width and height to present them at,
-and the hotspot.  The theme's picture is chosen by the *device* size -- SIZE times SCALE --
-because a theme files its art by nominal size and the renderer scales the result by the
-same SCALE, so the picture that fills the box is the one filed at the size the screen will
-draw; choosing by the layout size would hand the renderer a picture to enlarge."
+Returns seven values: the premultiplied octets, the layout box to present them in, the
+hotspot, and the picture's own pixel size.  The theme's picture is chosen by the *device*
+size -- SIZE times SCALE, rounded -- because a theme files its art by nominal size, so the
+picture that fills the box is the one filed at the size the screen will draw.  At a
+fractional scale that picture has more pixels than the box: a 16-pixel cursor at 3/2
+picks the theme's 24-pixel art and fills a 16x16 layout box, so the scene is told 24 as
+the source size and samples it down to the 24 device pixels the box occupies."
   (let* ((image (cf.backend.xcursor:xcursor-file-image path :size (round (* size scale))))
          (native-width (cf.backend.xcursor:cursor-image-width image))
          (native-height (cf.backend.xcursor:cursor-image-height image))
@@ -241,7 +243,9 @@ draw; choosing by the layout size would hand the renderer a picture to enlarge."
             (round (* (cf.backend.xcursor:cursor-image-hotspot-x image)
                       (/ width native-width)))
             (round (* (cf.backend.xcursor:cursor-image-hotspot-y image)
-                      (/ height native-height))))))
+                      (/ height native-height)))
+            native-width
+            native-height)))
 
 (defvar *cursor-theme-directories* nil
   "Where a theme is looked for, or NIL for the system's own places.
@@ -267,11 +271,13 @@ rather than an error the session has to survive."
                      theme name :directories (cursor-theme-directories))))
           (when path
             (handler-case
-                (multiple-value-bind (octets width height hotspot-x hotspot-y)
+                (multiple-value-bind (octets width height hotspot-x hotspot-y
+                                      source-width source-height)
                     (theme-image-picture path (cursor-size compositor)
                                          (cursor-theme-scale compositor))
                   (return-from theme-cursor-image
-                    (values octets width height hotspot-x hotspot-y)))
+                    (values octets width height hotspot-x hotspot-y
+                            source-width source-height)))
               (cf.backend.xcursor:xcursor-error (condition)
                 (srv:log-message :debug "cursor: ~A is not usable: ~A"
                                  path condition))))))))
@@ -311,13 +317,17 @@ other shape is centred on the pointer, because a double arrow that pointed with 
 would be eight pixels away from the edge it is about.  A session with a theme takes the
 picture from it when the theme has the name, and the shape tables answer otherwise; both
 are sized to the session's cursor size.  Built once per shape, size and theme, and kept."
-  ;; Not OR: it keeps only the primary value, and the width, height and hotspot are the
-  ;; other four this answers with.
-  (multiple-value-bind (octets width height hotspot-x hotspot-y)
+  ;; Not OR: it keeps only the primary value, and the box, the hotspot and the
+  ;; picture's own size are the other values this answers with.
+  (multiple-value-bind (octets width height hotspot-x hotspot-y source-width source-height)
       (theme-cursor-image compositor shape (cdr (assoc shape +cursor-theme-names+)))
     (if octets
-        (values octets width height hotspot-x hotspot-y)
-        (built-in-cursor-image compositor shape))))
+        (values octets width height hotspot-x hotspot-y source-width source-height)
+        (multiple-value-bind (built-in-octets built-in-width built-in-height
+                              built-in-x built-in-y)
+            (built-in-cursor-image compositor shape)
+          (values built-in-octets built-in-width built-in-height built-in-x built-in-y
+                  built-in-width built-in-height)))))
 
 (defun set-cursor-shape (shape &optional (compositor *compositor*) &key force)
   "Make SHAPE the picture COMPOSITOR draws as the pointer, and return SHAPE.
@@ -337,11 +347,14 @@ events and one picture."
   (when compositor
     (unless (and (eq shape (compositor-cursor-shape compositor))
                  (not force))
-      (multiple-value-bind (octets width height hotspot-x hotspot-y)
+      (multiple-value-bind (octets width height hotspot-x hotspot-y
+                            source-width source-height)
           (cursor-image shape compositor)
         (let ((scene (cf:compositor-scene compositor)))
           (scene:set-scene-cursor-image scene octets width height
-                                        :hotspot-x hotspot-x :hotspot-y hotspot-y)
+                                        :hotspot-x hotspot-x :hotspot-y hotspot-y
+                                        :source-width source-width
+                                        :source-height source-height)
           (setf (scene:scene-cursor-override-p scene) (not (eq shape :arrow)))))
       (setf (compositor-cursor-shape compositor) shape)
       (cf:request-frame compositor))
@@ -354,21 +367,25 @@ The theme's file wins when it has one of the names the shape goes by; otherwise 
 framework's table answers, scaled to the session's cursor size.  A session with neither a
 theme nor a size draws exactly the framework's 16-pixel picture, which is the picture a
 compositor with no cursor settings has always drawn."
-  (multiple-value-bind (octets width height hotspot-x hotspot-y)
+  (multiple-value-bind (octets width height hotspot-x hotspot-y source-width source-height)
       (theme-cursor-image compositor shape
                           (cdr (assoc shape +cursor-shape-theme-names+)))
     (if octets
-        (values octets width height hotspot-x hotspot-y)
+        (values octets width height hotspot-x hotspot-y source-width source-height)
         (let ((size (cursor-size compositor)))
           (multiple-value-bind (built-in-octets built-in-width built-in-height
                                 built-in-x built-in-y)
               (cf:cursor-shape-image shape)
             (if (= size +cursor-size+)
                 (values built-in-octets built-in-width built-in-height
-                        built-in-x built-in-y)
-                (cf.backend.xcursor:scale-cursor-image
-                 built-in-octets built-in-width built-in-height size
-                 :hotspot-x built-in-x :hotspot-y built-in-y)))))))
+                        built-in-x built-in-y built-in-width built-in-height)
+                (multiple-value-bind (scaled-octets scaled-width scaled-height
+                                      scaled-x scaled-y)
+                    (cf.backend.xcursor:scale-cursor-image
+                     built-in-octets built-in-width built-in-height size
+                     :hotspot-x built-in-x :hotspot-y built-in-y)
+                  (values scaled-octets scaled-width scaled-height scaled-x scaled-y
+                          scaled-width scaled-height))))))))
 
 (defun refresh-cursor (&optional (compositor *compositor*))
   "Draw COMPOSITOR's pointer again after a size or a theme changed; returns COMPOSITOR.

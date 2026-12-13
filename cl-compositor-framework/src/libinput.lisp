@@ -399,6 +399,12 @@ teleports."
    ;; only gets the fd back, so this is the only way to a seat's device id.
    (open-fds :initform (make-hash-table) :reader input-driver-open-fds)
    (source :initform nil :accessor input-driver-source)
+   ;; The two hooks this driver put on a seat, so CLOSE-INPUT can take them off again.
+   ;; They are the driver's own rather than a slot of the seat's, because the driver
+   ;; is what goes away first, and a hook that outlived its driver would resume a
+   ;; libinput context that has been freed.
+   (seat-enable-hook :initform nil :accessor input-driver-seat-enable-hook)
+   (seat-disable-hook :initform nil :accessor input-driver-seat-disable-hook)
    (suspended-p :initform nil :accessor input-driver-suspended-p)
    (events :initform 0 :accessor input-driver-event-count)
    (keys :initform 0 :accessor input-driver-key-count)
@@ -1019,6 +1025,39 @@ The flag in the driver is what makes the call idempotent.  Returns true."
     (setf (input-driver-suspended-p driver) nil))
   t)
 
+(defun watch-seat-availability (driver)
+  "Park DRIVER across every disable of the seat its devices come from; return DRIVER.
+
+A VT switch closes every descriptor the seat handed out, and it does that before any
+compositor is told (cf.session: the devices are closed, the disable acknowledged, and
+only then the hooks run).  A driver that is not suspended across that moment is a
+driver whose devices were closed underneath it: libinput still believes it holds them,
+still has them in its event loop, and nothing ever opens them again -- the pointer and
+the keyboard are dead for the rest of the session, and since the compositor holds the
+kernel's console keys through those same devices, so is the way out of it.  Resuming
+once the seat is enabled is the other half: libinput opens the devices again through
+the seat, which is the only thing that can give them back.
+
+The framework wires this, and not every compositor that opens input through a seat,
+because the framework is what knows the descriptors came from one: a compositor that
+has to remember the pair is a compositor that has no input after its first VT switch.
+The hook list is per seat and the pair is idempotent, so a driver that was suspended
+by hand (RESUME-HARDWARE around a sleep) is unaffected.  A driver opened without a
+seat has no availability to watch and is left alone.  Returns DRIVER."
+  (let ((seat (input-driver-session driver)))
+    (when seat
+      (setf (input-driver-seat-disable-hook driver)
+            (lambda (session)
+              (declare (ignore session))
+              (suspend-input driver))
+            (input-driver-seat-enable-hook driver)
+            (lambda (session)
+              (declare (ignore session))
+              (resume-input driver)))
+      (session:add-session-disable-hook seat (input-driver-seat-disable-hook driver))
+      (session:add-session-enable-hook seat (input-driver-seat-enable-hook driver)))
+    driver))
+
 (defun close-input (driver)
   "Remove the reactor source, destroy the context, unref udev, forget the driver.
 
@@ -1042,6 +1081,18 @@ map is emptied at the end either way.  Returns true."
   (unless (cffi:null-pointer-p (input-driver-interface driver))
     (cffi:foreign-free (input-driver-interface driver))
     (setf (input-driver-interface driver) (cffi:null-pointer)))
+  ;; The seat's hooks go with the context: an enable after this would resume a libinput
+  ;; context that no longer exists, and a resume that runs after the context was freed
+  ;; is a null pointer rather than a quiet no-op.
+  (let ((seat (input-driver-session driver)))
+    (when seat
+      (when (input-driver-seat-enable-hook driver)
+        (session:remove-session-enable-hook seat (input-driver-seat-enable-hook driver)))
+      (when (input-driver-seat-disable-hook driver)
+        (session:remove-session-disable-hook seat
+                                            (input-driver-seat-disable-hook driver))))
+    (setf (input-driver-seat-enable-hook driver) nil
+          (input-driver-seat-disable-hook driver) nil))
   ;; libinput handed back the descriptors it opened; anything left belongs to a seat
   ;; that was disabled mid-close, and close_session_device is idempotent.
   (when (input-driver-session driver)
@@ -1076,7 +1127,8 @@ before the focused client."
                             :code (field :code)))
         (:motion (cf:inject-pointer-motion compositor (field :x) (field :y)))
         (:button (cf:inject-pointer-button compositor (field :button) (field :state)))
-        (:axis (cf:inject-pointer-axis compositor (field :axis) (field :value)))
+        (:axis (cf:inject-pointer-axis compositor (field :axis) (field :value)
+                                    :source (field :source)))
         (t nil)))))
 
 (defun start-input (compositor &key (seat-name "seat0") (udev t) session sink)
@@ -1084,9 +1136,13 @@ before the focused client."
 
 SEAT-NAME defaults to the string seat0 and UDEV to true, and both are passed to
 OPEN-INPUT.  SESSION, when given, is a cf.session:session and devices are opened
-through it; otherwise they are opened directly, which needs read access to the device
-nodes.  SINK defaults to COMPOSITOR-SINK, and the output size is COMPOSITOR's own, in
-device pixels.  Returns the driver; STOP-INPUT is its undo."
+through it, in which case the driver is also parked across the seat's disables and
+resumed after its enables (WATCH-SEAT-AVAILABILITY): a VT switch that took the devices
+away and never gave them back is a session with no pointer and no keyboard, and it is
+not something a compositor should have to remember to arrange.  Without a session the
+devices are opened directly, which needs read access to the device nodes, and there is
+no seat to watch.  SINK defaults to COMPOSITOR-SINK, and the output size is
+COMPOSITOR's own, in device pixels.  Returns the driver; STOP-INPUT is its undo."
   (let* ((reactor (srv:display-reactor (cf:compositor-display compositor)))
          (driver (make-input-driver :compositor compositor
                                     :session session
@@ -1101,6 +1157,7 @@ device pixels.  Returns the driver; STOP-INPUT is its undo."
                           (declare (ignore source events))
                           (poll-input driver))
            :name "libinput"))
+    (watch-seat-availability driver)
     driver))
 
 (defun stop-input (driver)

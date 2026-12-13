@@ -264,9 +264,10 @@ the bound resource."))
    (logical-y :initform 0 :accessor output-logical-y)
    (logical-width :initform 0 :accessor output-logical-width)
    (logical-height :initform 0 :accessor output-logical-height)
-   ;; Device pixels per layout coordinate, the number wl_output.scale carries.
-   ;; Kept on the resource because a capture converts a region in layout
-   ;; coordinates into the buffer pixels it has to supply.
+   ;; Device pixels per layout coordinate.  wl_output.scale carries its ceiling,
+   ;; because the protocol's argument is an integer; the real number is kept here
+   ;; because a capture converts a layout region into device pixels with it, and
+   ;; rounding that up would ask for a buffer the size of a different screen.
    (scale :initform 1 :accessor output-scale)
    ;; The zxdg_output_v1 objects made for this wl_output, so a change can be told
    ;; to every one of them.
@@ -689,7 +690,7 @@ copied the pixels somewhere trusted (a texture) needs two facts the server has
 and it does not: what changed, and whether anything changed at all."))
 
 ;;; ---------------------------------------------------------------------------
-;;; Seats and input, wl_seat version 4
+;;; Seats and input, wl_seat version 5
 ;;;
 ;;; The seat is the one object here that is not a resource: it is a property of
 ;;; the compositor (a group of devices, with focus), while every client that

@@ -1625,6 +1625,11 @@ descriptor back."
          (device (vt:vt-output-device output)))
     (setf (recording-inventory device)
           (make-inventory :connector (make-connector :modes '() :status :disconnected)))
+    ;; One poll that says "gone" is a probe whose EDID read failed, and the kernel's next
+    ;; probe answers "here": the screen is kept until the answer is the same twice (D239).
+    (ok (eq :unchanged (vt:pump-vt-hotplug output)) "the first poll keeps the picture up")
+    (ok (vt:vt-output-screen-p output) "and the screen was not touched")
+    (ok (zerop (vt:vt-output-hotplug-count output)) "nor counted")
     (ok (eq :unplugged (vt:pump-vt-hotplug output)) "the cable going is noticed")
     (ok (not (vt:vt-output-screen-p output)) "the screen is given back")
     (ok (vt:vt-output-device output)
@@ -1642,6 +1647,7 @@ descriptor back."
     (setf (recording-inventory device)
           (make-inventory :connector (make-connector :modes '() :status :disconnected)))
     (vt:pump-vt-hotplug output)
+    (vt:pump-vt-hotplug output)                 ; the second "gone" is the screen going
     (setf (recording-inventory device)
           (make-inventory :connector (make-connector :modes (list (make-mode)))))
     (ok (eq :replugged (vt:pump-vt-hotplug output)) "the cable coming back is noticed")
@@ -1676,6 +1682,96 @@ descriptor back."
         "and the scanout it replaced was closed")
     (ok (find :remove-framebuffer (call-kinds device))
         "whose framebuffers were given back to the card")))
+
+(deftest an-undecided-connector-is-not-a-cable-going-away
+  ;; Every VT switch back starts an EDID read, and a connector answers :unknown while the
+  ;; kernel's probe runs.  This stack reads the cached state (a forced probe is up to
+  ;; 185 ms), so a poll can catch that window -- and taking it for a cable going away gave
+  ;; the screen back and then programmed it again a second later, which on a real monitor
+  ;; is a second of black for a question that was already being answered.
+  (let* ((session (make-seat))
+         (output (vt:open-vt-output session :path "/dev/dri/card0"))
+         (device (vt:vt-output-device output))
+         (scanout (vt:vt-output-scanout output)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector :status :unknown
+                                                     :modes (list (make-mode)))))
+    (ok (eq :unchanged (vt:pump-vt-hotplug output))
+        "a probe in flight is not news")
+    (ok (eq scanout (vt:vt-output-scanout output)) "the screen was not touched")
+    (ok (vt:vt-output-screen-p output) "and it is still ours")
+    (ok (zerop (vt:vt-output-hotplug-count output)) "nothing counted as a cable change")
+    (ok (zerop (vt:vt-output-disable-count output)) "and nothing given back")))
+
+(deftest a-re-probed-mode-list-that-still-offers-the-mode-is-not-a-reprogram
+  ;; The kernel re-probes a connector on the way back from every VT switch and reports a
+  ;; rewritten mode list for it -- the same monitor, the same socket, an extra mode or a
+  ;; refresh derived again.  The screen is showing a mode the monitor still offers, so the
+  ;; only thing that changed is the card's words, and re-programming the CRTC for it is a
+  ;; black frame in the middle of a working session.
+  (let* ((session (make-seat))
+         (output (vt:open-vt-output session :path "/dev/dri/card0"))
+         (device (vt:vt-output-device output))
+         (scanout (vt:vt-output-scanout output))
+         (calls (call-kinds device))
+         (extra (make-mode :name "1920x1080" :clock 148500
+                           :width 1920 :height 1080 :htotal 2200 :vtotal 1125
+                           :vrefresh 60)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector :modes (list extra (make-mode)))))
+    (ok (eq :unchanged (vt:pump-vt-hotplug output))
+        "the mode the screen is showing is still on offer")
+    (ok (eq scanout (vt:vt-output-scanout output))
+        "so the scanout, its buffers and the CRTC stay as they were")
+    (ok (vt:vt-output-screen-p output) "the screen never went dark")
+    (ok (string= "1024x768" (drm:drm-mode-name (vt:vt-output-mode output)))
+        "and the mode is the one that was programmed")
+    (ok (not (member :set-crtc
+                     (subseq (call-kinds device) 0
+                             (- (length (call-kinds device)) (length calls)))))
+        "no modeset was made")))
+
+(deftest the-connector-says-the-same-thing-twice-after-a-re-probe
+  ;; The point of the two tests above together: the poll must come back to ``nothing to
+  ;; say'' rather than re-deciding it once a second forever.
+  (let* ((session (make-seat))
+         (output (vt:open-vt-output session :path "/dev/dri/card0"))
+         (device (vt:vt-output-device output)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector :status :unknown
+                                                     :modes (list (make-mode)))))
+    (ok (eq :unchanged (vt:pump-vt-hotplug output)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector :modes (list (make-mode)))))
+    (ok (eq :unchanged (vt:pump-vt-hotplug output)) "the probe finished where it started")
+    (ok (eq :unchanged (vt:pump-vt-hotplug output)) "and the next poll agrees")))
+
+(deftest a-refused-reprogram-says-why-and-keeps-the-card
+  ;; This is the ordinary road a VT switch back takes (see the test above): the screen is
+  ;; torn down and programmed again, and that is the one moment it holds nothing but black.
+  ;; If the card refuses, the poll used to swallow the condition -- no log line, no return
+  ;; code anybody read -- and the session sat in front of a dark screen with a healthy log.
+  ;; What is asserted here is that the reason is kept on the output (which is what the log
+  ;; says, once per reason), that the screen is not half taken, and that the retry is from
+  ;; scratch, because the failure gave the card back to the seat.
+  (let* ((session (make-seat))
+         (output (vt:open-vt-output session :path "/dev/dri/card0"))
+         (device (vt:vt-output-device output))
+         (smaller (make-mode :name "1280x720" :clock 74250
+                             :width 1280 :height 720 :htotal 1650 :vtotal 750)))
+    (setf (recording-inventory device)
+          (make-inventory :connector (make-connector :modes (list smaller))))
+    (setf (recording-program-error device) t)   ; the modeset the re-program needs
+    (ok (eq :failed (vt:pump-vt-hotplug output))
+        "a refused re-program is a failure the caller can see")
+    (ok (stringp (vt:vt-output-reprogram-note output))
+        "and the card's own words are kept on the output, where the log reads them")
+    (ok (not (vt:vt-output-screen-p output))
+        "the screen is not half taken: a refused modeset leaves nothing programmed")
+    (ok (eq :replugged (vt:pump-vt-hotplug output)) "the next poll asks the card again")
+    (ok (vt:vt-output-screen-p output) "and a card that takes it has the screen back")
+    (ok (null (vt:vt-output-reprogram-note output))
+        "the note goes with the failure, so the next one can say another thing")))
 
 (deftest a-different-monitor-on-the-same-cable-is-a-new-mode
   (let* ((session (make-seat))
@@ -1754,6 +1850,7 @@ descriptor back."
                  (two-connectors (make-connector :name "Virtual-1" :id 7
                                                  :status :disconnected :modes '())
                                  display-port))
+           (vt:pump-vt-hotplug output)       ; the first "gone" is a probe in flight
            (ok (eq :unplugged (vt:pump-vt-hotplug output))
                "the named connector going is the screen going")
            (ok (not (vt:vt-output-screen-p output)))

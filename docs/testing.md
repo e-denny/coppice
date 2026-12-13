@@ -99,10 +99,12 @@ other end:
   budget, a half-written message kept as a partial tail, 50 connect/disconnect cycles with a
   flat descriptor count, and backpressure: queue more than a socket buffer, check the interest
   dropped to write-only, drain it, check reading came back.
-- **Seats and input.** Nine `wl_seat` tests: the name-then-capabilities order on bind; a
+- **Seats and input.** Eleven `wl_seat` tests: the name-then-capabilities order on bind; a
   keymap arriving as a descriptor that maps to exactly the bytes the seat was given (and
   `repeat_info` after it); `missing_capability` for a seat that never had the capability;
-  `wl_seat.release` refused at version 4; a key reaching only the focused keyboard, with the
+  `wl_seat.release` at version 5 and its absence from a v4 seat; a pointer's version-5
+  framing (`axis_source`, `axis`, `axis_discrete` and one `frame` per group, with
+  `axis_stop` for the end of a finger scroll); a key reaching only the focused keyboard, with the
   enter/modifiers/key/modifiers order; pointer enter/motion/button/axis/leave with the fixed
   coordinates and the serials a client needs for grabs; a region's union and difference; a
   region snapshotted at commit and outliving its object; and a pool that grows, refuses to
@@ -663,11 +665,14 @@ Phase 4's third slice adds the twenty-third:
     `tests/unit/session.lisp` (the `wayland.test.session` suite) pin the availability machine against a recording seat
     -- enable during open, dispatch once, a hook that runs after the state changes, a device
     refused on a disabled seat, closes before the acknowledgement, a failing close counted,
-    a second `close` doing nothing -- and sixteen in `tests/unit/libinput.lisp` (`wayland.test.libinput`) pin
+    a second `close` doing nothing -- and seventeen in `tests/unit/libinput.lisp` (`wayland.test.libinput`) pin
     what no device can isolate: type classification, the deliberate absence of 403, the evdev
     code to keysym name join in both directions, clamping at the edge and not only at the
-    report, absolute devices, unknown keys, scroll sources, device tracking by sysname, and a
-    sink that signals not stopping the decoder.
+    report, absolute devices, unknown keys, scroll sources, device tracking by sysname, a
+    sink that signals not stopping the decoder, and -- the one test there that makes a real
+    libinput context, a path context with nothing in it -- that a seat's disable parks the
+    driver and its enable resumes it (D238, where a compositor that wired the pair itself
+    was the only one that had it).
 
 Phase 4's fourth slice starts with the keymap, and adds the twenty-fourth:
 
@@ -765,14 +770,23 @@ Phase 4's fifth slice is the VT, and it adds the twenty-fifth:
     flip but took a frame number, a sentinel that survived at (10,2150), and the CRTC's
     framebuffer, mode and descriptor count (`14 -> 14`) put back.
 
-    Eight more tests in the same suite are hotplug (D62): the key two polls compare changes for
-    a connector's status and for the monitor's modes and not otherwise, an unchanged card makes
-    no further kernel call and counts nothing, a pulled cable gives the screen back and keeps the
-    seat's descriptor open (one device, not none), a cable that stays out is not counted twice,
-    the cable coming back programs the screen again with an empty frame history and is not a
-    disable, a different monitor on the same connector is reprogrammed with its own mode, an
-    automatic connector follows the card to another socket, and a connector named on the command
-    line is waited for instead. What only a cable can answer is the §11 item, and it was
+    Eleven more tests in the same suite are hotplug (D62). The key two polls compare changes
+    for a connector's status and for the monitor's modes and not otherwise, an unchanged card
+    makes no further kernel call and counts nothing, a pulled cable gives the screen back and
+    keeps the seat's descriptor open (one device, not none), a cable that stays out is not
+    counted twice, the cable coming back programs the screen again with an empty frame history
+    and is not a disable, a different monitor on the same connector is reprogrammed with its own
+    mode, an automatic connector follows the card to another socket, and a connector named on
+    the command line is waited for instead. Three of them are the poll's patience with the
+    kernel's own re-probe (D239), which is what a VT switch back is: an undecided connector is
+    `:unchanged` and the scanout is not touched, a rewritten mode list that still offers the
+    mode the screen is showing programs nothing (no new `:set-crtc` in the card's call log), and
+    an undecided answer followed by a connected one settles to `:unchanged` twice instead of
+    re-deciding every second. That patience is why the two cable tests poll twice to give the
+    screen back, and they say so. The last is a re-program the card refuses (D238): `:failed`,
+    nothing half programmed, the refusal's own words kept on the output -- which is what the
+    log says once per reason -- and the retry after it opening the card again, because the
+    failure gave it back to the seat. What only a cable can answer is the §11 item, and it was
     **walked 2026-11-27**: several pull/replace cycles in one session, the desktop back each time
     with its windows, `cl-tinywl --drm` logging one line per transition.
 

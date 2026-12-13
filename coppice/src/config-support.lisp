@@ -93,6 +93,23 @@ the two mean the same name."
          (every (lambda (dimension) (and (integerp dimension) (plusp dimension))) size)
          size)))
 
+(defun parse-scale-value (value)
+  "VALUE as a positive scale, or NIL when it is not one.
+
+A scale is device pixels per layout coordinate and may be fractional: 2, 3/2, 1.5
+and \"1.5\" all mean something, and a float is turned into the simplest exact ratio
+it names (1.5 is 3/2) so that one value has one representation in a session and in
+the state the model compares.  Zero, a negative number and anything that is not a
+number answer NIL, which the setter reports rather than storing."
+  (let* ((raw (if (stringp value)
+                  (ignore-errors (read-from-string (string-trim " " value)))
+                  value))
+         (scale (cond ((integerp raw) raw)
+                      ((rationalp raw) raw)
+                      ((floatp raw) (rationalize raw))
+                      (t nil))))
+    (and scale (plusp scale) scale)))
+
 (defun config-layout-spec (type options)
   "The layout spec TYPE and OPTIONS describe, or NIL when neither is given.
 

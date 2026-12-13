@@ -219,8 +219,9 @@ failing.  Returns a boolean."
   "Call FUNCTION with a Pango layout for TEXT and the cairo context CR.
 
 CR is a context on any surface; only its font options affect the layout.  FONT is
-a Pango font description, SCALE the output's integer scale, and MAXIMUM-WIDTH the
-width in layout pixels at which the text is ellipsised, or NIL for no limit.  A
+a Pango font description, SCALE the output scale -- a whole number or a fraction
+such as 3/2, which Pango takes as a resolution -- and MAXIMUM-WIDTH the width in
+layout pixels at which the text is ellipsised, or NIL for no limit.  A
 maximum width is a single line cut at the end, never a wrap: a bar line is one
 line.  FUNCTION receives the layout and CR and its values are returned.  The
 layout, its context and the font description are released before returning."
@@ -229,8 +230,11 @@ layout, its context and the font description are released before returning."
          (layout (%layout-new context)))
     (unwind-protect
          (progn
+           ;; A fractional scale is a fractional resolution, which is exactly what
+           ;; Pango wants: 1.5x glyph sizes are metrically real rather than a 2x
+           ;; raster squeezed back down, so text stays crisp on a 3/2 output.
            (%pango-cairo-context-set-resolution context
-                                                (* +default-dpi+ scale))
+                                                (float (* +default-dpi+ scale) 1.0d0))
            (%context-set-font-description context description)
            (%layout-set-font-description layout description)
            (%layout-set-text layout text -1)
@@ -406,15 +410,15 @@ Returns an (UNSIGNED-BYTE 8) vector of 4 * WIDTH * HEIGHT bytes."
   "TEXT shaped with FONT and drawn in COLOUR as a cached ARGB8888 image.
 
 TEXT is plain text, FONT a Pango description, COLOUR a premultiplied 0xAARRGGBB
-value and SCALE the output's integer scale, rounded to at least 1.  MAXIMUM-WIDTH,
-when given, is the width in layout pixels the text is ellipsised to.  Rendering
-happens at the output's resolution, so a scale-2 title is drawn as 2x glyphs, not
-resampled.  The image is cached on all five values.
+value and SCALE the output scale: a whole number or a fraction such as 3/2.  A
+fractional scale is a fractional Pango resolution, so a 3/2 title is drawn as real
+1.5x glyphs rather than resampled.  MAXIMUM-WIDTH, when given, is the width in
+layout pixels the text is ellipsised to.  The image is cached on all five values.
 
 Returns three values: OCTETS, WIDTH and HEIGHT in device pixels.  Empty text
 gives an empty vector and zero size; NIL, zero and zero mean Pango is unavailable
 or could not shape the text, and the caller should draw the bitmap font."
-  (let* ((scale (max 1 (round scale)))
+  (let* ((scale (max 1 scale))
          (maximum-width (and maximum-width (max 0 (round maximum-width))))
          (key (list text font colour scale maximum-width)))
     (cond

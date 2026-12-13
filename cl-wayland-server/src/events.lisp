@@ -187,15 +187,21 @@ reaching the wire."
   (send-event wm-base +xdg-wm-base-ping+ serial))
 
 ;;; ---------------------------------------------------------------------------
-;;; wl_seat, wl_pointer, wl_keyboard and wl_touch at version 4
+;;; wl_seat, wl_pointer, wl_keyboard and wl_touch at version 5
 ;;;
 ;;; Everything here is an event that a *backend* causes by injecting input; the
 ;;; seat state machine (SEAT.LISP) decides who hears it.  SEND-EVENT drops an
 ;;; event whose :since is newer than the resource's version, so a v4 client is
-;;; never sent wl_pointer.frame (since 5) even if an injector asks for it.  That
-;;; gate compares versions per event and not per enum value: wl_keyboard.key is
-;;; since 1, so the version that introduced a key state such as `repeated` is
-;;; not checked here.
+;;; never sent wl_pointer.frame (since 5) even if an injector asks for it -- and
+;;; that gate is why the seat can send frames to everyone and only the clients
+;;; that asked for version 5 hear them.  It compares versions per event and not
+;;; per enum value: wl_keyboard.key is since 1, so the version that introduced a
+;;; key state such as `repeated` is not checked here.
+;;;
+;;; The frame event is not decoration: a client that batches a gesture until the
+;;; frame (kitty's GLFW does, and GTK accumulates axis deltas the same way) will
+;;; never apply a scroll without it, which is the bug that raised the seat to
+;;; version 5 (D237).
 ;;; ---------------------------------------------------------------------------
 
 (defmethod wl-seat.capabilities ((binding seat-resource) capabilities)
@@ -218,6 +224,18 @@ reaching the wire."
 
 (defmethod wl-pointer.axis ((pointer pointer) time axis value)
   (send-event pointer +wl-pointer-axis+ time axis value))
+
+(defmethod wl-pointer.frame ((pointer pointer))
+  (send-event pointer +wl-pointer-frame+))
+
+(defmethod wl-pointer.axis-source ((pointer pointer) source)
+  (send-event pointer +wl-pointer-axis-source+ source))
+
+(defmethod wl-pointer.axis-stop ((pointer pointer) time axis)
+  (send-event pointer +wl-pointer-axis-stop+ time axis))
+
+(defmethod wl-pointer.axis-discrete ((pointer pointer) axis discrete)
+  (send-event pointer +wl-pointer-axis-discrete+ axis discrete))
 
 (defmethod wl-keyboard.keymap ((keyboard keyboard) format fd size)
   (send-event keyboard +wl-keyboard-keymap+ format fd size))

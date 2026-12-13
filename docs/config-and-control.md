@@ -215,7 +215,7 @@ There is no schema, no reader and no checker.  Each component has a setter, and 
 | a region | `(define-region NAME &rest OPTIONS)` |
 | a split | `(define-split DIRECTION RATIO FIRST SECOND &key OUTPUT)`; nest `(split ...)` |
 | a group's own layout | `(set-group-layout REGION NAME &rest OPTIONS)` |
-| an output's mode and scale | `(configure-output NAME &rest OPTIONS)` |
+| an output's mode and scale (scale may be fractional) | `(configure-output NAME &rest OPTIONS)` |
 | the session's chrome | `(set-decoration &rest OPTIONS)` |
 | the session's spacing | `(set-gaps &rest OPTIONS)` |
 | the idle policy | `(set-idle-policy &rest OPTIONS)` |
@@ -553,11 +553,20 @@ connector it programmed, `eDP-1` or `HDMI-A-1`, and a headless or nested session
 
 `CONFIGURE-OUTPUT` also names the screen itself: `:mode` is the output's size in layout
 coordinates and `:scale` is how many device pixels each of them is, so `:mode "1920x1080"
-:scale 2` asks a 4K panel for its own 3840x2160 mode and lays it out as 1920 by 1080.  A
-call with settings and no regions names only that, which is how one file can set a laptop
+:scale 2` asks a 4K panel for its own 3840x2160 mode and lays it out as 1920 by 1080.  The
+scale may be fractional -- `3/2`, `1.5` or `"1.5"`, all stored as 3/2 -- and that is the
+useful setting for a 4K panel that wants 2560x1440 rather than 1920x1080: the card still
+gets its 3840x2160 mode, and naming only `:scale` keeps whatever mode the card prefers.
+A call with settings and no regions names only that, which is how one file can set a laptop
 panel's mode without also writing its tree.  The mode is programmed when the file is
 applied, which for a panel means one more modeset after the session's first; a mode the
 monitor does not offer is logged and the screen keeps the one it has.
+
+A fractional scale is one number for the compositor and two answers for clients: `wl_output`
+carries its ceiling (2 for 3/2), so a client that cannot draw fractionally renders at that
+density and is sampled down rather than upscaled, while a client that speaks
+`wp_fractional_scale_v1` is told 180/120 and draws at 1.5 times its layout size through a
+viewport.  `wl_output.mode` is the device size, the layout size times the scale, rounded.
 
 **`SET-CURSOR` names the pointer's picture.**  `:size` is the picture's side in
 layout pixels and `:theme` an X cursor theme -- a directory under `$XCURSOR_PATH`,
@@ -902,37 +911,58 @@ REPL, which is the same call without the binding in front of it.
 **The default key map.**  `coppice/config/init.lisp` is the fallback configuration, so its
 bindings are what a session has out of the box when no user file exists (D190, D191).  The
 built-in Alt map (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a group) stays underneath
-it, and a bind for the same key replaces the built-in one; the shipped file restates the
-Super commands it shares with the built-in set so that it reads as one map rather than
-half of one.
+it, and a bind for the same key replaces the built-in one.
+
+The shipped file's modifier is a variable, not a literal: `PREFIX` below is `Super` when
+coppice has the machine's keyboard (a TTY session), and `Alt` when it runs nested inside a
+compositor that already holds Super -- Umbriel or any other -- because that parent uses
+Super for its own bindings and never passes it down.  The file computes it once from the
+session it is being loaded into:
+
+```lisp
+(defparameter *prefix*
+  (if (and *session* (eq (session-mode *session*) :drm)) "Super" "Alt"))
+
+(defun key (chord) (format nil "~A+~A" *prefix* chord))
+(define-key (key "Return") (launch "kitty"))     ; Super+Return, or Alt+Return nested
+```
+
+A configuration copied from the file inherits the rule by keeping `(key ...)`; a session
+on its own TTY gets the desktop convention, one nested in another compositor gets a prefix
+that reaches it.  A headless session has no keyboard, so it takes Alt too.
+
+The floating-window layer takes a second modifier, `FLOAT` below: Alt when PREFIX is
+Super, and the file's `(key2 ...)` helper.  When PREFIX is Alt that layer uses Ctrl
+instead, because Alt+Alt is not a chord and Alt+arrow already focuses; the nested map has
+always used Alt+Ctrl for a nudge.
 
 | Keys | Command | What it does |
 |---|---|---|
-| `Super+Return` | `(launch "kitty")` | the terminal the file names |
-| `Super+q` / `Super+Shift+q` | `close-window` / `kill-window` | ask a client to close / end its connection |
-| `Super+Left` `Down` `Up` `Right`, `Super+h` `j` `k` `l` | `(focus-window :direction ...)` | focus the window that way on screen |
-| `Super+Tab` / `Super+Shift+Tab` | `focus-next-window` / `focus-previous-window` | walk the group's windows in layout order; on a frame's tabs, that cycles them |
-| `Super+Shift+Left` `Down` `Up` `Right`, `Super+Shift+h` `j` `k` `l` | `(move-window :direction ...)` | swap the focused window's frame with its neighbour that way |
-| `Super+Alt+Left` `Right` `Up` `Down` | `(move-floating :direction ...)` | nudge the focused floating window; a nudge that reaches another window's edge or the region's edge lands on it |
-| `Super+Alt+Shift+Left` `Right` `Up` `Down` | `(resize-floating :direction ...)` | resize the focused floating window from that edge, with the same snapping |
-| `Super+1` ... `Super+9` | `(show-group "N")` | show workspace (or tag) N |
-| `Super+Shift+1` ... `Super+9` | `(move-to-group "N")` | file the focused window there; in a tag region it adds a tag |
-| `Super+bracketleft` / `Super+bracketright` | `(switch-workspace :previous)` / `:next` | step a group, wrapping |
-| `Super+Shift+bracketleft` / `bracketright` | `(move-window-to-workspace :previous)` / `:next` | take the focused window a group back or forward |
-| `Super+Shift+n` / `Super+Shift+c` | `create-workspace` / `delete-workspace` | a group in / an empty group out |
-| `Super+t` / `Super+Shift+t` / `Super+Shift+f` | `cycle-layout` / `(set-layout :master)` / `(set-layout :floating)` | the group's layout |
-| `Super+r` / `Super+Shift+r` | `cycle-extent` / `(cycle-extent :direction :previous)` | a scrolling column's width, one preset forward or back |
-| `Super+Ctrl+h` / `Super+Ctrl+l` | `(adjust-master-ratio -0.05)` / `0.05` | move the divider |
-| `Super+m` / `Super+n` / `Super+Shift+m` | `toggle-maximized` / `minimize` / `unminimize` | a frame fills the area / a window leaves it / comes back |
-| `Super+minus` / `Super+Shift+minus` | `scratchpad-toggle` / `move-to-scratchpad` | the scratchpad |
-| `Super+o` | `overview-toggle` | the grid of groups |
-| `Super+Escape` | `lock` | start the lock client now |
+| `PREFIX+Return` | `(launch "kitty")` | the terminal the file names |
+| `PREFIX+q` / `PREFIX+Shift+q` | `close-window` / `kill-window` | ask a client to close / end its connection |
+| `PREFIX+Left` `Down` `Up` `Right`, `PREFIX+h` `j` `k` `l` | `(focus-window :direction ...)` | focus the window that way on screen |
+| `PREFIX+Tab` / `PREFIX+Shift+Tab` | `focus-next-window` / `focus-previous-window` | walk the group's windows in layout order; on a frame's tabs, that cycles them |
+| `PREFIX+Shift+Left` `Down` `Up` `Right`, `PREFIX+Shift+h` `j` `k` `l` | `(move-window :direction ...)` | swap the focused window's frame with its neighbour that way |
+| `PREFIX+FLOAT+Left` `Right` `Up` `Down` | `(move-floating :direction ...)` | nudge the focused floating window; a nudge that reaches another window's edge or the region's edge lands on it |
+| `PREFIX+FLOAT+Shift+Left` `Right` `Up` `Down` | `(resize-floating :direction ...)` | resize the focused floating window from that edge, with the same snapping |
+| `PREFIX+1` ... `PREFIX+9` | `(show-group "N")` | show workspace (or tag) N |
+| `PREFIX+Shift+1` ... `PREFIX+9` | `(move-to-group "N")` | file the focused window there; in a tag region it adds a tag |
+| `PREFIX+bracketleft` / `PREFIX+bracketright` | `(switch-workspace :previous)` / `:next` | step a group, wrapping |
+| `PREFIX+Shift+bracketleft` / `bracketright` | `(move-window-to-workspace :previous)` / `:next` | take the focused window a group back or forward |
+| `PREFIX+Shift+n` / `PREFIX+Shift+c` | `create-workspace` / `delete-workspace` | a group in / an empty group out |
+| `PREFIX+t` / `PREFIX+Shift+t` / `PREFIX+Shift+f` | `cycle-layout` / `(set-layout :master)` / `(set-layout :floating)` | the group's layout |
+| `PREFIX+r` / `PREFIX+Shift+r` | `cycle-extent` / `(cycle-extent :direction :previous)` | a scrolling column's width, one preset forward or back |
+| `PREFIX+Ctrl+h` / `PREFIX+Ctrl+l` | `(adjust-master-ratio -0.05)` / `0.05` | move the divider |
+| `PREFIX+m` / `PREFIX+n` / `PREFIX+Shift+m` | `toggle-maximized` / `minimize` / `unminimize` | a frame fills the area / a window leaves it / comes back |
+| `PREFIX+minus` / `PREFIX+Shift+minus` | `scratchpad-toggle` / `move-to-scratchpad` | the scratchpad |
+| `PREFIX+o` | `overview-toggle` | the grid of groups |
+| `PREFIX+Escape` / `PREFIX+Shift+Escape` | `lock` / `(quit)` | start the lock client now / end the session |
 | `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` | the file's `volume` command | `wpctl` by one step |
-| `Super+ScrollDown` / `Super+ScrollUp` (and `ScrollLeft`/`ScrollRight`) | `(switch-workspace :next)` / `:previous` | the wheel with a modifier is a key |
+| `PREFIX+ScrollDown` / `PREFIX+ScrollUp` (and `ScrollLeft`/`ScrollRight`) | `(switch-workspace :next)` / `:previous` | the wheel with a modifier is a key |
 
 **A scroll is a binding too.**  A wheel notch or a touchpad flick is named `ScrollUp`,
-`ScrollDown`, `ScrollLeft` or `ScrollRight`, and `(define-key "Super+ScrollDown" ...)` puts a
-command under it in the same table the keys use -- so it is checked, reloaded and replaced
+`ScrollDown`, `ScrollLeft` or `ScrollRight`, and `(define-key (key "ScrollDown") ...)` puts
+a command under it in the same table the keys use -- so it is checked, reloaded and replaced
 like any other binding.  One gesture is one command: the first event runs it and the ones
 that follow inside 150 ms are consumed without running it again, which is what makes one
 flick one step through the groups instead of thirty.  A scroll with no modifier held, or
@@ -943,9 +973,10 @@ The digits are tolerant on purpose: the number of groups is a command-line choic
 (`--workspaces`), so the file's `show-group` and `move-to-group` look the group up and do
 nothing when the session has fewer.  A session that starts with fewer groups therefore
 starts -- a shipped file that refused to load because group 9 was missing would be a worse
-default than a key that does nothing.  `Super+Shift+n` also replaces the built-in
-unminimize binding, which the file moves to `Super+Shift+m`; Super and Alt together are left
-for a floating window, because Super with an arrow already moves the tiled one.
+default than a key that does nothing.  `PREFIX+Shift+n` also replaces the built-in
+unminimize binding, which the file moves to `PREFIX+Shift+m`; the prefix and FLOAT
+together are left for a floating window, because the prefix with an arrow already moves
+the tiled one.
 
 What exists today (D142-D162): the model, the commands and the configuration.  `(screens)`,
 `(workspaces)`, `(overview)`, `(overview-frames)`, `(split-region ...)`,

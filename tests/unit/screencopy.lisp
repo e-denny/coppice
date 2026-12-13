@@ -326,6 +326,37 @@ Returns the events read after the commit."
                          (server-object display 40)))))
         (ffi:close-fd socket)))))
 
+(deftest a-fractional-output-captures-in-device-pixels-and-rounds-its-edges
+  ;; A 16x12 layout output at 3/2 is 24x18 device pixels, and a region's size is its two
+  ;; *edges* rounded, not its width multiplied: at a fractional scale a region that
+  ;; starts on a half pixel would otherwise leave a sliver at the far edge or claim one
+  ;; the frame does not have.
+  (with-screencopy-compositor (compositor :width 16 :height 12 :scale 3/2)
+    (let* ((display (cf:compositor-display compositor))
+           (socket (raw-connect display)))
+      (unwind-protect
+           (progn
+             (bind-screencopy display socket)
+             (let ((events (capture-output display socket)))
+               (destructuring-bind ((id1 op1 reader1) (id2 op2 reader2)) events
+                 (declare (ignore id1 op1 id2 op2 reader2))
+                 (ok (= srv:+wl-shm-format-argb8888+ (wire:read-uint reader1)))
+                 (ok (= 24 (wire:read-uint reader1))
+                     "the buffer is the device width, 16 times 3/2")
+                 (ok (= 18 (wire:read-uint reader1))
+                     "and the device height")
+                 (ok (= 96 (wire:read-uint reader1))
+                     "with a stride of four octets a device pixel")))
+             (let ((events (capture-region display socket 4 3 100 100)))
+               (destructuring-bind ((id1 op1 reader1) (id2 op2 reader2)) events
+                 (declare (ignore id1 op1 id2 op2 reader2))
+                 (wire:read-uint reader1)  ; the format
+                 (ok (= 18 (wire:read-uint reader1))
+                     "a region at x=4 is 24 minus round(4 times 3/2) wide")
+                 (ok (= 14 (wire:read-uint reader1))
+                     "and one at y=3 is 18 minus round(3 times 3/2) high"))))
+        (ffi:close-fd socket)))))
+
 (deftest a-version-one-frame-has-no-buffer-done
   (with-screencopy-compositor (compositor)
     (let* ((display (cf:compositor-display compositor))

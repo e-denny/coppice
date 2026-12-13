@@ -4,13 +4,16 @@
 ;;;; cf.backend.libinput: classification, key naming, pointer arithmetic and what
 ;;;; the sink is told.
 ;;;;
-;;;; No device is opened and no context is created: everything below the RAW-EVENT
-;;;; boundary is ordinary Lisp, and a test constructs the raw events a device
-;;;; would have produced.  The line is deliberate -- it is the same line
-;;;; cf.backend.drm draws at its six kernel calls -- because the interesting
-;;;; mistakes here are not CFFI ones.  They are "the pointer teleported after a
-;;;; drag off the edge", "the shifted keysym did not map back to its key", "a
-;;;; scroll was delivered twice".
+;;;; No device is opened and no context is created, with one exception: the last test
+;;;; here creates a libinput *path* context with nothing in it, because the seat's
+;;;; availability is a fact about a real driver and about no device at all.  Everything
+;;;; else below the RAW-EVENT boundary is ordinary Lisp, and a test constructs the raw
+;;;; events a device would have produced.  The line is deliberate -- it is the same
+;;;; line cf.backend.drm draws at its six kernel calls -- because the interesting
+;;;; mistakes here are not CFFI ones.  They are "the pointer teleported after a drag
+;;;; off the edge", "the shifted keysym did not map back to its key", "a scroll was
+;;;; delivered twice", and "the pointer and the keyboard never came back after a VT
+;;;; switch".
 ;;;;
 ;;;; What only a real device answers -- whether libinput opens an event node at
 ;;;; all, what the kernel calls it, which capabilities it has -- is
@@ -21,7 +24,11 @@
 (defpackage #:wayland.test.libinput
   (:use #:cl #:rove)
   (:local-nicknames (#:li #:cf.backend.libinput)
-                    (#:input #:cf.input))
+                    (#:input #:cf.input)
+                    (#:session #:cf.session)
+                    (#:srv #:wayland.server)
+                    (#:ffi #:wayland.ffi)
+                    (#:cf #:cf))
   (:documentation "Tests for cf.backend.libinput: the decode chain below the C
 boundary."))
 
@@ -296,3 +303,78 @@ so the recording is reversed to recover arrival order."
            (li:apply-raw-event driver (raw :keyboard-key :key 30 :key-state :pressed))
            (ok (= 1 (li:input-driver-event-count driver))))
       (li:close-input driver))))
+
+;;; ---------------------------------------------------------------------------
+;;; The seat's availability
+;;; ---------------------------------------------------------------------------
+;;
+;; A VT switch is the one moment the seat takes every device away, and it does that
+;; before any compositor hook runs.  CF:START-INPUT parks the driver across the disable
+;; and resumes it after the enable, because the driver is the only thing that can reopen
+;; what libinput lost.  The test needs a real context (the flag RESUME-INPUT clears lives
+;; on one) and no device: a path context with nothing added opens nothing and needs no
+;; privilege.  The seat is a session double -- the state machine and the hook list are the
+;; real ones -- because what is under test is the wiring, not libseat.
+
+(defclass availability-session (session:session)
+  ()
+  (:documentation
+   "A seat with no provider behind it, so that its availability can be fired by hand.
+
+No device is ever opened on it, and the one call a disable makes to the provider is
+answered here rather than reaching libseat, which does not accept a null seat."))
+
+(defmethod session:%acknowledge-disable ((session availability-session))
+  (declare (ignore session))
+  t)
+
+(defvar *directory-counter* 0)
+
+(defmacro with-input-compositor ((compositor) &body body)
+  "Run BODY with COMPOSITOR bound to a headless compositor on a private socket.
+
+Only the availability test needs one, and it needs it for one thing: a reactor and a
+display for START-INPUT to hang the driver's descriptor on.  The compositor is 64 by 64,
+the log is at :WARN, and the runtime directory is removed afterwards."
+  (let ((directory (gensym "DIRECTORY")))
+    `(let ((,directory (format nil "/tmp/cl-wayland-input-test-~D-~D/"
+                               (get-universal-time) (incf *directory-counter*)))
+           (srv:*log-level* :warn))
+       (ensure-directories-exist ,directory)
+       (ffi:chmod-path (string-right-trim "/" ,directory) #o700)
+       (unwind-protect
+            (let ((,compositor (cf:make-headless-compositor
+                                :width 64 :height 64
+                                :display-name "libinput-seat-test-0"
+                                :runtime-dir ,directory)))
+              (unwind-protect (locally ,@body)
+                (srv:close-display (cf:compositor-display ,compositor))))
+         (ignore-errors (uiop:delete-directory-tree (pathname ,directory)
+                                                   :validate t))))))
+
+(deftest a-seats-pause-parks-the-input-driver
+  ;; The flag is the mechanism, not a proxy for it: POLL-INPUT returns without
+  ;; dispatching while it is set, and RESUME-INPUT is what clears it after reopening the
+  ;; devices through the seat.  With no device in the context there is nothing to reopen,
+  ;; so the pair's effect is exactly visible and nothing here depends on hardware.
+  (with-input-compositor (compositor)
+    (let* ((seat (make-instance 'availability-session :id 0 :name "seat0"))
+           (driver (cf:start-input compositor :udev nil :session seat)))
+      (unwind-protect
+           (progn
+             (session:note-seat-enabled seat)
+             (ok (not (li:input-driver-suspended-p driver))
+                 "an enabled seat is a driver that reads its devices")
+             (ok (= 1 (length (session:session-on-disabled seat)))
+                 "the seat's disable has the driver's hook on it")
+             (session:note-seat-disabled seat)
+             (ok (li:input-driver-suspended-p driver)
+                 "a disable parks the driver, so POLL-INPUT reads nothing")
+             (session:note-seat-enabled seat)
+             (ok (not (li:input-driver-suspended-p driver))
+                 "and the enable resumes it, which is how the devices come back"))
+        (cf:stop-input driver)
+        (ok (null (session:session-on-enabled seat))
+            "stopping the driver takes its enable hook off the seat")
+        (ok (null (session:session-on-disabled seat))
+            "and its disable hook, so a later enable cannot resume a freed context")))))

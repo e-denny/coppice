@@ -455,12 +455,17 @@ framework."))
   (compositor-outputs-list compositor))
 
 (defun output-device-width (output)
-  "OUTPUT's width in device pixels: its layout width times its scale."
-  (* (output-width output) (output-scale output)))
+  "OUTPUT's width in device pixels: its layout width times its scale, rounded.
+
+A fractional scale means the product is not always an integer -- 1001 layout pixels at
+3/2 is 1501.5 -- and a render target has whole pixels.  Rounding here rather than in
+every caller is what keeps the target, the damage rectangles and the cursor plane
+agreeing about one number."
+  (round (* (output-width output) (output-scale output))))
 
 (defun output-device-height (output)
-  "OUTPUT's height in device pixels: its layout height times its scale."
-  (* (output-height output) (output-scale output)))
+  "OUTPUT's height in device pixels: its layout height times its scale, rounded."
+  (round (* (output-height output) (output-scale output))))
 
 (defun output-device-rect (output)
   "OUTPUT's own device rectangle as (X Y WIDTH HEIGHT): the clip its frames use."
@@ -522,7 +527,7 @@ MAKE-HEADLESS-COMPOSITOR builds its own output, with a wl_output global on it; a
 that makes an instance itself -- a test whose subject never opens a display -- still
 means the size it passed, so the output exists without being announced anywhere."
   (when (and width height)
-    (let* ((scale (max 1 (round scale)))
+    (let* ((scale (max 1 scale))
            (output (make-instance 'headless-output
                                   :compositor compositor
                                   :name "HEADLESS-1"
@@ -531,7 +536,8 @@ means the size it passed, so the output exists without being announced anywhere.
                                   :target (render:make-render-target
                                            (or (compositor-renderer compositor)
                                                (render:reference-renderer))
-                                           (* width scale) (* height scale)))))
+                                           (round (* width scale))
+                                           (round (* height scale))))))
       (setf (compositor-primary-output compositor) output
             (compositor-outputs-list compositor) (list output))
       (render:fill-target (output-target output) (compositor-background compositor)))))
@@ -557,10 +563,17 @@ can change while a client is bound."
         (srv:output-logical-y output) y
         (srv:output-logical-width output) width
         (srv:output-logical-height output) height
+        ;; The resource keeps the real number, because a screen capture converts a
+        ;; layout region into device pixels with it; only the protocol's scale event
+        ;; is a whole number, and that is rounded up below.
         (srv:output-scale output) scale)
   (wl-output.geometry output 0 0 0 0 0 "coppice" "headless" 0)
-  (wl-output.mode output 1 (* width scale) (* height scale) 60000)
-  (wl-output.scale output scale)
+  (wl-output.mode output 1 (round (* width scale)) (round (* height scale)) 60000)
+  ;; wl_output.scale is an integer, and the ceiling is the useful one: a client without
+  ;; fractional-scale draws at that density and this compositor samples it down, which
+  ;; keeps the text sharp; the floor would upscale a 1x buffer and blur it.  A client
+  ;; that can draw at 3/2 hears 180 from wp_fractional_scale_v1 (D235).
+  (wl-output.scale output (ceiling scale))
   (wl-output.name output name)
   (wl-output.description output description)
   (wl-output.done output))
@@ -602,11 +615,14 @@ models outputs may want.
 A PRIMARY-P output also becomes the compositor's own, which is what COMPOSITOR-WIDTH,
 COMPOSITOR-TARGET and the frame readback answer about.  The output is announced through
 the display immediately; a client that binds it later is told its geometry at bind time
-rather than at announcement time, because an output can be resized in between."
+rather than at announcement time, because an output can be resized in between.
+
+SCALE is device pixels per layout coordinate and may be fractional; the target is the
+layout size times it, rounded to whole device pixels."
   (let* ((target (if (eq target t)
                      (render:make-render-target
                       (or (compositor-renderer compositor) (render:reference-renderer))
-                      (* width scale) (* height scale))
+                      (round (* width scale)) (round (* height scale)))
                      target))
          (output (make-instance 'headless-output
                                 :compositor compositor
@@ -870,7 +886,7 @@ global stays at version 3 rather than naming a device that does not exist."
                               :name "seat0"
                               :capabilities (logior srv:+wl-seat-capability-pointer+
                                                     srv:+wl-seat-capability-keyboard+)))
-         (scale (max 1 (round scale)))
+         (scale (max 1 scale))
          (renderer (or renderer (render:reference-renderer)))
          (compositor (make-instance compositor-class
                                     :display display
@@ -1828,11 +1844,14 @@ owns may still override it."
     (let ((shape (seat-pointer-cursor-shape (compositor-seat compositor))))
       (unless (eq shape (scene:scene-cursor-shape scene))
         (if shape
-            (multiple-value-bind (octets width height shape-x shape-y)
+            (multiple-value-bind (octets width height shape-x shape-y
+                                  source-width source-height)
                 (cursor-shape-image-for compositor shape)
               (scene:set-scene-cursor-shape-image scene shape octets width height
                                                   :hotspot-x shape-x
-                                                  :hotspot-y shape-y))
+                                                  :hotspot-y shape-y
+                                                  :source-width source-width
+                                                  :source-height source-height))
             (scene:set-scene-cursor-shape-image scene nil nil 0 0))
         (setf changed t)))
     (when changed
@@ -2548,19 +2567,22 @@ window would be acting on pixels the lock is hiding."
                                 state)
               (on-pointer-button compositor button state))))))
 
-(defun inject-pointer-axis (compositor axis value)
+(defun inject-pointer-axis (compositor axis value &key (source :continuous))
   "Inject a scroll of AXIS by VALUE, as a device would report it.
 
 AXIS is :VERTICAL or :HORIZONTAL and VALUE is the amount in surface units, positive
-being down or right.  The compositor's own policy is asked first (ON-POINTER-AXIS), and
-a true answer means the scroll was the compositor's and the focused client must not hear
-it; otherwise the client gets it.  A locked session has no policy: the scroll is the lock
-client's, like every other input event.  Returns true when the client did not hear it,
-which is what a test of a scroll binding reads."
+being down or right.  SOURCE is the device's kind -- :WHEEL, :FINGER or :CONTINUOUS --
+and is what the client's version-5 axis framing reports; the default is :CONTINUOUS,
+which is the honest answer for a caller that does not know.  The compositor's own
+policy is asked first (ON-POINTER-AXIS), and a true answer means the scroll was the
+compositor's and the focused client must not hear it; otherwise the client gets it.  A
+locked session has no policy: the scroll is the lock client's, like every other input
+event.  Returns true when the client did not hear it, which is what a test of a scroll
+binding reads."
   (note-input-activity compositor)
   (if (or (compositor-locked-p compositor)
           (not (on-pointer-axis compositor axis value)))
-      (srv:send-pointer-axis (compositor-seat compositor) axis value)
+      (srv:send-pointer-axis (compositor-seat compositor) axis value :source source)
       t))
 
 (defun client-output (compositor client)
@@ -2691,12 +2713,12 @@ render loop is walking, and keeps a long session from accumulating tombstones."
       (forget-surface compositor surface))))
 
 (defun compositor-device-width (compositor)
-  "The target's width in device pixels: the layout width times the output scale."
-  (* (compositor-width compositor) (compositor-scale compositor)))
+  "The target's width in device pixels: the layout width times the output scale, rounded."
+  (round (* (compositor-width compositor) (compositor-scale compositor))))
 
 (defun compositor-device-height (compositor)
-  "The target's height in device pixels."
-  (* (compositor-height compositor) (compositor-scale compositor)))
+  "The target's height in device pixels: the layout height times the output scale, rounded."
+  (round (* (compositor-height compositor) (compositor-scale compositor))))
 
 (defun invalidate-output (compositor)
   "Repaint every output in full on the next frame; returns COMPOSITOR.
@@ -3059,13 +3081,15 @@ belongs to the backend's buffers and a new one would be a target nobody presents
 (defun set-output-scale (output scale)
   "Give OUTPUT SCALE device pixels per layout coordinate; returns OUTPUT.
 
-A screen whose scale changed keeps its layout size and draws into a larger target (or,
-when a backend prepares the frames, into whatever the backend prepares next).  The
-target is rebuilt only when the framework owns it, the output's history is forgotten
-because the new target holds nothing, the wl_output scale goes out, and the next frame
-is a full repaint."
-  (unless (and (integerp scale) (plusp scale))
-    (error "SCALE must be a positive integer, not ~S" scale))
+SCALE is a positive number and may be fractional: 3/2 is a 4K panel laid out as
+2560x1440.  A screen whose scale changed keeps its layout size and draws into a larger
+or smaller target (or, when a backend prepares the frames, into whatever the backend
+prepares next).  The target is rebuilt only when the framework owns it, the output's
+history is forgotten because the new target holds nothing, the wl_output scale goes out
+as its ceiling, the fractional answer in 120ths follows through UPDATE-OUTPUT-EVENTS,
+and the next frame is a full repaint."
+  (unless (and (realp scale) (plusp scale))
+    (error "SCALE must be a positive number, not ~S" scale))
   (unless (= scale (output-scale output))
     (let ((compositor (output-compositor output)))
       (setf (output-scale output) scale)
@@ -3116,8 +3140,8 @@ the new target holds nothing that can be trusted."
           (setf (output-target output)
                 (render:make-render-target
                  (or (compositor-renderer compositor) (render:reference-renderer))
-                 (* width (output-scale output))
-                 (* height (output-scale output))))
+                 (round (* width (output-scale output)))
+                 (round (* height (output-scale output)))))
           (render:fill-target (output-target output)
                               (compositor-background compositor))))
       (setf (output-frame-history-p output) nil
@@ -3150,8 +3174,8 @@ repaint, because the new target holds nothing that can be trusted."
       (setf (compositor-target compositor)
             (render:make-render-target
              (or (compositor-renderer compositor) (render:reference-renderer))
-             (* width (compositor-scale compositor))
-             (* height (compositor-scale compositor))))
+             (round (* width (compositor-scale compositor)))
+             (round (* height (compositor-scale compositor)))))
       (render:fill-target (compositor-target compositor)
                           (compositor-background compositor)))
     ;; The windows are the size they are; the output is not.  Anything that no longer
@@ -3186,8 +3210,8 @@ X and Y are output-local *layout* coordinates, the space every policy and every 
 speaks; on a scale-2 output the pixel read is that coordinate's top-left device pixel.
 A caller that wants a device pixel calls FRAME-PIXEL-DEVICE."
   (render:target-pixel (compositor-target compositor)
-                        (* x (compositor-scale compositor))
-                        (* y (compositor-scale compositor))))
+                        (round (* x (compositor-scale compositor)))
+                        (round (* y (compositor-scale compositor)))))
 
 (defun frame-octets (compositor)
   "A copy of the current target's pixels (BGRA octets): a screenshot, or evidence.

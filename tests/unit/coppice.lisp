@@ -3204,6 +3204,57 @@ the groups its region starts with."
                   (cf:output-target (coppice:output-headless output))))
           "while the target is twice as many device pixels"))))
 
+(deftest a-fractional-scale-is-a-positive-ratio-the-model-keeps-exactly
+  ;; 1.5 read by the Lisp reader is a single float; the setter stores the ratio it names
+  ;; so that a configuration, a query and a state file all say 3/2 rather than two
+  ;; slightly different numbers.  The layout size is unchanged and the target is the
+  ;; layout times the ratio, rounded.
+  (with-coppice (compositor :width 400 :height 300)
+    (apply-rule-config compositor "(configure-output \"output-1\" :scale 1.5)")
+    (let ((output (first (coppice:compositor-outputs compositor))))
+      (ok (= 3/2 (coppice:output-scale output))
+          "1.5 is the ratio 3/2 in the model")
+      (ok (= 3/2 (cf:output-scale (coppice:output-headless output)))
+          "and the framework output draws at it")
+      (ok (= 400 (coppice:output-width output))
+          "the layout size is unchanged")
+      (ok (= 600 (cf.render:target-width
+                  (cf:output-target (coppice:output-headless output))))
+          "while the target is 400 times 3/2 device pixels")
+      (ok (= 450 (cf.render:target-height
+                  (cf:output-target (coppice:output-headless output))))))
+    (apply-rule-config compositor "(configure-output \"output-1\" :scale 3/2)")
+    (ok (= 3/2 (coppice:output-scale (first (coppice:compositor-outputs compositor))))
+        "a ratio written as a ratio is the same scale")))
+
+(deftest a-mode-becomes-a-layout-size-by-dividing-by-the-scale
+  ;; A card's mode is device pixels; a layout, a region tree and a configuration work in
+  ;; layout coordinates, so every caller that turns one into the other divides by the
+  ;; scale, and rounds up: a screen one device pixel past a whole multiple keeps a layout
+  ;; column for that pixel.  A caller that skipped the division -- the branch a VT switch
+  ;; takes when the screen comes back -- laid a 3840x2160 panel out as 3840x2160 at 3/2
+  ;; and drew a 5760x3240 desktop into it (D235).
+  (multiple-value-bind (width height) (coppice:layout-size-for-mode 3840 2160 3/2)
+    (ok (= 2560 width) "3840x2160 at 3/2 is a 2560-wide layout")
+    (ok (= 1440 height) "and 1440 tall"))
+  (multiple-value-bind (width height) (coppice:layout-size-for-mode 3840 2160 2)
+    (ok (= 1920 width) "the same panel at 2 is 1920 wide")
+    (ok (= 1080 height) "and 1080 tall"))
+  (multiple-value-bind (width height) (coppice:layout-size-for-mode 1001 667 3/2)
+    (ok (= 668 width) "a mode one pixel past a whole multiple rounds up, not down")
+    (ok (= 445 height) "and so does the other axis")))
+
+(deftest a-scale-that-is-not-positive-is-refused
+  (with-coppice (compositor :width 400 :height 300)
+    (dolist (text '("(configure-output \"output-1\" :scale 0)"
+                    "(configure-output \"output-1\" :scale -2)"
+                    "(configure-output \"output-1\" :scale \"big\")"))
+      (ok (handler-case (progn (apply-rule-config compositor text) nil)
+            (error () t))
+          (format nil "~A is not a scale" text)))
+    (ok (= 1 (coppice:output-scale (first (coppice:compositor-outputs compositor))))
+        "and the session keeps the scale it had")))
+
 (deftest applying-a-keyboard-section-installs-the-layout
   (with-coppice (compositor :width 400 :height 300)
     (ok (eq (cf:compositor-keymap compositor) (input:default-keymap))

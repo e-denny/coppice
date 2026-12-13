@@ -23,8 +23,11 @@
 ;;; machine's own: the card's preferred mode, and the layout XKB_DEFAULT_LAYOUT names.
 ;;; :mode is the size in layout coordinates and :scale is how many device pixels each
 ;;; of them is, so a 4K panel at scale 2 wants the 1920x1080 layout on its 3840x2160 mode.
+;;; The scale may be fractional: 3/2 on that panel is a 2560x1440 layout, and the card
+;;; still gets its 3840x2160 mode.  Naming only :scale keeps the mode the card prefers.
 ;;
 ;; (configure-output "eDP-1" :mode "1920x1200" :scale 1)
+;; (configure-output "HDMI-A-1" :scale 3/2)
 ;; (set-keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 
 ;;; The pointer's picture.  The built-in shapes are 16 pixels; a bigger size is crisper on
@@ -97,79 +100,108 @@
 ;;; Focus moves by screen direction (arrows and the vim row), and so does moving a
 ;;; window: the window trades places with the neighbour in that direction.  Tab walks
 ;;; the windows in layout order, which is also how a frame's tabs are cycled.
-(define-key "Super+Left"  (focus-window :direction :left))
-(define-key "Super+Down"  (focus-window :direction :down))
-(define-key "Super+Up"    (focus-window :direction :up))
-(define-key "Super+Right" (focus-window :direction :right))
-(define-key "Super+h" (focus-window :direction :left))
-(define-key "Super+j" (focus-window :direction :down))
-(define-key "Super+k" (focus-window :direction :up))
-(define-key "Super+l" (focus-window :direction :right))
-(define-key "Super+Tab"       (focus-next-window))
-(define-key "Super+Shift+Tab" (focus-previous-window))
 
-(define-key "Super+Shift+Left"  (move-window :direction :left))
-(define-key "Super+Shift+Down"  (move-window :direction :down))
-(define-key "Super+Shift+Up"    (move-window :direction :up))
-(define-key "Super+Shift+Right" (move-window :direction :right))
-(define-key "Super+Shift+h" (move-window :direction :left))
-(define-key "Super+Shift+j" (move-window :direction :down))
-(define-key "Super+Shift+k" (move-window :direction :up))
-(define-key "Super+Shift+l" (move-window :direction :right))
+;;; The modifier every binding below starts with.  A nested session runs inside a
+;;; compositor that already holds Super: the parent takes it for its own bindings and
+;;; does not pass it down, so Alt is the only prefix the window can see.  A session on
+;;; its own TTY owns the keyboard and takes Super, which is the desktop convention and
+;;; leaves Alt to the programs.  The mode is read once, when this file is loaded; a
+;;; running session's mode cannot change, so a reload reads the same answer.
+(defparameter *prefix*
+  (if (and *session* (eq (session-mode *session*) :drm))
+      "Super"
+      "Alt")
+  "The modifier a binding starts with: Super on a TTY session, Alt when nested.")
+
+(defun key (chord)
+  "CHORD under this session's modifier, such as (key \"Shift+q\")."
+  (format nil "~A+~A" *prefix* chord))
+
+(defparameter *floating*
+  (if (equal *prefix* "Super") "Alt" "Ctrl")
+  "The second modifier of the floating-window layer: Alt with Super, Ctrl with Alt.
+
+Alt+Alt is not a chord, and Alt+arrow already focuses, so a nested session cannot use
+Alt for both.  Ctrl is the layer the nested map has always used for a nudge.")
+
+(defun key2 (chord)
+  "CHORD under this session's prefix and the floating layer's second modifier."
+  (format nil "~A+~A+~A" *prefix* *floating* chord))
+
+(define-key (key "Left")  (focus-window :direction :left))
+(define-key (key "Down")  (focus-window :direction :down))
+(define-key (key "Up")    (focus-window :direction :up))
+(define-key (key "Right") (focus-window :direction :right))
+(define-key (key "h") (focus-window :direction :left))
+(define-key (key "j") (focus-window :direction :down))
+(define-key (key "k") (focus-window :direction :up))
+(define-key (key "l") (focus-window :direction :right))
+(define-key (key "Tab")       (focus-next-window))
+(define-key (key "Shift+Tab") (focus-previous-window))
+
+(define-key (key "Shift+Left")  (move-window :direction :left))
+(define-key (key "Shift+Down")  (move-window :direction :down))
+(define-key (key "Shift+Up")    (move-window :direction :up))
+(define-key (key "Shift+Right") (move-window :direction :right))
+(define-key (key "Shift+h") (move-window :direction :left))
+(define-key (key "Shift+j") (move-window :direction :down))
+(define-key (key "Shift+k") (move-window :direction :up))
+(define-key (key "Shift+l") (move-window :direction :right))
 
 ;;; Groups.  A region is a screen or a side of a split, and its groups are its
 ;;; workspaces -- or its tags, if the file says (define-region ... :grouping :tags).  The same
 ;;; two keys mean both: a digit shows that group, and the digit with Shift files the
 ;;; focused window into it, which in a tag region adds a tag rather than moving house.
 ;;; The brackets step one group at a time and wrap.
-(define-key "Super+1" (show-group "1"))
-(define-key "Super+2" (show-group "2"))
-(define-key "Super+3" (show-group "3"))
-(define-key "Super+4" (show-group "4"))
-(define-key "Super+5" (show-group "5"))
-(define-key "Super+6" (show-group "6"))
-(define-key "Super+7" (show-group "7"))
-(define-key "Super+8" (show-group "8"))
-(define-key "Super+9" (show-group "9"))
-(define-key "Super+Shift+1" (move-to-group "1"))
-(define-key "Super+Shift+2" (move-to-group "2"))
-(define-key "Super+Shift+3" (move-to-group "3"))
-(define-key "Super+Shift+4" (move-to-group "4"))
-(define-key "Super+Shift+5" (move-to-group "5"))
-(define-key "Super+Shift+6" (move-to-group "6"))
-(define-key "Super+Shift+7" (move-to-group "7"))
-(define-key "Super+Shift+8" (move-to-group "8"))
-(define-key "Super+Shift+9" (move-to-group "9"))
-(define-key "Super+bracketleft"  (switch-workspace :previous))
-(define-key "Super+bracketright" (switch-workspace :next))
-(define-key "Super+Shift+bracketleft"  (move-window-to-workspace :previous))
-(define-key "Super+Shift+bracketright" (move-window-to-workspace :next))
+(define-key (key "1") (show-group "1"))
+(define-key (key "2") (show-group "2"))
+(define-key (key "3") (show-group "3"))
+(define-key (key "4") (show-group "4"))
+(define-key (key "5") (show-group "5"))
+(define-key (key "6") (show-group "6"))
+(define-key (key "7") (show-group "7"))
+(define-key (key "8") (show-group "8"))
+(define-key (key "9") (show-group "9"))
+(define-key (key "Shift+1") (move-to-group "1"))
+(define-key (key "Shift+2") (move-to-group "2"))
+(define-key (key "Shift+3") (move-to-group "3"))
+(define-key (key "Shift+4") (move-to-group "4"))
+(define-key (key "Shift+5") (move-to-group "5"))
+(define-key (key "Shift+6") (move-to-group "6"))
+(define-key (key "Shift+7") (move-to-group "7"))
+(define-key (key "Shift+8") (move-to-group "8"))
+(define-key (key "Shift+9") (move-to-group "9"))
+(define-key (key "bracketleft")  (switch-workspace :previous))
+(define-key (key "bracketright") (switch-workspace :next))
+(define-key (key "Shift+bracketleft")  (move-window-to-workspace :previous))
+(define-key (key "Shift+bracketright") (move-window-to-workspace :next))
 
 ;;; Making and deleting a group, and the layout that divides one.  A group with windows
 ;;; in it is not deleted: the command refuses it and the log says why.
-(define-key "Super+Shift+n" (create-workspace))
-(define-key "Super+Shift+c" (delete-workspace))
-(define-key "Super+t"       (cycle-layout))
-(define-key "Super+Shift+t" (set-layout :master))
-(define-key "Super+r"       (cycle-extent))
-(define-key "Super+Shift+r" (cycle-extent :direction :previous))
-(define-key "Super+Shift+f" (set-layout :floating))
-(define-key "Super+Ctrl+h" (adjust-master-ratio -0.05))
-(define-key "Super+Ctrl+l" (adjust-master-ratio 0.05))
+(define-key (key "Shift+n") (create-workspace))
+(define-key (key "Shift+c") (delete-workspace))
+(define-key (key "t")       (cycle-layout))
+(define-key (key "Shift+t") (set-layout :master))
+(define-key (key "r")       (cycle-extent))
+(define-key (key "Shift+r") (cycle-extent :direction :previous))
+(define-key (key "Shift+f") (set-layout :floating))
+(define-key (key "Ctrl+h") (adjust-master-ratio -0.05))
+(define-key (key "Ctrl+l") (adjust-master-ratio 0.05))
 
-;;; A floating window, nudged by key: Super+Alt and an arrow moves the focused one eight
-;;; pixels, and Shift with those resizes from that edge.  A nudge that reaches the
+;;; A floating window, nudged by key: PREFIX+Alt and an arrow moves the focused one
+;;; eight pixels (PREFIX+Ctrl when nested, because Alt is the prefix there), and Shift
+;;; with those resizes from that edge.  A nudge that reaches the
 ;;; region's edge or another window's edge lands on it, so a small window is put
 ;;; against a neighbour without counting pixels; a binding that wants a grid too says
 ;;; :grid, as (move-floating :left :grid 16) does.
-(define-key "Super+Alt+Left"  (move-floating :left))
-(define-key "Super+Alt+Right" (move-floating :right))
-(define-key "Super+Alt+Up"    (move-floating :up))
-(define-key "Super+Alt+Down"  (move-floating :down))
-(define-key "Super+Alt+Shift+Left"  (resize-floating :left))
-(define-key "Super+Alt+Shift+Right" (resize-floating :right))
-(define-key "Super+Alt+Shift+Up"    (resize-floating :up))
-(define-key "Super+Alt+Shift+Down"  (resize-floating :down))
+(define-key (key2 "Left")  (move-floating :left))
+(define-key (key2 "Right") (move-floating :right))
+(define-key (key2 "Up")    (move-floating :up))
+(define-key (key2 "Down")  (move-floating :down))
+(define-key (key2 "Shift+Left")  (resize-floating :left))
+(define-key (key2 "Shift+Right") (resize-floating :right))
+(define-key (key2 "Shift+Up")    (resize-floating :up))
+(define-key (key2 "Shift+Down")  (resize-floating :down))
 
 ;;; The environment every program this session starts is given.  A toolkit that would still
 ;;; rather speak X11 is told to speak Wayland -- which on a compositor with no Xwayland is
@@ -193,22 +225,26 @@
 ;;; A modifier and the wheel are keys too: one gesture moves one group, whether it is a
 ;;; notch of a wheel or a flick on a touchpad, and an ordinary scroll still goes to the
 ;;; window under the pointer.  ScrollLeft and ScrollRight are the horizontal axis.
-(define-key "Super+ScrollDown" (switch-workspace :next))
-(define-key "Super+ScrollUp" (switch-workspace :previous))
+(define-key (key "ScrollDown") (switch-workspace :next))
+(define-key (key "ScrollUp") (switch-workspace :previous))
 
 ;;; Windows, the session and the chrome.  These restate the built-in defaults so the
 ;;; file shows one map rather than half a one; the unminimize key moves, because Shift
 ;;; with n is new group here.
-(define-key "Super+Return" (launch "kitty"))
-(define-key "Super+q" (close-window))
-(define-key "Super+Shift+q" (kill-window))
-(define-key "Super+m" (toggle-maximized-window))
-(define-key "Super+n" (minimize-focused-window))
-(define-key "Super+Shift+m" (unminimize-window))
-(define-key "Super+minus" (scratchpad-toggle))
-(define-key "Super+Shift+minus" (move-window-to-scratchpad))
-(define-key "Super+o" (overview-toggle))
-(define-key "Super+Escape" (lock-now))
+(define-key (key "Return") (launch "kitty"))
+(define-key (key "q") (close-window))
+(define-key (key "Shift+q") (kill-window))
+(define-key (key "m") (toggle-maximized-window))
+(define-key (key "n") (minimize-focused-window))
+(define-key (key "Shift+m") (unminimize-window))
+(define-key (key "minus") (scratchpad-toggle))
+(define-key (key "Shift+minus") (move-window-to-scratchpad))
+(define-key (key "o") (overview-toggle))
+(define-key (key "Escape") (lock-now))
+;; Quit on a chord of the map's own.  The built-in Alt+Escape quits too, but when the
+;; prefix is Alt (a nested session) this file's lock takes that key, so the map has to
+;; say which chord ends the session or a nested window would have none.
+(define-key (key "Shift+Escape") (quit))
 (define-key "XF86AudioRaiseVolume" (volume "5%+"))
 (define-key "XF86AudioLowerVolume" (volume "5%-"))
 

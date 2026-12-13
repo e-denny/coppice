@@ -1287,8 +1287,13 @@ has no connector, so the size is simply the output's.  The model's size, its fra
 output and -- through SYNC-OUTPUT-SIZE at the caller -- its region tree follow."
   (let* ((screen (output-screen output))
          (scale (output-scale output))
-         (device-width (* width scale))
-         (device-height (* height scale)))
+         ;; A card's mode is whole pixels.  The scale may be fractional, so the
+         ;; mode is the layout size times it rounded here, and the layout size
+         ;; that comes back from a mode is the ceiling of the division in
+         ;; SET-OUTPUT-SCALE -- the two roundings are what make 2560x1440 at 3/2
+         ;; and 3840x2160 at 1 the same screen.
+         (device-width (round (* width scale)))
+         (device-height (round (* height scale))))
     (when (and screen
                (not (vt:set-vt-output-mode screen device-width device-height)))
       (return-from set-output-mode nil))
@@ -1299,6 +1304,19 @@ output and -- through SYNC-OUTPUT-SIZE at the caller -- its region tree follow."
         (cf:resize-output headless width height)))
     t))
 
+(defun layout-size-for-mode (width height scale)
+  "Return the layout size a WIDTH by HEIGHT device mode gives at SCALE; two values.
+
+A card's mode is whole device pixels and a layout coordinate may be a fraction of one, so
+the mode is divided by the scale and rounded *up*: a screen one device pixel past a whole
+multiple still has a layout column for its last pixel, and 3840x2160 at 3/2 is the
+2560x1440 desktop a configuration writes.  One answer for every caller, because the
+callers that have to ask -- a session starting, a scale being set, a connector coming back
+-- are answering the same question, and the one that passed the device size into the
+layout space drew a whole session one scale too large (D235)."
+  (values (max 1 (ceiling width scale))
+          (max 1 (ceiling height scale))))
+
 (defun set-output-scale (output scale)
   "Give OUTPUT SCALE device pixels per layout coordinate; return OUTPUT.
 
@@ -1307,8 +1325,8 @@ its mode over the scale, and that is the size the model and the framework output
 headless or nested output keeps its layout size and draws into a larger or smaller target.
 A caller that has also named a mode applies the scale first, so the mode decides the final
 size."
-  (unless (and (integerp scale) (plusp scale))
-    (error "SCALE must be a positive integer, not ~S" scale))
+  (unless (and (realp scale) (plusp scale))
+    (error "SCALE must be a positive number, not ~S" scale))
   (unless (= scale (output-scale output))
     (let ((screen (output-screen output))
           (headless (output-headless output)))
@@ -1316,8 +1334,10 @@ size."
       (when headless
         (cf:set-output-scale headless scale))
       (when screen
-        (let ((layout-width (max 1 (floor (vt:vt-output-width screen) scale)))
-              (layout-height (max 1 (floor (vt:vt-output-height screen) scale))))
+        (multiple-value-bind (layout-width layout-height)
+            (layout-size-for-mode (vt:vt-output-width screen)
+                                  (vt:vt-output-height screen)
+                                  scale)
           (setf (output-width output) layout-width
                 (output-height output) layout-height)
           (when headless
@@ -2074,20 +2094,30 @@ mode.  A mode the card does not offer is logged and the screen keeps the one it 
   "Set the screen called NAME's options, such as its mode and scale.
 
     (configure-output \"eDP-1\" :mode \"1920x1200\" :scale 1)
+    (configure-output \"HDMI-A-1\" :scale 3/2)
 
-MODE may be a string such as \"1920x1200\" or a list such as (1920 1200).  Regions for
-this output pass :output NAME to DEFINE-REGION.  The settings are remembered for a
-screen with that name that appears later."
+MODE may be a string such as \"1920x1200\" or a list such as (1920 1200).  SCALE may be
+fractional (3/2, 1.5, or a string of either), which is how a 4K panel gets a 2560x1440
+layout: :mode is then the layout size, and the card's mode is what that multiplies out
+to.  Regions for this output pass :output NAME to DEFINE-REGION.  The settings are
+remembered for a screen with that name that appears later."
   (let* ((compositor (config-compositor))
          (name (config-name-string name :downcase t))
          (options (copy-list options))
-         (mode (getf options :mode)))
+         (mode (getf options :mode))
+         (scale (getf options :scale)))
     (when mode
       (let ((size (parse-size-value mode)))
         (unless size
           (error "~S is not an output mode; write WIDTHxHEIGHT or (WIDTH HEIGHT)" mode))
         (setf (getf options :mode)
               (list :width (first size) :height (second size)))))
+    (when scale
+      (let ((parsed (parse-scale-value scale)))
+        (unless parsed
+          (error "~S is not a scale; write a positive number such as 2, 3/2 or 1.5"
+                 scale))
+        (setf (getf options :scale) parsed)))
     (let ((previous (cdr (assoc name (compositor-configured-outputs compositor)
                                 :test #'string-equal))))
       (setf (compositor-configured-outputs compositor)

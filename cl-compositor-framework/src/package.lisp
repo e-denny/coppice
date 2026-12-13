@@ -642,6 +642,10 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:draw-item-radius
    #:draw-item-thickness
    #:draw-item-buffer
+   ;; The sampler this item uses (:nearest or :bilinear), chosen for the output scale
+   #:draw-item-filter
+   #:draw-item-source-width
+   #:draw-item-source-height
    #:draw-item-cursor-p
    ;; The content damage a client reported for this frame's item, in device pixels
    #:draw-item-damage
@@ -672,6 +676,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:image-node
    #:make-image-node
    #:image-node-octets
+   #:image-node-source-size
    #:bitmap-node
    #:bitmap-node-octets
    #:bitmap-node-source-width
@@ -1154,7 +1159,8 @@ card would have been given.")
 
 (defpackage #:cf.session
   (:use #:cl)
-  (:local-nicknames (#:ffi #:wayland.ffi))
+  (:local-nicknames (#:ffi #:wayland.ffi)
+                    (#:srv #:wayland.server))
   (:documentation
    "The seat, through libseat (docs/framework.md §2).
 
@@ -1771,6 +1777,7 @@ the console.")
    #:vt-release-retired-framebuffers
    #:vt-output-screen-recoveries
    #:vt-output-screen-loss-note
+   #:vt-output-reprogram-note
    #:vt-output-direct-layout
    #:vt-note-screen-loss
    #:vt-output-present-composited

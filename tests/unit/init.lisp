@@ -696,7 +696,9 @@ the tests can observe what the advice does to its call and its result."
 
 (deftest the-shipped-configuration-loads
   (with-coppice-session (compositor)
-    (let ((coppice.init:*startup-hook* nil))
+    (let ((coppice:*session* (make-instance 'coppice:session :mode :drm
+                                              :compositor compositor))
+          (coppice.init:*startup-hook* nil))
       (coppice.init:load-config compositor (coppice:system-config-file))
       (ok (> (length (kb:keybinding-table-bindings
                       (cf:compositor-keybindings compositor)))
@@ -797,8 +799,12 @@ the tests can observe what the advice does to its call and its result."
   ;; This file is also what a session with no user file reads, so its map is the
   ;; compositor's out-of-the-box one: focus and move by direction, groups by number and
   ;; by step, group management, layout choice, and the window and session commands.
+  ;; The prefix comes from SESSION-MODE (D236), so a TTY session is simulated by binding
+  ;; *SESSION* to one: a headless fixture has no keyboard and takes Alt.
   (with-coppice-session (compositor)
-    (let ((coppice.init:*startup-hook* nil))
+    (let ((coppice:*session* (make-instance 'coppice:session :mode :drm
+                                              :compositor compositor))
+          (coppice.init:*startup-hook* nil))
       (coppice.init:load-config compositor (coppice:system-config-file))
       (let ((mod4 input:+modifier-mod4+)
             (mod1 input:+modifier-mod1+)
@@ -859,3 +865,39 @@ the tests can observe what the advice does to its call and its result."
                                         (kb:keybinding-modifiers binding)))))
                             (kb:keybinding-table-bindings table))))
               "and nine more file a window into them"))))))
+
+(deftest the-shipped-configuration-takes-alt-and-ctrl-when-it-is-nested
+  ;; A nested session runs inside a compositor that already holds Super and does not pass
+  ;; it down, so the same file must answer on Alt (D236).  The floating layer cannot take
+  ;; Alt twice, so it uses Ctrl there: Alt+arrow still focuses, Alt+Shift+arrow still
+  ;; moves the window, and Alt+Ctrl+arrow is the nudge.
+  (with-coppice-session (compositor)
+    (let ((coppice:*session* (make-instance 'coppice:session :mode :nested
+                                              :compositor compositor))
+          (coppice.init:*startup-hook* nil))
+      (coppice.init:load-config compositor (coppice:system-config-file))
+      (let ((mod4 input:+modifier-mod4+)
+            (mod1 input:+modifier-mod1+)
+            (ctrl input:+modifier-control+)
+            (shift input:+modifier-shift+)
+            (table (cf:compositor-keybindings compositor)))
+        (labels ((description (name &optional (modifiers mod1))
+                   (let ((binding (kb:binding-for table name modifiers)))
+                     (and binding (kb:keybinding-description binding)))))
+          (ok (string= "focus-window" (description "Left"))
+              "an arrow focuses the window that way on Alt")
+          (ok (string= "move-window" (description "Left" (logior mod1 shift)))
+              "and shift with it moves this window there")
+          (ok (string= "move-floating" (description "Left" (logior mod1 ctrl)))
+              "Alt and Ctrl nudge a floating window, not Alt twice")
+          (ok (string= "resize-floating"
+                       (description "Left" (logior mod1 ctrl shift)))
+              "and with shift resizes from that edge")
+          (ok (null (kb:binding-for table "Left" mod4))
+              "nothing is left on Super, which the parent would not deliver")
+          (ok (string= "kill-window" (description "q" (logior mod1 shift)))
+              "Alt+Shift+q still ends the focused client's connection")
+          (ok (string= "quit" (description "Escape" (logior mod1 shift)))
+              "and with Alt+Shift+Escape, while Alt+Escape still locks")
+          (ok (string= "lock-now" (description "Escape"))
+              "Alt+Escape is the lock"))))))

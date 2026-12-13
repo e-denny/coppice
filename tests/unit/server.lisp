@@ -1701,6 +1701,77 @@ keymap event."
                    (ok (= 1 opcode) "wl_pointer.leave is opcode 1")))))
         (ffi:close-fd socket)))))
 
+(deftest a-version-five-pointer-hears-the-axis-framing-and-one-frame-per-group
+  ;; Version 5 added wl_pointer.frame, axis_source, axis_stop and axis_discrete, and
+  ;; kitty's GLFW applies a scroll only when the frame arrives: a v4 seat left the wheel
+  ;; with no effect at all (D237).  The order is the protocol's -- source, axis,
+  ;; discrete, then frame -- and a zero-valued finger event is axis_stop, not an axis of
+  ;; zero.
+  (with-seat-display (display)
+    (let ((socket (raw-connect display))
+          (seat (seat-of display)))
+      (unwind-protect
+           (progn
+             (bind-seat display socket :version 5)
+             (send-message socket 4 0 (lambda (buffer) (wire:put-new-id buffer 5)))
+             (run-server display)
+             (read-events socket)
+             (let ((surface (fresh-surface display socket)))
+               (srv:set-pointer-focus seat surface 10 20)
+               (run-server display)
+               (ok (equal '(0 5) (mapcar #'second (read-events socket)))
+                   "enter is framed")
+               (srv:send-pointer-motion seat 30 40)
+               (srv:send-pointer-axis seat :vertical 15 :source :scroll-wheel)
+               (run-server display)
+               (let ((events (read-events socket)))
+                 (ok (equal '(2 5 6 4 8 5) (mapcar #'second events))
+                     "motion, frame; axis_source, axis, axis_discrete, frame")
+                 (destructuring-bind (motion frame-1 source axis discrete frame-2) events
+                   (declare (ignore motion frame-1 frame-2))
+                   (ok (= 5 (first source)))
+                   (ok (= srv:+wl-pointer-axis-source-wheel+
+                          (wire:read-uint (third source)))
+                       "a wheel says so")
+                   (ok (integerp (wire:read-uint (third axis))) "time")
+                   (ok (= srv:+wl-pointer-axis-vertical-scroll+
+                          (wire:read-uint (third axis)))
+                       "the axis is vertical")
+                   (ok (= 15 (wire:read-fixed (third axis)))
+                       "and the amount is the device's")
+                   (ok (= srv:+wl-pointer-axis-vertical-scroll+
+                          (wire:read-uint (third discrete)))
+                       "the discrete event names the same axis")
+                   (ok (= 1 (wire:read-int (third discrete)))
+                       "and one click of a 15-degree wheel")))
+               (srv:send-pointer-axis seat :vertical 0 :source :finger)
+               (run-server display)
+               (let ((events (read-events socket)))
+                 (ok (equal '(6 7 5) (mapcar #'second events))
+                     "a finger's end is axis_source, axis_stop, frame")
+                 (destructuring-bind (source stop frame) events
+                   (declare (ignore frame))
+                   (ok (= srv:+wl-pointer-axis-source-finger+
+                          (wire:read-uint (third source))))
+                   (ok (integerp (wire:read-uint (third stop))) "time")
+                   (ok (= srv:+wl-pointer-axis-vertical-scroll+
+                          (wire:read-uint (third stop))))))))
+        (ffi:close-fd socket)))))
+
+(deftest a-version-five-client-can-release-its-seat
+  (with-seat-display (display)
+    (let ((socket (raw-connect display))
+          (seat (seat-of display)))
+      (unwind-protect
+           (progn
+             (bind-seat display socket :version 5)
+             (ok (= 1 (length (srv:seat-bindings seat))))
+             (send-message socket 4 3 nil)        ; wl_seat.release, since 5
+             (run-server display)
+             (ok (null (server-object display 4)) "the seat resource is gone")
+             (ok (null (srv:seat-bindings seat)) "and the seat forgot the binding"))
+        (ffi:close-fd socket)))))
+
 (deftest a-region-is-a-set-of-rectangles
   (with-seat-display (display)
     (let ((socket (raw-connect display)))

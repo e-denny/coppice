@@ -64,9 +64,10 @@ differs.")
    "How OUTPUT's frame is laid out: WIDTH, HEIGHT and SCALE, or NIL.
 
 WIDTH and HEIGHT are in layout coordinates and SCALE is device pixels per layout
-coordinate, so the buffer a capture needs is WIDTH times SCALE by HEIGHT times
-SCALE.  NIL means this output cannot be captured, which a compositor answers for
-an output it describes but does not render.
+coordinate, which may be fractional, so the buffer a capture needs is WIDTH times
+SCALE by HEIGHT times SCALE, rounded to whole pixels.  NIL means this output
+cannot be captured, which a compositor answers for an output it describes but does
+not render.
 
 The default reads the properties wl_output and xdg-output already carry on the
 resource, and answers NIL when they were never set: a server with no compositor
@@ -184,13 +185,18 @@ with failed at once.  Returns the frame."
            (if (or (<= right left) (<= bottom top))
                (fail-screencopy-frame frame)
                (progn
+                 ;; A fractional scale means a layout edge lands between device
+                 ;; pixels.  Rounding the two edges and subtracting keeps the
+                 ;; buffer's size and the region's origin in one coordinate
+                 ;; space; multiplying the width alone would leave a sliver at
+                 ;; the right and bottom edges of every capture.
                  (setf (zwlr-screencopy-frame-v1-region frame)
                        (list left top (- right left) (- bottom top))
                        (zwlr-screencopy-frame-v1-scale frame) scale
                        (zwlr-screencopy-frame-v1-buffer-width frame)
-                       (* (- right left) scale)
+                       (- (round (* right scale)) (round (* left scale)))
                        (zwlr-screencopy-frame-v1-buffer-height frame)
-                       (* (- bottom top) scale))
+                       (- (round (* bottom scale)) (round (* top scale))))
                  (send-screencopy-buffer-events frame)
                  frame))))))))
 
@@ -294,8 +300,11 @@ Returns FRAME."
              :overlay-cursor (zwlr-screencopy-frame-v1-overlay-cursor-p frame))
           (let* ((region (zwlr-screencopy-frame-v1-region frame))
                  (scale (max 1 (zwlr-screencopy-frame-v1-scale frame)))
-                 (source-x (* (first region) scale))
-                 (source-y (* (second region) scale)))
+                 ;; The same edge rounding the buffer size used, so a capture of a
+                 ;; region on a fractional output starts where its buffer says it
+                 ;; does rather than a half pixel away.
+                 (source-x (round (* (first region) scale)))
+                 (source-y (round (* (second region) scale))))
             (unless (and octets
                          (>= source-width (+ source-x width))
                          (>= source-height (+ source-y height))

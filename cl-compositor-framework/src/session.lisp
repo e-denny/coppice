@@ -259,10 +259,16 @@ business."
 
 A hook is where a compositor reopens its devices.  If it fails, the seat is still
 enabled and the session is still ours; turning that into an error that unwinds
-through C would lose both facts."
+through C would lose both facts.  The error is logged as well as recorded in
+SESSION-CALLBACK-ERRORS, because this is the one place a VT switch back fails: an
+enable hook that could not take the screen back leaves a session that keeps running,
+says nothing, and shows a dark screen -- and a slot nobody reads is not a report."
   (when hook
     (handler-case (funcall hook session)
-      (error (condition) (push condition (session-callback-errors session))))))
+      (error (condition)
+        (push condition (session-callback-errors session))
+        (srv:log-message :warn "session: a hook on the seat's availability failed: ~A"
+                         condition)))))
 
 (defun %call-hooks (hooks session)
   "Call every function in HOOKS on SESSION, in the order they were added.

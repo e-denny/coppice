@@ -194,7 +194,7 @@ transitions and error replies the protocol requires.")
                 #:wl-subsurface.set-desync
                 #:wl-surface.enter
                 #:wl-surface.leave
-                ;; wl_seat, wl_pointer, wl_keyboard and wl_touch at version 4.
+                ;; wl_seat, wl_pointer, wl_keyboard and wl_touch at version 5.
                 #:wl-seat.get-pointer
                 #:wl-seat.get-keyboard
                 #:wl-seat.get-touch
@@ -278,6 +278,10 @@ transitions and error replies the protocol requires.")
                 #:+wl-pointer-motion+
                 #:+wl-pointer-button+
                 #:+wl-pointer-axis+
+                #:+wl-pointer-frame+
+                #:+wl-pointer-axis-source+
+                #:+wl-pointer-axis-stop+
+                #:+wl-pointer-axis-discrete+
                 #:+wl-keyboard-keymap+
                 #:+wl-keyboard-enter+
                 #:+wl-keyboard-leave+
@@ -329,6 +333,9 @@ transitions and error replies the protocol requires.")
                 #:+wl-pointer-button-state-released+
                 #:+wl-pointer-axis-vertical-scroll+
                 #:+wl-pointer-axis-horizontal-scroll+
+                #:+wl-pointer-axis-source-wheel+
+                #:+wl-pointer-axis-source-finger+
+                #:+wl-pointer-axis-source-continuous+
                 #:+wl-keyboard-keymap-format-xkb-v1+
                 #:+wl-keyboard-key-state-pressed+
                 #:+wl-keyboard-key-state-released+
@@ -1229,6 +1236,9 @@ transitions and error replies the protocol requires.")
    #:+wl-pointer-button-state-released+
    #:+wl-pointer-axis-vertical-scroll+
    #:+wl-pointer-axis-horizontal-scroll+
+   #:+wl-pointer-axis-source-wheel+
+   #:+wl-pointer-axis-source-finger+
+   #:+wl-pointer-axis-source-continuous+
    #:+wl-keyboard-keymap-format-xkb-v1+
    #:+wl-keyboard-key-state-pressed+
    #:+wl-keyboard-key-state-released+

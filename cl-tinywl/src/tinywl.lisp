@@ -857,18 +857,10 @@ needs a seat that is usable now, which is what dispatch inside OPEN-SESSION is f
                     (cf:request-frame tinywl)))
             ;; Real devices, which is the difference between a screen with a picture
             ;; on it and a compositor: libinput opens them through the same seat its
-            ;; context was given, and a VT switch suspends and resumes it around the
-            ;; seat's own disable and enable.
-            (let ((driver (cf:start-input tinywl :session seat)))
-              (setf input driver)
-              (seat:add-session-disable-hook
-               seat (lambda (session)
-                      (declare (ignore session))
-                      (cf:suspend-input driver)))
-              (seat:add-session-enable-hook
-               seat (lambda (session)
-                      (declare (ignore session))
-                      (cf:resume-input driver))))
+            ;; context was given, and CF:START-INPUT is what parks the driver across
+            ;; the seat's disables and resumes it after its enables, so the pair is
+            ;; not something this compositor has to remember (D238).
+            (setf input (cf:start-input tinywl :session seat))
             (setf (tinywl-vt-seat tinywl) seat)
             (install-vt-bindings tinywl seat)
             (install-stop-signals tinywl)

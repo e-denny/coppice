@@ -158,6 +158,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:remove-output
    #:relayout-outputs
    #:set-output-mode
+   #:layout-size-for-mode
    #:set-output-scale
    #:output-scale
    #:output-screen

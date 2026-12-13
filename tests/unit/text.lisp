@@ -70,6 +70,35 @@ and for the scene's text node on both the shaped and the bitmap path."))
       (ok (zerop (text:cache-size))
           "a node with no font never asks cf.text, so nothing is cached"))))
 
+(deftest a-fractional-output-rasterizes-the-bitmap-font-then-draws-it-smaller
+  ;; The bitmap font has whole-pixel cells, so there is no 1.5-pixel one to draw.  The
+  ;; node rasterises at the next whole scale and the scene draws the result at 3/2, which
+  ;; is the only combination that shows the title at the right size without inventing a
+  ;; cell.  A 1x fallback would be the wrong size and a 2x item drawn 1:1 would be a
+  ;; third too big.
+  (let* ((text:*pango-enabled* nil)
+         (scene (scene:make-scene 200 100 :scale 3/2))
+         (node (scene:make-text-node "ab")))
+    (multiple-value-bind (octets width height raster-scale)
+        (scene:text-node-raster node 3/2)
+      (ok (vectorp octets) "the title has pixels")
+      (ok (= 2 raster-scale) "rastered at the next whole scale")
+      (ok (= (* 2 (font:text-width "ab")) width)
+          "so the octets are twice the layout width")
+      (ok (= (* 2 (font:text-height)) height)
+          "and twice the layout height"))
+    (scene:scene-add-node scene node :x 10 :y 10)
+    (let* ((item (find node (scene:scene-draw-list scene)
+                       :key #'scene:draw-item-node))
+           (layout-width (font:text-width "ab")))
+      (ok item "the node draws an item")
+      (ok (<= (abs (- (scene:draw-item-width item) (* 3/2 layout-width))) 1)
+          "the drawn width is the layout width times 3/2, to the pixel")
+      (ok (= (* 2 layout-width) (scene:draw-item-source-width item))
+          "the source is still the 2x raster")
+      (ok (eq :bilinear (scene:draw-item-filter item))
+          "and a fractional ratio is sampled bilinearly"))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The shaped path
 ;;; ---------------------------------------------------------------------------
@@ -80,6 +109,22 @@ and for the scene's text node on both the shaped and the bitmap path."))
 ;; stay short and the assertions read the image's size, its coverage and its cache
 ;; identity.  Each is guarded by AVAILABLE-P, so a machine without Pango skips it
 ;; instead of failing it.
+
+(deftest pango-draws-a-fractional-scale-at-its-own-resolution
+  ;; Pango takes a resolution, not an integer scale, so 3/2 is a real 1.5x glyph size
+  ;; rather than a 2x raster squeezed back down; the image is then wider than the 1x
+  ;; measurement and narrower than the 2x one.
+  (when (text:available-p)
+    (text:clear-cache)
+    (multiple-value-bind (layout-width) (text:measure-text "Ag" :font "Inter 10")
+      (multiple-value-bind (octets width height)
+          (text:render-text "Ag" :font "Inter 10" :colour #xFFFFFFFF :scale 3/2)
+        (ok (vectorp octets) "the title has pixels")
+        (ok (= (* 4 width height) (length octets))
+            "and they are WIDTH x HEIGHT ARGB8888")
+        (ok (and (> width layout-width) (< width (* 2 layout-width)))
+            "the image is between the 1x and 2x widths")
+        (ok (> height 0) "and has a height")))))
 
 (deftest pango-shapes-a-title-into-an-image
   (when (text:available-p)

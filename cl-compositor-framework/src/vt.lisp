@@ -161,6 +161,17 @@
    ;; The first frame the screen refused to take, in the card's words: logged once, so a
    ;; frozen screen is one line a person can act on rather than two thousand.
    (screen-loss-note :initform nil :accessor vt-output-screen-loss-note)
+   ;; How many polls in a row the connector this screen is on has answered that it is not
+   ;; there.  A probe that fails its EDID read answers ``gone'' and the kernel's next one
+   ;; answers ``here''; taking the first at its word costs the screen, and a person sees a
+   ;; working desktop blink black for a second.  One poll of grace is a second of a stale
+   ;; picture, which is what plugging a cable back in looks like anyway.
+   (missing-polls :initform 0 :accessor vt-output-missing-polls)
+   ;; Why programming this screen again was last refused, in the card's words, or NIL
+   ;; while it is fine.  The hotplug poll retries once a second, so the note is kept and
+   ;; compared rather than logged: a screen that cannot come back is one line, not one a
+   ;; second, and not -- as it was -- nothing at all.
+   (reprogram-note :initform nil :accessor vt-output-reprogram-note)
    ;; The layout of the last client buffer that went to the plane (fourcc, modifier,
    ;; width, height), kept after its framebuffer is released so a refused flip can say
    ;; what the screen was showing when it was refused.
@@ -226,6 +237,12 @@ what OPEN-VT-OUTPUT would choose today."
   (let* ((name (vt-output-connector-name output))
          (remembered (and name (drm:drm-inventory-connector inventory name))))
     (cond
+      ;; A status of :unknown is an EDID read the kernel has started and not finished, and
+      ;; every VT switch back starts one.  That is not a cable going away: answering NIL
+      ;; for it would give the screen back for a question that is about to be answered,
+      ;; and the next poll is a second away (D239).
+      ((and remembered (eq :unknown (drm:drm-connector-status remembered)))
+       remembered)
       ((vt-output-connector-explicit-p output)
        (and remembered (drm:drm-connector-connected-p remembered) remembered))
       ((and remembered (drm:drm-connector-connected-p remembered)) remembered)
@@ -388,6 +405,9 @@ the compositor still holds."
                     (drm:drm-connector-hotplug-key
                      (drm:drm-scanout-connector scanout)))
               (incf (vt-output-enable-count output))
+              ;; A screen that came back is not the one that failed a second ago, and the
+              ;; next failure has to be able to say so.
+              (setf (vt-output-reprogram-note output) nil)
               output))
         (error (condition)
           (close-vt-device output)
@@ -533,6 +553,23 @@ descriptor stays open.  An output with no card answers NIL."
        (enable-vt-output output)
        (and (vt-output-screen-p output) t)))))
 
+(defun vt-note-reprogram-failure (output condition)
+  "Say why OUTPUT's screen could not be programmed again, once per reason; answers NIL.
+
+PUMP-VT-HOTPLUG retries once a second, so this is the one place a screen that never came
+back used to say nothing at all: the poll swallowed the condition, the caller had no case
+for a failure, and a session sitting in front of a dark screen with a perfectly healthy
+log was indistinguishable from one that had never noticed the cable.  The note is kept on
+the output and compared, so a card that keeps refusing is one line and not one a second."
+  (let ((note (princ-to-string condition)))
+    (unless (equal note (vt-output-reprogram-note output))
+      (setf (vt-output-reprogram-note output) note)
+      (srv:log-message :warn "vt: ~A could not be programmed again: ~A"
+                       (or (vt-output-connector-name output)
+                           (vt-output-path output))
+                       note)))
+  nil)
+
 (defun pump-vt-hotplug (output)
   "Ask the card about OUTPUT's connector, and put the screen right if it changed.
 
@@ -543,16 +580,25 @@ list.
 
 Returns one of
 
-  :UNCHANGED     nothing about this output's connector changed -- the usual answer,
-                 and the one a cable that is still out keeps giving
+  :UNCHANGED     nothing about this output's connector changed -- the usual answer, the
+                 one a cable that is still out keeps giving, and the one an undecided
+                 probe or the first ``gone'' of a pair gives too
   :UNPLUGGED     the connector went away, so the screen was given back and the card kept
   :REPLUGGED     a screen is back: this output has one again
-  :REPROGRAMMED  the connector stayed but what it offers changed, and the screen was
-                 programmed again -- a different monitor on the same cable is this
+  :REPROGRAMMED  a different monitor, or another socket: the screen was programmed again
   :FAILED        there was a screen to take and the card refused it; the state is left
                  for the next poll, which asks again
-  :NO-CARD       no descriptor this poll may use (the seat is disabled, or a cable is
-                 out and the card is held waiting for it)
+  :NO-CARD       no descriptor this poll may use: the seat is disabled (a VT switch),
+                 or a previous attempt failed and left nothing open
+
+Two of those answers are about patience rather than about the card.  A status of
+:UNKNOWN is a probe the kernel has started and not finished -- every VT switch back
+starts one -- so it is not news at all.  A connector that answers ``gone'' gives the
+screen back only on the second poll in a row that says so: a probe whose EDID read failed
+answers disconnected and the kernel's next one answers connected, which is the same
+question being answered twice, and a screen that blinked black for it is a defect a
+person sees and cannot explain.  The grace is one poll, so a cable that really went is
+still noticed within two seconds.
 
 The caller owns the clock: this is one question, not a loop.  The comparison is
 against what the card said when the screen was last programmed, so an unchanged
@@ -564,7 +610,7 @@ answer touches nothing but a read of the connector list."
              (handler-case
                  (progn (enable-vt-output output :quiet-p t)
                         (and (vt-output-screen-p output) t))
-               (error () nil))))
+               (error (condition) (vt-note-reprogram-failure output condition)))))
     (if (null (vt-output-device output))
         ;; No descriptor: either the seat is disabled (a VT switch; its enable hook
         ;; will take the screen back), or a previous attempt failed and left nothing
@@ -579,23 +625,62 @@ answer touches nothing but a read of the connector list."
                (remembered (vt-output-connector-key output))
                (screen (vt-output-screen-p output)))
           (cond
-            ((equal key remembered) :unchanged)
-            ((null connector)
-             (setf (vt-output-connector-key output) nil)
-             (if screen
-                 (progn (incf (vt-output-hotplug-count output))
-                        (blank-vt-output output)
-                        :unplugged)
-                 :no-card))
-            ((null screen)
-             (incf (vt-output-hotplug-count output))
-             (adopt-vt-connector output connector)
-             (if (attempt-enable) :replugged :failed))
+            ;; Undecided is not a cable leaving: a probe in flight answers :unknown for as
+            ;; long as it runs, and a screen that is showing a picture must not be given
+            ;; back for a question the card has not answered yet (D239).
+            ((and connector (eq :unknown (drm:drm-connector-status connector)))
+             :unchanged)
+            ;; Nor is the first ``gone'' a cable leaving.  A probe whose EDID read failed
+            ;; answers disconnected and the kernel's next probe answers connected, and a
+            ;; VT switch back is exactly when that happens -- so the screen is kept for one
+            ;; poll and given back only when the answer is the same twice (D239).
+            ((or (null connector) (not (drm:drm-connector-connected-p connector)))
+             (cond
+               ((and screen (< (incf (vt-output-missing-polls output)) 2)) :unchanged)
+               (screen
+                (setf (vt-output-connector-key output) nil)
+                (incf (vt-output-hotplug-count output))
+                (blank-vt-output output)
+                :unplugged)
+               ;; Given back already and still out: nothing to do, and nothing to say.
+               (t :unchanged)))
             (t
-             (incf (vt-output-hotplug-count output))
-             (adopt-vt-connector output connector)
-             (blank-vt-output output)
-             (if (attempt-enable) :reprogrammed :failed)))))))
+             ;; The connector is there, so the next poll starts the grace again, and what
+             ;; changed -- if anything did -- is a question about the mode.
+             (setf (vt-output-missing-polls output) 0)
+             (cond
+               ((equal key remembered)
+                ;; The card says what it said when the screen was programmed: the usual
+                ;; answer, and the whole cost of a poll.
+                :unchanged)
+               ((null screen)
+                (incf (vt-output-hotplug-count output))
+                (adopt-vt-connector output connector)
+                (if (attempt-enable) :replugged :failed))
+               (t
+                ;; A changed key asks one question, and it is not "did the card say
+                ;; something different": it is "can this screen stay as it is".  The
+                ;; kernel re-probes a connector on the way back from every VT switch, and
+                ;; a probe rewrites the list it reports -- a mode it now calls preferred, a
+                ;; refresh derived again, a mode added or dropped -- so the key changes
+                ;; with the same monitor in the same socket.  Programming the CRTC again
+                ;; for that is a black frame in the middle of a working session.  Adopting
+                ;; the connector forgets the remembered mode when the socket is another
+                ;; one, and REVALIDATE-VT-SCREEN forgets it when the monitor no longer
+                ;; offers it; only one of those two is a reason to program it again.
+                (adopt-vt-connector output connector)
+                (revalidate-vt-screen output (vt-output-device output))
+                (if (null (vt-output-mode output))
+                    (progn
+                      (incf (vt-output-hotplug-count output))
+                      (blank-vt-output output)
+                      (if (attempt-enable) :reprogrammed :failed))
+                    (progn
+                      ;; The screen is ours and its mode is still on offer: what the card
+                      ;; says now is what the next poll compares against, and nothing moves.
+                      (setf (vt-output-connector-key output)
+                            (drm:drm-connector-hotplug-key connector))
+                      :unchanged))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Resume
@@ -1743,10 +1828,17 @@ different picture from the frame would be a pointer that changes when the plane 
                      (values nil)))))
       ((headless:compositor-cursor-visible-p compositor)
        (let ((cursor (scene:scene-cursor scene)))
-         (values :octets (scene:image-node-octets cursor)
-                 (scene:node-width cursor) (scene:node-height cursor)
-                 1 (scene:scene-cursor-image-hotspot-x scene)
-                 (scene:scene-cursor-image-hotspot-y scene))))
+         ;; The layout box is what the pointer appears as; the picture's own pixels are
+         ;; what the plane has to read.  They differ on a fractional output with a themed
+         ;; cursor -- a 24-pixel picture in a 16-pixel box -- and handing the plane the
+         ;; box for both would read the image with the wrong stride.
+         (multiple-value-bind (source-width source-height)
+             (scene:image-node-source-size cursor)
+           (values :octets (scene:image-node-octets cursor)
+                   (scene:node-width cursor) (scene:node-height cursor)
+                   1 (scene:scene-cursor-image-hotspot-x scene)
+                   (scene:scene-cursor-image-hotspot-y scene)
+                   source-width source-height))))
       (t (values nil)))))
 
 (defun vt-output-cursor-mover (output compositor)
@@ -1808,7 +1900,8 @@ call would cons per motion (docs/memory-and-rendering.md §11)."
       (t
        (let ((scale (headless:compositor-scale compositor))
              (cursor (scene:scene-cursor (headless:compositor-scene compositor))))
-         (multiple-value-bind (kind first second third fourth fifth sixth seventh)
+         (multiple-value-bind (kind first second third fourth fifth sixth seventh
+                               eighth)
              (vt-cursor-image compositor)
            (labels
                ((painted-once (line &rest arguments)
@@ -1818,18 +1911,19 @@ call would cons per motion (docs/memory-and-rendering.md §11)."
                   (unless (vt-output-cursor-explained-p output)
                     (setf (vt-output-cursor-explained-p output) t)
                     (apply #'srv:log-message :info line arguments)))
-                (place (image-width image-height buffer-scale hotspot-x hotspot-y upload)
-                  ;; IMAGE-WIDTH x IMAGE-HEIGHT are the image's own pixels.  The picture
-                  ;; is the smallest whole buffer this plane takes that holds the size
-                  ;; the pointer must *appear* at, and UPLOAD fills it -- scaled when
-                  ;; the two differ, direct when they do not.
-                  (unless (drm:drm-cursor-buffer-fits-p scanout image-width image-height)
+                (place (box-width box-height buffer-scale hotspot-x hotspot-y upload)
+                  ;; BOX-WIDTH x BOX-HEIGHT are the picture's layout box: the size the
+                  ;; pointer must *appear* at is that box times the output scale.  The
+                  ;; picture is the smallest whole buffer this plane takes that holds
+                  ;; it, and UPLOAD fills it -- scaled when the image's own pixels
+                  ;; differ from that size, direct when they do not.
+                  (unless (drm:drm-cursor-buffer-fits-p scanout box-width box-height)
                     (return-from vt-output-cursor-plane-update :scene))
                   (multiple-value-bind (device-x device-y device-width device-height)
                       (drm:drm-cursor-plane-rect (scene:node-x cursor)
                                                  (scene:node-y cursor)
                                                  hotspot-x hotspot-y
-                                                 image-width image-height
+                                                 box-width box-height
                                                  :scale scale
                                                  :buffer-scale buffer-scale)
                     (let ((picture (drm:drm-cursor-picture-size scanout
@@ -1865,16 +1959,19 @@ call would cons per motion (docs/memory-and-rendering.md §11)."
                                (drm:drm-scanout-upload-cursor
                                 scanout scratch device-width device-height))))))
                (:octets
-                ;; first = octets, second/third = width/height, fourth = scale,
-                ;; fifth/sixth = the image's hotspot (the middle of a resize arrow).
+                ;; first = octets, second/third = the layout box, fourth = scale,
+                ;; fifth/sixth = the image's hotspot (the middle of a resize arrow),
+                ;; seventh/eighth = the picture's own pixel size.  A themed picture on a
+                ;; fractional output has more pixels than its box, so the two sizes are
+                ;; not the same and the copy is direct only when they are.
                 (place second third fourth fifth sixth
                        (lambda (device-width device-height)
-                         (if (and (= device-width second) (= device-height third))
-                             (drm:drm-scanout-upload-cursor scanout first second third)
+                         (if (and (= device-width seventh) (= device-height eighth))
+                             (drm:drm-scanout-upload-cursor scanout first seventh eighth)
                              (let ((scratch (vt-cursor-scratch output
                                                                device-width device-height)))
                                (pix:scale-premultiplied-bitmap
-                                first second third scratch device-width device-height)
+                                first seventh eighth scratch device-width device-height)
                                (drm:drm-scanout-upload-cursor
                                 scanout scratch device-width device-height))))))
                (:dmabuf

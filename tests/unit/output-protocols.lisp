@@ -337,6 +337,34 @@ The event's reader is consumed, and the width precedes the height on the wire."
                    "a scale-2 output is 240/120")))
         (ffi:close-fd socket)))))
 
+(deftest a-fractional-output-announces-a-whole-scale-and-its-real-mode
+  ;; wl_output.scale is an integer argument and wp_fractional_scale_v1 is 120ths, so a
+  ;; 3/2 output answers both questions and they are not the same number: a client that
+  ;; cannot draw fractionally hears 2 (the ceiling, so its buffer is downsampled and
+  ;; stays sharp rather than being upscaled from 1) and a client that can hears 180.
+  ;; The mode is the hardware size, 800x600 layout by 1200x900 device pixels.
+  (with-output-compositor (compositor :width 800 :height 600 :scale 3/2)
+    (let* ((display (cf:compositor-display compositor))
+           (socket (raw-connect display)))
+      (unwind-protect
+           (let* ((events (bind-outputs display socket))
+                  (mode (first (messages-on events 34 1)))
+                  (scale (first (messages-on events 34 3))))
+             (ok mode "the mode arrived")
+             (let ((reader (third mode)))
+               (wire:read-uint reader)    ; the mode's flags word
+               (ok (equal (list (wire:read-uint reader) (wire:read-uint reader))
+                          '(1200 900))
+                   "the mode is the layout size times 3/2"))
+             (ok (= 2 (wire:read-uint (third scale)))
+                 "wl_output.scale is the ceiling of 3/2")
+             (create-fractional-scale display socket)
+             (let ((event (first (messages-on (read-events socket) 41 0))))
+               (ok event "preferred_scale arrived")
+               (ok (= 180 (wire:read-uint (third event)))
+                   "a 3/2 output is 180/120")))
+        (ffi:close-fd socket)))))
+
 (deftest a-second-fractional-scale-object-for-one-surface-is-refused
   (with-output-compositor (compositor)
     (let* ((display (cf:compositor-display compositor))

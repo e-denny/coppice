@@ -258,13 +258,31 @@ Four things are worth knowing about it.
   descriptor is the only way to ask whether it came back; `render-frame` already answers NIL with
   no target, so the desktop keeps running and draws nothing. The cable returning programs the
   connector again -- with the new monitor's own mode, if it is a different one -- and the
-  compositor is resized to it. A connector named on the command line is waited for; one the card
+  compositor is resized to it in *layout* coordinates: the mode is device pixels, so the
+  compositor divides by the output's scale (`LAYOUT-SIZE-FOR-MODE`), which is the
+  arithmetic a session's first screen and a scale being set already use (D235). A connector
+  named on the command line is waited for; one the card
   chose follows whatever is connected now. `cl-tinywl --drm` pumps this once a second from its own
   loop, because the compositor owns the clock (D59).
 * **The seat closes what the seat opened.** Giving a descriptor back is
   `close-session-device`, and the DRM device is told its number is gone rather than closing it a
   second time: after a disable the provider already closed it, and a second `close(2)` on a
   reused number would close somebody else's file.
+* **A re-probe is not a cable change.** The kernel re-probes a connector on the way back from
+  every VT switch, and a probe lies three ways: it answers `:unknown` while it runs, it answers
+  `disconnected` when its first EDID read fails and `connected` on the retry, and it rewrites
+  the mode list it reports -- which changes the hotplug key. Acting on any of those tears a
+  working screen down, so `pump-vt-hotplug` is patient (D239): `:unknown` is not news at all,
+  the screen is given back only on the second consecutive poll that says the connector is gone,
+  and a changed key programs the CRTC again only when the mode the screen is showing is no
+  longer on offer (or the card moved an automatic screen to another socket). A cable pulled on
+  purpose is still noticed within two seconds.
+* **A screen programmed again holds black.** A re-program is the one time the CRTC holds
+  nothing but the black its mode was set with, so the compositor requests the frame rather than
+  waiting for a layout to move; a card that refuses the re-program is remembered on the output
+  and logged once per reason (`vt-note-reprogram-failure`), because the poll retries every
+  second and a dark screen with a silent log is not a report. A hook on the seat's availability
+  that fails is logged too -- that is the same moment failing one layer up (D238).
 * **One card, several connectors.** A seat grants DRM master to one descriptor per activation,
   so a session that drives more than one connector opens the card once and every further screen
   borrows that descriptor (`open-vt-output :share`): a sharing screen never opens or closes the
@@ -380,6 +398,14 @@ grabbed, and the compositor that already reads those nodes keeps its keys. The g
 of the two worlds it is in, and skips the device part with that sentence when the group is not
 in the process's effective set.
 
+A driver created with `:session` is parked across the seat's disables and resumed after its
+enables by `start-input` itself (D238). That wiring cannot be the compositor's: a VT switch
+closes every descriptor the seat handed out *before* any hook runs, so a driver that is not
+suspended across the moment holds descriptors the kernel has already closed -- libinput keeps
+them in its event loop, nothing reopens them, and the pointer and the keyboard are dead for
+the rest of the session. With the pair wired, a switch back is one disable and one enable, and
+the devices libinput loses through `close_restricted` come back through `open_restricted`.
+
 Contracts:
 
 - A backend only ever *reports*; it never calls into the scene, seat or shell. A compositor
@@ -404,7 +430,8 @@ better than magic, so the default is a flag, and autocreate is a convenience wra
   ((backend :reader backend)
    (width 0 :accessor width) (height 0 :accessor height)
    (physical-width-mm …) (physical-height-mm …)
-   (mode …) (scale 1 :accessor scale) (transform :normal :accessor transform)
+   (mode …) (scale 1 :accessor scale)   ; device px per layout px, any positive ratio
+   (transform :normal :accessor transform)
    (enabled-p t) (adaptive-sync-p nil)
    (damage :initform (make-region) :reader damage)
    (frame-clock …)                 ; vblank or timer driven
@@ -474,6 +501,18 @@ node has a position in its parent's space, a visibility flag and a parent.
   contains; the frame's damage is diffed against the list *that output* drew last.  The
   alternative -- a scene per output -- would put an output parameter on every position, policy
   and hit test, so it was not taken.
+- **The scale may be fractional** (D235).  It is a positive ratio, not an integer:
+  3/2 on a 3840x2160 panel is a 2560x1440 layout.  `scene-draw-list` multiplies each
+  coordinate by it and rounds, which is the rule wlroots' scene uses, so adjacent rectangles
+  share an edge; a device size that the ratio does not make whole (`round` of the layout
+  size times the scale) is rounded once, in `output-device-width`.  Clients hear two answers
+  from the same number: `wl_output.scale` is its ceiling -- 2 for 3/2 -- so a client that
+  cannot draw fractionally renders at 2x and is sampled down, and `surface-preferred-scale`
+  is `round(120 * scale)` = 180.  An item whose draw ratio is not whole is composited
+  bilinearly (`scale-filter`), because nearest-neighbour at a fractional ratio drops rows;
+  a whole ratio stays a pixel copy.  A nested session is the exception: its parent's
+  `wl_surface` carries an integer buffer scale, so `START` rounds the requested `--scale`
+  and says so in the log.
 - **Coordinates**: a node's position is in its parent's space, which is layout space: the
   target's pixels are layout times the output's scale, and the conversion happens once per
   frame in `scene-draw-list`. A node's width is the *layout* size of its
@@ -620,8 +659,11 @@ node has a position in its parent's space, a visibility flag and a parent.
   draws as `?`. `cf.text` is the other path: Pango lays out and shapes a plain string,
   PangoCairo rasterises it into an ARGB32 cairo image, and the scene composites that image
   like any image node. It renders at the output's resolution (a scale-2 title is shaped at
-  192 dpi, so it is sharp rather than resampled), ellipsises at a maximum width instead of
-  wrapping, and caches on (text, font, colour, scale, maximum width). Titles and tab strips
+  192 dpi, and a 3/2 one at 144 dpi, so it is sharp rather than resampled), ellipsises at a
+  maximum width instead of wrapping, and caches on (text, font, colour, scale, maximum
+  width).  The bitmap fallback has whole-pixel cells, so at a fractional scale it is
+  rasterised at the next whole scale and drawn smaller by the scene, with the same bilinear
+  filter. Titles and tab strips
   use `cf.text` when it is available; the 5x7 font remains the fallback when Pango is
   missing, and the headless tests bind *PANGO-ENABLED* off so their pixels are the bitmap's
   and do not depend on the host's fonts.
@@ -761,9 +803,13 @@ focus stack, cursor shapes and touch are still ahead.*
   the seam a backend calls; the headless backend wraps them as `cf:inject-*` so a test can type
   at a real client, and `cf.backend.libinput` calls the same four functions from real events
   (D56).
-- **Version**: `wl_seat` is offered at 4 (D27), so `wl_pointer.frame` (v5), `wl_seat.release`
-  (v5), `axis_source` (v6) and high-resolution scroll (v8) are unavailable, and a client that
-  asks for one is told `invalid_method`.
+- **Version**: `wl_seat` is offered at 5 (D27, D237).  Version 5's `wl_pointer.frame`,
+  `axis_source`, `axis_stop`, `axis_discrete` and `wl_seat.release` are implemented; the
+  seat sends a frame after every pointer event group, and SEND-EVENT's version gate skips
+  it for a v4 client, so an older client sees exactly what it saw before.  The frame is
+  not decoration: kitty's GLFW accumulates a scroll until the frame arrives, so a v4 seat
+  left its wheel with no effect (D237).  High-resolution scroll's `axis_value120` (v8) and
+  the "repeated" key state (v10) are not implemented, which is why the ceiling is still 5.
 - **Flushing**: the display's `run-once` flushes every client at the end of each cycle, because
   input is produced outside any client's readable event (D27).
 - **Cursor**: v0 draws a built-in 16x16 arrow (`cf.scene:make-cursor-image`) as the scene's
@@ -902,7 +948,10 @@ drawn is answered even if another window covers it.
 describes an output's logical rectangle and name; the state is kept on the `wl_output`
 resource and a resize updates it, with v3 ending in `wl_output.done` and v1/v2 in their
 own done.  `fractional-scale` answers each surface's preferred density in 120ths through
-`surface-preferred-scale`, sent once at creation and again on a change.  `viewporter`
+`surface-preferred-scale`, sent once at creation and again on a change.  The output
+itself may now be fractional (D235): `wl_output.scale` is its ceiling and the 120ths
+answer is the real value, so a 3/2 output tells a 1x-only client 2 and a fractional-scale
+client 180.  `viewporter`
 double-buffers a source rectangle and a destination size on the surface; a fractional
 source without a destination is `bad_size`, a source outside the buffer is
 `out_of_buffer`, and the scene applies the result as a destination size.  A cropped item

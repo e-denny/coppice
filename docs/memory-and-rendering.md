@@ -361,9 +361,11 @@ Notes that matter for correctness and speed:
 - `PIXMAN_OP_SRC` for the first opaque surface into a cleared target, `PIXMAN_OP_OVER`
   otherwise. Choosing `OVER` everywhere is measurably slower and occasionally wrong with
   opaque formats.
-- Scaling: `pixman_image_set_transform` + `pixman_image_set_filter` (bilinear) for
-  fractional scale and for clients that drew at a different buffer scale. Nearest for
-  integer scales — it is both faster and sharper.
+- Scaling: `pixman_image_set_transform` + `pixman_image_set_filter`. Which filter is the
+  scene's decision (`scale-filter`), not the renderer's: nearest when the output scale is a
+  whole number, bilinear when it is fractional. A whole ratio is a pixel copy and stays
+  sharp; 2x down to 3/2 has no shared pixel grid, and nearest there drops or duplicates
+  rows.
 - Rotated outputs: composite into an intermediate target in output-local space, then
   transform once into the scanout buffer. Per-surface rotation is a slow path and is not
   implemented.

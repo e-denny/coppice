@@ -796,15 +796,17 @@ of zero."
                            width height x y argb)))
 
 (defmethod composite-bitmap ((target pixman-target) octets width height &key (x 0) (y 0)
-                                                                         dest-width dest-height)
+                                                                         dest-width dest-height
+                                                                         (filter :nearest))
   "Draw premultiplied ARGB8888 OCTETS of WIDTH x HEIGHT over TARGET at X, Y.
 
 OCTETS is a Lisp octet vector, pinned for the duration of the call so pixman
 never reads a moved vector.  X and Y are the destination's top-left corner and
 default to 0.  DEST-WIDTH and DEST-HEIGHT scale the bitmap, both defaulting to its
 own size; the cursor is 16x16 pixels and an output at scale 2 draws it 32x32,
-nearest-neighbour so it stays an arrow.  Returns true when it drew, and NIL for a
-degenerate size or a refused pixman image.
+nearest-neighbour so it stays an arrow.  FILTER is :NEAREST or :BILINEAR; the
+scene picks bilinear for a fractional ratio, where nearest would leave a comb.
+Returns true when it drew, and NIL for a degenerate size or a refused pixman image.
 
 OVER rather than SRC: a bitmap has transparent pixels and what lies underneath
 must survive them, which is exactly what the cursor needs."
@@ -818,7 +820,9 @@ must survive them, which is exactly what the cursor needs."
         (unwind-protect
              (progn
                (unless (and (= draw-width width) (= draw-height height))
-                 (%set-image-transform image width height draw-width draw-height 0))
+                 (%set-image-transform image width height draw-width draw-height 0)
+                 (unless (eq filter :nearest)
+                   (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
                (%composite32 +op-over+ image (cffi:null-pointer) (target-image target)
                              0 0 0 0 x y draw-width draw-height)
                t)

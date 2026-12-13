@@ -883,13 +883,17 @@ case, so the ratio between them and the buffer is the client's buffer scale.
 TRANSFORM is a wl_output.transform value and FILTER is :NEAREST or :BILINEAR.
 Returns true when it drew, and NIL for a buffer format the renderer cannot draw."))
 
-(defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height)
+(defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height
+                                                     filter)
   (:documentation
    "Draw premultiplied ARGB8888 OCTETS over TARGET at X, Y.
 
 The bitmap is composited OVER rather than copied with SRC, because it has transparent
 pixels and what lies underneath must survive them; that is what a cursor needs.
 WIDTH and HEIGHT are the bitmap's own size, and DEST-WIDTH and DEST-HEIGHT scale it.
+FILTER is :NEAREST (the default) or :BILINEAR: a whole-number ratio is a pixel copy,
+and a fractional one -- a 16-pixel arrow drawn into 24 on a 3/2 output, or the bitmap
+font rastered at 2x and shown at 1.5x -- needs interpolation to stay even.
 Returns true when it drew."))
 
 (defgeneric renderer-begin-pass (renderer)
