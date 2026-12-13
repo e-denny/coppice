@@ -46,22 +46,33 @@ one Rove suite:
 
 ```
 ./scripts/run-tests.sh                      # everything; exit status is the verdict
-TEST_VERBOSE=1 ./scripts/run-tests.sh       # every assertion and its form
+./scripts/run-tests.sh screencopy           # the suites whose names contain that word
+./scripts/run-tests.sh buffer server        # any suite matching any word, in run order
+./scripts/run-tests.sh --list               # the suite names, one per line
+TEST_VERBOSE=1 ./scripts/run-tests.sh wire  # every assertion and its form
 (wayland.test.runner:run-all)               # same from a REPL (:style :spec lists assertions)
+(wayland.test.runner:run-all :suites '(wayland.test.wire wayland.test.io))
 (rove:run-suite 'wayland.test.wire)         # one file
 (rove:run-test 'wayland.test.wire::header-only)
 ```
+
+A word is a case-insensitive substring of a suite's package name, so `buffer` runs
+`wayland.test.damage-buffer` and `wayland.test.buffer-lifetime`, and a word that names
+nothing fails the run instead of passing it. The full suite is thousands of tests and takes
+minutes; name the suites a change touches while working, and keep the whole run for the last
+check before a commit that claims to be green.
 
 `asdf:test-system "cl-wayland-tests"` works too, for anyone who prefers to drive it from
 ASDF. Assertions are Rove's own: `(ok FORM "description")` for a predicate, and
 `(ok (signals FORM 'condition-type))` for an expected error; a failure prints the test name,
 the assertion, its source location and the arguments' values.
 
-The scripts go through `wayland.test.runner`, which names the twenty suites instead of letting
-Rove find them from the system. Rove's lookup maps each fasl back to its source, which only
-holds when the fasl is in ASDF's user cache; a build with a different output translation (a
-cold-cache check, a packager) would otherwise run zero suites and report success. The runner
-also fails when a named suite is missing or empty, so "green" always means 540 tests ran.
+The scripts go through `wayland.test.runner`, which names the forty-three suites instead of
+letting Rove find them from the system. Rove's lookup maps each fasl back to its source, which
+only holds when the fasl is in ASDF's user cache; a build with a different output translation
+(a cold-cache check, a packager) would otherwise run zero suites and report success. The runner
+also fails when a named suite is missing or empty, so "green" always means the whole suite --
+1,286 tests at the time of writing -- ran.
 
 `wayland.test.data-device` is the newest suite and the reason it exists is worth a sentence:
 GDK binds `wl_seat` only after it has seen `wl_compositor` **and** `wl_data_device_manager`

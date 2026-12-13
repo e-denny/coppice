@@ -4,6 +4,17 @@
 #
 # Run the test suite (Rove) from a clean image.  Exit status is the verdict, so
 # `make check` and CI see a failing assertion as a failing command.
+#
+#   ./scripts/run-tests.sh                     every suite, which is the verdict
+#   ./scripts/run-tests.sh screencopy          the suites whose names contain that word
+#   ./scripts/run-tests.sh buffer server       any suite matching any word, in run order
+#   ./scripts/run-tests.sh --list              the suite names, one per line
+#   TEST_VERBOSE=1 ./scripts/run-tests.sh wire every assertion instead of dots
+#
+# A word is a case-insensitive substring of the suite's package name, and a word that
+# matches nothing fails the run rather than passing it, so a typo cannot read as green.
+# The full suite takes minutes; name the suites you touched while working and leave the
+# whole run for the last check.
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -23,4 +34,5 @@ exec sbcl --dynamic-space-size "${CL_WAYLAND_TEST_HEAP_MB:-4096}" \
   "${sbcl_evals[@]}" \
   --eval '(asdf:load-system "cl-wayland-tests")' \
   ${color_eval:+--eval "$color_eval"} \
-  --eval '(wayland.test.runner:main)'
+  --eval '(wayland.test.runner:main)' \
+  -- "$@"

@@ -24,6 +24,8 @@
   (:documentation
    "Runs every test suite in cl-wayland-tests and reports one verdict.")
   (:export #:run-all
+           #:select-suites
+           #:list-suites
            #:main
            #:+suites+))
 
@@ -93,18 +95,70 @@ failed and nothing about which."
               (length (rove:failed-tests *stats*))
               (length (rove:pending-tests *stats*))))))
 
-(defun run-all (&key (stream *standard-output*) (style :spec))
-  "Run every suite in +SUITES+ and report a single verdict on STREAM.
+;;; ---------------------------------------------------------------------------
+;;; Selecting suites
+;;;
+;;; A full run is thousands of tests and takes minutes; while one file is being
+;;; changed, a pattern for its suite is the difference between a check and a wait.
+;;; A pattern is a case-insensitive substring of the package name, so "screencopy",
+;;; "buffer" and "wayland.test.server" all do what they read like.  A pattern that
+;;; names nothing is a failure: a run of zero suites must never look green.
+;;; ---------------------------------------------------------------------------
 
-STREAM receives the summary line, one line per problem, and the final PASSED or
-FAILED word; STYLE names the reporter given to each suite.  Returns true when every
-suite was found, held tests and passed."
+(defun suite-name (suite)
+  "The package name of SUITE as a lowercase string, which is what a pattern spells."
+  (string-downcase (symbol-name suite)))
+
+(defun suite-arguments ()
+  "The arguments a script passed after `--`, or NIL.
+
+SBCL leaves a program's own arguments after the `--` that ends its option list, and
+UIOP:COMMAND-LINE-ARGUMENTS hands back the whole command line -- the --eval forms and
+--non-interactive included.  Everything before that marker is SBCL's, not a suite
+pattern; a bare (RUN-ALL) from ASDF's test-op has no marker at all and so asks for
+every suite."
+  (cdr (member "--" (uiop:command-line-arguments) :test #'string=)))
+
+(defun select-suites (patterns &key (suites +suites+))
+  "Return the suites in SUITES that PATTERNS name, and the patterns that named none.
+
+Each pattern is a case-insensitive substring of a suite's package name.  The matched
+suites come back in the order SUITES holds them, so a subset reads in the same order
+as the full run; the unmatched patterns come back as they arrived, for the caller to
+refuse.  Two patterns that both name one suite run it once."
+  (let* ((needles (mapcar #'string-downcase patterns))
+         (hit-p (lambda (suite)
+                  (some (lambda (needle) (search needle (suite-name suite))) needles))))
+    (values (remove-if-not hit-p suites)
+            (remove-if (lambda (pattern)
+                         (some (lambda (suite)
+                                 (search (string-downcase pattern) (suite-name suite)))
+                               suites))
+                       patterns))))
+
+(defun list-suites (&optional (stream *standard-output*))
+  "Print one line per suite in +SUITES+ and return how many there are."
+  (dolist (name +suites+)
+    (format stream "~A~%" (suite-name name)))
+  (length +suites+))
+
+(defun run-all (&key (stream *standard-output*) (style :spec) (suites +suites+))
+  "Run SUITES and report a single verdict on STREAM.
+
+SUITES is the list of suite packages to run and defaults to all of +SUITES+.  STREAM
+receives the summary line, one line per problem, and the final PASSED or FAILED word;
+STYLE names the reporter given each suite.  Returns true when every suite asked for
+was found, held tests and passed.  An empty list is a failure, not a green run of
+nothing."
+  (when (null suites)
+    (format stream "~&no suite was selected, so nothing was run~%")
+    (return-from run-all nil))
   (let ((all-passed t)
         (problems '())
         (tests 0)
         (failed 0)
         (pending 0))
-    (dolist (name +suites+)
+    (dolist (name suites)
       (let ((suite (rove:find-suite name)))
         (cond
           ((null suite)
@@ -123,7 +177,7 @@ suite was found, held tests and passed."
              (incf failed suite-failed)
              (incf pending suite-pending))))))
     (format stream "~&~D suite~:P, ~D test~:P, ~D failed, ~D skipped~%"
-            (length +suites+) tests failed pending)
+            (length suites) tests failed pending)
     (dolist (problem (reverse problems))
       (format stream "  ~A~%" problem))
     (let ((ok (and all-passed (null problems))))
@@ -131,10 +185,29 @@ suite was found, held tests and passed."
       ok)))
 
 (defun main ()
-  "Entry point for scripts: run everything and exit with the verdict.
+  "Entry point for scripts: run the suites named on the command line, or everything.
 
 The exit status is 0 on success and 1 otherwise, which is what a script or a build
-step reads.  The compact reporter is right for logs; TEST_VERBOSE=1 asks for every
+step reads.  Arguments after `--` are suite patterns (see SELECT-SUITES); with none,
+every suite runs, which is the verdict that matters.  `--list` prints the suite names
+instead.  The compact reporter is right for logs; TEST_VERBOSE=1 asks for every
 assertion and its form, which is what a failure read in a terminal needs."
-  (uiop:quit (if (run-all :style (if (uiop:getenv "TEST_VERBOSE") :spec :dot))
-                 0 1)))
+  (let ((arguments (suite-arguments))
+        (style (if (uiop:getenv "TEST_VERBOSE") :spec :dot)))
+    (cond
+      ((member "--list" arguments :test #'string=)
+       (list-suites)
+       (uiop:quit 0))
+      ((null arguments)
+       (uiop:quit (if (run-all :style style) 0 1)))
+      (t
+       (multiple-value-bind (suites unmatched) (select-suites arguments)
+         (when unmatched
+           (format *error-output* "~&no suite matches ~{~S~^, ~}; the suites are:~%"
+                   unmatched)
+           (let ((*standard-output* *error-output*))
+             (list-suites))
+           (uiop:quit 1))
+         (format *standard-output* "~&~D of ~D suites selected: ~{~A~^, ~}~%"
+                 (length suites) (length +suites+) (mapcar #'suite-name suites))
+         (uiop:quit (if (run-all :suites suites :style style) 0 1)))))))

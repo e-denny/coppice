@@ -389,8 +389,12 @@ opcode and signature from `wayland-scanner`.
 ```
 make check     # test suite, 10k fuzz cases, every system loads, purity, wayland-info
 ./scripts/gate.sh                       # every gate clause, phases 0-3
+./scripts/run-tests.sh screencopy       # just the suites a change touches (see --list)
 TEST_VERBOSE=1 ./scripts/run-tests.sh   # list every assertion instead of dots
 ```
+
+The suite word is a case-insensitive substring of a suite's name; the whole run is the last
+check, not the first one.
 
 Each probe also runs alone: `scripts/run-tests.sh`, `scripts/check-loads.sh`,
 `scripts/purity-check.sh`, `scripts/wayland-info-server.sh` (a real client against our
