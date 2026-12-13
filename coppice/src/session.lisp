@@ -33,6 +33,12 @@
    (connector-poll-at :initform nil :accessor session-connector-poll-at)
    (seat :initarg :seat :initform nil :reader session-seat)
    (input :initarg :input :initform nil :reader session-input)
+   ;; When a cycle last finished, on the monotonic clock, and the guard that watches it
+   ;; ("The stall guard" below).  The beat is the loop's own answer to "are you alive?",
+   ;; and it is the only state the guard shares with the thread it watches.
+   (beat :initform nil :accessor session-beat)
+   (stall-guard :initform nil :accessor session-stall-guard)
+   (guard-stop :initform nil :accessor session-guard-stop)
    ;; The opt-in eval socket (docs/config-and-control.md §2.2), or NIL.  It belongs to
    ;; the session rather than the compositor because it is a thing the session opened and
    ;; must give back, like a seat or a parent connection.
@@ -122,6 +128,125 @@ NAME."
             (srv:log-message :warn "session: ~A was not told about ~A: ~A"
                              (first command) name condition)))))
     name))
+
+;;; ---------------------------------------------------------------------------
+;;; The stall guard
+;;; ---------------------------------------------------------------------------
+;;
+;; libinput grabs every device it opens, and that grab is exclusive in the kernel's
+;; input core rather than at the tty: `evdev_grab' calls `input_grab_device', and from
+;; then on `input_pass_values' delivers events only to the grabbing handle.  The
+;; console's own keys -- Ctrl+Alt+F1..F12, Ctrl+Alt+Del as logind would see it, Magic
+;; SysRq -- are the kernel's, so while a session runs the kernel never sees them, and
+;; the chord that gives the console back is INSTALL-VT-BINDINGS above: a userspace
+;; binding in the reactor, which is how niri, sway and umbriel do it too.
+;;
+;; The reactor is one thread, so a cycle that wedges takes the escape hatch with it, and
+;; what is left is a keyboard grabbed by a process that has stopped listening, on a VT
+;; that cannot be left by any key that reaches either the compositor or the kernel.  On
+;; this machine that ended in a power cycle.  There is nothing to copy from the
+;; compositors above -- they have the same shape -- so the release has to stop depending
+;; on the loop, and a thread is the thing that runs when a loop does not.
+;;
+;; The release *is* the process's death.  The kernel closes the grabbed descriptors with
+;; it, the input core drops the grab, and Ctrl+Alt+F1 answers the kernel again; the
+;; screen keeps the last frame until the console is next entered, which a keypress
+;; does.  The exit is deliberately abrupt, because unwinding a stack that is stuck is
+;; the one thing that must not be attempted from here.  What this does *not* cover is a
+;; wedged runtime: SBCL's GC is stop-the-world, so a heap that deadlocks takes this
+;; thread down with the loop, and that case belongs to a launcher's watchdog rather than
+;; to the compositor.
+
+(defparameter *stall-seconds* 10
+  "How long a session's loop may go without finishing a cycle before the guard ends the
+process, in seconds.
+
+Long enough that a slow frame, a layout over many windows or one evaluation carried out
+in a cycle is not mistaken for a hang, and short enough that nobody stands pressing keys
+at a dead screen.  It is a limit on being trapped, not on being slow, so it is measured
+from the end of one cycle to the end of the next: a cycle that starts and never returns
+is exactly what it is waiting to see.")
+
+(defun note-cycle (session)
+  "Record that SESSION has made progress, and return the timestamp.
+
+ADVANCE calls it once per iteration, after everything that iteration does, so the beat
+is the loop's own word that it came back.  START calls it too, at the end of the steps
+between taking the keyboard and running the loop (the configuration file is the
+unbounded one), because a session whose startup is still working has not stalled.  The
+time is the monotonic clock, so a clock step can neither make a healthy loop look
+stalled nor a stalled one look alive."
+  (setf (session-beat session) (ffi:monotonic-seconds)))
+
+(defun report-stall (seconds)
+  "Say that the loop has been in one cycle for SECONDS, and what happens next.
+
+One line, written before the process ends: it is the only account of what a session that
+vanished was doing, and the number is what tells a wedged frame from a wedged callback."
+  (srv:log-message
+   :error
+   (concatenate
+    'string
+    "session: no cycle finished for ~,1Fs, so the keyboard is still grabbed and this "
+    "VT cannot be left; ending the process, which is what gives the keyboard back")
+   seconds))
+
+(defun start-stall-guard (session &key (seconds *stall-seconds*) (on-stall nil))
+  "Watch SESSION's heartbeat and act when the loop stops, and return the guard thread.
+
+ON-STALL, when given, is called once with (SESSION SECONDS) instead of the default
+action, which is a log line followed by `(SB-EXT:EXIT :code 70 :abort t)`.  A test needs
+to see the guard fire without the test image leaving, and 70 is the code a session that
+ended this way can be recognised by.  The guard answers once and then stops watching: a
+world that has not moved in SECONDS is not going to start moving again under this
+timestamp.
+
+The beat is set to now rather than trusted, so a session whose loop has not started yet
+is not guilty of not running.  Returns NIL without threads: the guard is the one thing
+that cannot be emulated in-process, and a build without them has no escape hatch."
+  #-sb-thread
+  (declare (ignore session seconds on-stall))
+  #+sb-thread
+  (let ((guard-stop (sb-thread:make-semaphore :name "coppice stall guard")))
+    (setf (session-guard-stop session) guard-stop
+          (session-beat session) (ffi:monotonic-seconds)
+          (session-stall-guard session)
+          (sb-thread:make-thread
+           (lambda ()
+             (loop
+               ;; A clean stop signals the semaphore: the loop is not stalled and the
+               ;; guard must not outlive the session it was watching.
+               (when (sb-thread:wait-on-semaphore guard-stop :timeout 0.25)
+                 (return))
+               (let* ((beat (session-beat session))
+                      (age (and beat (- (ffi:monotonic-seconds) beat))))
+                 (when (and age (>= age seconds))
+                   (if on-stall
+                       (funcall on-stall session age)
+                       (progn
+                         (report-stall age)
+                         (sb-ext:exit :code 70 :abort t)))
+                   (return)))))
+           :name "coppice stall guard")))
+  #-sb-thread
+  nil)
+
+(defun stop-stall-guard (session)
+  "Stop SESSION's stall guard and return SESSION.
+
+Called first in STOP.  A teardown is allowed to take a while -- a card that has to be
+given back, a lock client that has to be waited for -- and none of it is a hang, so the
+watch has to end before it starts."
+  #-sb-thread
+  (declare (ignore session))
+  #+sb-thread
+  (let ((guard (session-stall-guard session)))
+    (when guard
+      (sb-thread:signal-semaphore (session-guard-stop session))
+      (ignore-errors (sb-thread:join-thread guard :timeout 2))
+      (setf (session-stall-guard session) nil
+            (session-guard-stop session) nil)))
+  session)
 
 (defun install-vt-bindings (compositor seat)
   "Bind Ctrl+Alt+F1 through Ctrl+Alt+F12 to a VT switch on SEAT, and return COMPOSITOR.
@@ -724,6 +849,11 @@ is missing, the seat is refused, or the screen cannot be programmed."
                        (make-instance 'session :mode :drm :compositor compositor
                                               :vt-output output :seat seat
                                               :input input))
+                 ;; The keyboard stopped reaching the kernel a few lines above, when the
+                 ;; input driver opened the seat's devices; from here until the loop runs
+                 ;; there is no cycle to beat, so the watchdog starts with the session and
+                 ;; START closes each step of its own tail with a beat.
+                 (start-stall-guard session)
                  (setf (session-screens session)
                        (list (make-vt-screen
                               :vt-output output
@@ -748,6 +878,10 @@ is missing, the seat is refused, or the screen cannot be programmed."
                  (sync-screen-cursor-plane session)
                  session))
            (error (condition)
+             ;; The guard may already be watching this session, and a start that failed
+             ;; has to end its watch here or a process that is about to report an error
+             ;; would be killed by its own watchdog ten seconds later.
+             (when session (ignore-errors (stop-stall-guard session)))
              (when input (ignore-errors (cf:stop-input input)))
              (when output (ignore-errors (vt:close-vt-output output)))
              (dolist (extra extra-outputs)
@@ -764,6 +898,9 @@ is missing, the seat is refused, or the screen cannot be programmed."
         (error (condition)
           (ignore-errors (stop session))
           (error condition)))
+      ;; Loading the configuration is the one unbounded step between the guard's start
+      ;; and the loop: a file that compiles for a while is progress, not a hang.
+      (note-cycle session)
       ;; Startup hooks run once the session can draw and its configuration is in force:
       ;; a hook that maps a window or reads a workspace should see both.
       (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
@@ -774,6 +911,7 @@ is missing, the seat is refused, or the screen cannot be programmed."
                                   :path (and (stringp eval-socket) eval-socket)
                                   :read-only eval-read-only
                                   :deadline eval-deadline)))
+      (note-cycle session)
       session)))
 
 (defun advance (session &key (timeout 0.05))
@@ -812,6 +950,8 @@ its parent gets a new layout."
     ;; And logind's signals are read here, for the same reason: a sleep or a lock request
     ;; that arrived while the compositor was drawing is acted on at the end of the cycle.
     (poll-logind-monitor compositor))
+  ;; The cycle is over, whatever it did, and that is what the stall guard listens for.
+  (note-cycle session)
   session)
 
 (defun run (session &key (timeout 0.05))
@@ -844,6 +984,9 @@ twice finds the work already done."
           (screens (session-screens session))
           (seat (session-seat session))
           (nested (session-nested session)))
+      ;; Before anything else: the teardown below is allowed to be slow, and a slow
+      ;; teardown is not a hang.
+      (stop-stall-guard session)
       (ignore-errors (save-state compositor))
       (ignore-errors (stop-eval-channel (session-eval-channel session)))
       (stop-config-watch session)

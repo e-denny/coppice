@@ -71,6 +71,12 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:advance
    #:stop
    #:main
+   ;; the stall guard: the one thing that runs when the loop does not
+   #:*stall-seconds*
+   #:session-beat
+   #:note-cycle
+   #:start-stall-guard
+   #:stop-stall-guard
    ;; the eval channel: forms in over a 0600 socket, printed values out
    #:eval-channel
    #:start-eval-channel

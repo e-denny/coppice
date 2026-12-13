@@ -318,10 +318,17 @@ Four things are worth knowing about it.
   `SETCRTC`, `PAGE_FLIP` and a restore all succeed, so a refusal is recorded and the
   modeset decides (D60). Nothing asks the card whether it is master -- libdrm's
   `drmIsMaster` is a `SET MASTER` in disguise, so a "probe" takes what it measures.
-* **The VT keys belong to the compositor.** libinput grabs the keyboard, so the kernel
-  never sees `Ctrl+Alt+F1`; `cl-tinywl --drm` binds `Ctrl+Alt+F1..F12` to
-  `switch-session-to`, and a session's socket is `tinywl-1` rather than the `wayland-0`
-  the session's own compositor holds.
+* **The VT keys belong to the compositor, so the release cannot.** libinput grabs the
+  keyboard, so the kernel never sees `Ctrl+Alt+F1` -- nor `Ctrl+Alt+Del`, nor Magic SysRq,
+  which the grab takes with it at the input core (`evdev_grab` calls `input_grab_device`,
+  and from then on only the grabbing handle is delivered). `cl-tinywl --drm` binds
+  `Ctrl+Alt+F1..F12` to `switch-session-to`, and a session's socket is `tinywl-1` rather
+  than the `wayland-0` the session's own compositor holds. That binding runs in the
+  single reactor thread, so a cycle that wedges takes the way out with it and leaves a
+  keyboard grabbed by a process that has stopped listening: `coppice` answers that with a
+  thread outside the loop (`COPPICE:START-STALL-GUARD`), which ends the process when no
+  cycle has finished for `COPPICE:*STALL-SECONDS*` -- the death is what closes the grabbed
+  descriptors and hands the console back to the kernel (D240).
 * **The screen goes back on the way out.** `Alt+Esc` stops the reactor; `SIGINT`, `SIGTERM` and
   `SIGHUP` are posted into a reactor cycle and do the same. A `SIGKILL` cannot restore anything.
 

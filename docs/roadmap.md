@@ -570,6 +570,14 @@ Core
       is the live walk -- away for a minute and back, away for ten (the idle policy's
       `blank`) and back -- with the switch's two new log lines read against the idle
       policy's, and with the pointer and a key pressed after each return
+- [x] a session whose loop wedges gives the keyboard back instead of taking the machine
+      with it: a stall guard runs in a thread outside the reactor, and a loop that has not
+      finished a cycle for `*stall-seconds*` ends the process -- the death is what closes
+      the grabbed descriptors and returns `Ctrl+Alt+F1` to the kernel (D240).  What is
+      owed is the walk: `--eval-deadline 60 --eval-socket`, send `(sleep 60)`, and read
+      the log line just over 10 s followed by a `Ctrl+Alt+F1` the kernel answers.
+      *Not covered:* a wedged runtime (stop-the-world GC), which needs a watchdog in the
+      launcher, in another process
 - [x] lisp config (D141, D183): `init.lisp` loaded and evaluated in `COPPICE-USER`, each
       component set by an ordinary function or macro (`set-default-layout`, `define-region`,
       `define-key`, `set-environment-variables` and the rest), a fresh configuration applied

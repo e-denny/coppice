@@ -99,6 +99,10 @@ $ printf '(coppice:switch-workspace "12")' | socat - UNIX-CONNECT:$COPPICE_SOCKE
   deadline (`--eval-deadline`, default 5 s) that interrupts a runaway form.  Interrupting Lisp
   is a blunt instrument: the state the form already changed stands.  The session is otherwise
   untouched -- the test suite runs `(loop)` past the deadline and then asks for `(+ 2 2)`.
+  The deadline is deliberately below the stall guard's limit (`*stall-seconds*`, 10 s), so a
+  form that overstays is reported by the channel rather than counted against the session; a
+  deadline raised past the limit makes the form a stalled cycle, and the guard ends the
+  session (D240).
 - **No debugger, no thread control, no interruption of live handlers.**  Errors are values.
 - **Auth:** the socket file is mode 0600 in the per-user runtime directory, and the peer's
   uid is read with `SO_PEERCRED` and must be this process's; a peer of another uid is

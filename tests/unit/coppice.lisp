@@ -5188,3 +5188,48 @@ the point of the fake is that nobody has to remember to pass anything."
     (ok (null undocumented)
         (format nil "exported with no docstring: ~{~A~^, ~}"
                 (mapcar #'symbol-name undocumented)))))
+
+;;; ---------------------------------------------------------------------------
+;;; The stall guard
+;;; ---------------------------------------------------------------------------
+;;
+;; The guard is the only thing that runs when the reactor does not, and it is the only
+;; way out of a session whose cycle wedged: the keyboard is grabbed by the process, so a
+;; hang is a VT nothing can leave (coppice/src/session.lisp, "The stall guard").  Its
+;; two answers are checked without a process and without a wedged thread: the test
+;; supplies ON-STALL instead of the exit, and drives the heartbeat itself.
+
+(deftest a-cycle-moves-the-heartbeat
+  (let ((session (make-instance 'coppice:session :mode :headless :compositor nil)))
+    (ok (null (coppice:session-beat session)) "nothing has cycled yet")
+    (let ((first (coppice:note-cycle session)))
+      (ok (numberp first) "a finished cycle is a timestamp")
+      (ok (>= (coppice:note-cycle session) first)
+          "the beat does not go backwards"))))
+
+(deftest a-stalled-loop-is-ended-once-and-a-live-one-is-not
+  (let* ((session (make-instance 'coppice:session :mode :headless :compositor nil))
+         (fired '()))
+    (unwind-protect
+         (progn
+           (coppice:start-stall-guard
+            session :seconds 0.5
+            :on-stall (lambda (session seconds)
+                        (declare (ignore session))
+                        (push seconds fired)))
+           ;; A loop that keeps finishing cycles is not a hang, however slow the cycles
+           ;; are: the guard is measuring the gap between two of them.
+           (loop repeat 6
+                 do (sleep 0.1)
+                    (coppice:note-cycle session))
+           (ok (null fired) "a loop that finishes cycles is left alone")
+           ;; Nothing moves the beat now, so the answer comes within the limit plus one
+           ;; turn of the guard's quarter-second check.
+           (let ((deadline (+ (get-internal-real-time)
+                              (* 5 internal-time-units-per-second))))
+             (loop while (and (null fired) (< (get-internal-real-time) deadline))
+                   do (sleep 0.02)))
+           (ok (= 1 (length fired)) "a stalled loop is reported exactly once")
+           (ok (and (first fired) (>= (first fired) 0.5))
+               "the report carries how long the loop was silent"))
+      (coppice:stop-stall-guard session))))
