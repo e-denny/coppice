@@ -478,7 +478,9 @@ Returns true when one was removed, which means the block has to be placed again.
   "Draw FRAME's decoration in SCENE for the rectangle X, Y, WIDTH, HEIGHT.
 
 DECORATION is the frame's values, ACTIVE says whether the frame holds the keyboard and
-therefore which colours are used, and VISIBLE says whether the frame is on screen.  The
+therefore which colours are used, and VISIBLE says whether the frame is on screen.  A
+frame whose shown window has not drawn its first buffer is not on screen, whatever the
+caller says: chrome around an empty rectangle is a flash, not a frame (D246).  The
 frame's background, border, bar text and tab accent are created on first use and then
 moved, resized, recoloured or hidden, so the nodes outlive a layout change and the
 scene's own diff repaints only what changed.  A frame with several clients draws one tab
@@ -491,6 +493,17 @@ FRAME."
          (highlight (frame-decoration-nodes-highlight nodes))
          (anchor (let ((client (frame-shown-client frame)))
                    (and client (cf:surface-scene-node client))))
+         ;; A frame whose window has been given its slot but has not drawn yet is not
+         ;; on the screen: the chrome would be a box around nothing for the round trip
+         ;; between the configure and the client's first buffer, which is exactly the
+         ;; flash a window opening used to be (D246).  VISIBLE itself stays the caller's
+         ;; answer -- that is what the nodes remember, so the sync that follows the
+         ;; first buffer draws the frame -- and ON-SCREEN-P is what gets drawn now.
+         (on-screen-p (and visible
+                           (let ((shown (frame-shown-client frame)))
+                             (or (null shown)
+                                 (and (srv:surface-mapped-p shown)
+                                      (srv:surface-current-buffer shown) t)))))
          (border (max 0 (decoration-border-width decoration)))
          (border-colour (if active
                             (decoration-border-active decoration)
@@ -531,10 +544,10 @@ FRAME."
     ;; change.
     (when anchor
       (scene:scene-place-node-above scene border-node :above anchor))
-    (set-decoration-rect background x y width height background-colour visible
+    (set-decoration-rect background x y width height background-colour on-screen-p
                          :radius radius)
     (set-decoration-rect border-node x y width height border-colour
-                         (and visible (plusp border))
+                         (and on-screen-p (plusp border))
                          :radius radius :thickness border)
     (dolist (tab tabs)
       (destructuring-bind (client tab-x tab-y tab-width tab-height text) tab
@@ -552,9 +565,9 @@ FRAME."
                                    (+ tab-y (max 0 (floor (- tab-height
                                                              (scene:node-height node))
                                                           2))))
-          (setf (scene:node-visible-p node) (and visible (plusp (length text)))))))
+          (setf (scene:node-visible-p node) (and on-screen-p (plusp (length text)))))))
     (let ((shown-tab (find shown tabs :key #'first :test #'eq)))
-      (if (and visible bar shown-tab)
+      (if (and on-screen-p bar shown-tab)
           (destructuring-bind (client tab-x tab-y tab-width tab-height text) shown-tab
             (declare (ignore client text))
             (set-decoration-rect highlight tab-x
@@ -565,7 +578,7 @@ FRAME."
           (setf (scene:node-visible-p highlight) nil)))
     (if tabs
         (setf (scene:node-visible-p title) nil)
-        (if (and visible bar)
+        (if (and on-screen-p bar)
             (let* ((padding +bar-text-padding+)
                    (room (max 0 (- (third bar) (* 2 padding))))
                    (colour (if active

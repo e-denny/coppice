@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Edgar Denny
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-.PHONY: check test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus render perf switcher drm drm-modeset drm-tinywl drm-demo input xkb tinywl screenshot soak gate clean
+.PHONY: check test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus first-frame render perf switcher drm drm-modeset drm-tinywl drm-demo input xkb tinywl screenshot soak gate clean
 
-check: test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus render screenshot perf switcher drm drm-modeset drm-tinywl input xkb tinywl
+check: test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus first-frame render screenshot perf switcher drm drm-modeset drm-tinywl input xkb tinywl
 
 test:
 	./scripts/run-tests.sh
@@ -81,6 +81,12 @@ focus:
 # and the frame after the commit compared with a full repaint.
 switcher:
 	./scripts/switcher-gate.sh
+
+# A real terminal opening: the configure that asks for its size carries its slot, it is
+# placed before it draws, its chrome waits for its first buffer, and it is never drawn
+# at any size but that one.
+first-frame:
+	./scripts/first-frame-gate.sh
 
 # Run tinywl itself (a manual test; --nested puts it in the current session).
 tinywl-run:

@@ -1585,7 +1585,9 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-cursor-plane-p
    #:compositor-placement-x
    #:compositor-placement-y
+   #:ensure-scene-node
    #:on-new-toplevel
+   #:initial-window-size
    #:on-new-popup
    #:on-new-layer-surface
    #:on-new-lock-surface
@@ -1655,6 +1657,7 @@ the INJECT-* calls stand in for an input device.")
    #:on-pointer-motion
    #:window-node-p
    #:surface-scene-node
+   #:surface-ever-mapped-p
    #:snapshot-window
    #:surface-pointer-image-p
    #:compositor-grab
@@ -2028,7 +2031,9 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:sync-hardware-cursor
                 #:compositor-placement-x
                 #:compositor-placement-y
+                #:ensure-scene-node
                 #:on-new-toplevel
+                #:initial-window-size
                 #:on-new-popup
                 #:on-new-lock-surface
                 #:hide-session-for-lock
@@ -2096,6 +2101,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:on-pointer-motion
                 #:window-node-p
                 #:surface-scene-node
+                #:surface-ever-mapped-p
                 #:snapshot-window
                 #:compositor-grab
                 #:compositor-focus-stack
@@ -2307,7 +2313,9 @@ defines it.")
    #:compositor-cursor-plane-p
    #:compositor-placement-x
    #:compositor-placement-y
+   #:ensure-scene-node
    #:on-new-toplevel
+   #:initial-window-size
    #:on-new-popup
                    #:on-new-lock-surface
                 #:hide-session-for-lock
@@ -2378,6 +2386,7 @@ defines it.")
    #:switcher-key
    #:window-node-p
    #:surface-scene-node
+   #:surface-ever-mapped-p
    #:snapshot-window
    #:compositor-grab
    #:compositor-focus-stack

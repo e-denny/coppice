@@ -41,6 +41,11 @@
    ;; The scene node this surface is drawn and hit-tested through, once it maps.
    ;; NIL before the first mapped commit and after the surface is forgotten.
    (scene-node :initform nil :accessor surface-scene-node)
+   ;; Whether this surface has ever been on the screen, i.e. committed a buffer and
+   ;; mapped.  A window is placed *before* that, at the commit that asks for a size,
+   ;; so "has a node" and "has mapped" are two different questions now (D246): this
+   ;; one is what tells a window that has not drawn yet from a window that has gone.
+   (ever-mapped-p :initform nil :accessor surface-ever-mapped-p)
    ;; Whether a client ever named this surface as its pointer's image.  Once set it
    ;; stays set: the protocol cannot give the surface another role, and drawing it
    ;; would put a cursor image at the output's origin.
@@ -58,10 +63,11 @@
    "A server surface plus the state this backend keeps about it.
 
 The slots are all internal bookkeeping: the scene node it is drawn and hit-tested
-through, the content damage it has reported since the last frame, whether it was ever
-named as a client's pointer image, and where a fullscreen window sat before it took
-the screen.  A compositor reads them through SURFACE-SCENE-NODE,
-SURFACE-CONTENT-DAMAGE and SURFACE-POINTER-IMAGE-P."))
+through, whether it has ever mapped, the content damage it has reported since the last
+frame, whether it was ever named as a client's pointer image, and where a fullscreen
+window sat before it took the screen.  A compositor reads them through
+SURFACE-SCENE-NODE, SURFACE-EVER-MAPPED-P, SURFACE-CONTENT-DAMAGE and
+SURFACE-POINTER-IMAGE-P."))
 
 (defmethod srv:surface-damage-since-frame ((surface cf-surface))
   (surface-content-damage surface))
@@ -1072,10 +1078,32 @@ event can produce, answers the primary output."
   (let ((cursor (scene:scene-cursor (compositor-scene compositor))))
     (output-at compositor (scene:node-x cursor) (scene:node-y cursor))))
 
+(defgeneric initial-window-size (compositor surface)
+  (:documentation
+   "The size, as two values, that COMPOSITOR is about to give SURFACE's window, or NIL.
+
+Asked once per window, before the client has drawn anything and while the window's
+initial configure is being written: the answer goes into that configure, so the client's
+first buffer is already the size its slot will be (D246).  A compositor that answers
+places the window here first -- ENSURE-SCENE-NODE is the framework's placement, and it
+runs the compositor's own ON-NEW-TOPLEVEL -- because the slot comes from the layout and
+the layout cannot place a window it does not have.
+
+The default answers NIL, \"no opinion\": the client is then told 0x0, chooses a size of
+its own, and is resized after it maps.  That is one round trip of a window drawn at the
+wrong size, so a compositor with a slot to offer should answer.")
+  (:method ((compositor headless-compositor) surface)
+    (declare (ignore compositor surface))
+    (values nil)))
+
 (defgeneric on-new-toplevel (compositor surface)
   (:documentation
-   "SURFACE has just mapped with a shell role: give it a node and a place, and return
-that node.
+   "SURFACE is a window that needs a place: give it a node and a place, and return that
+node.
+
+Usually that is its first mapped commit.  A compositor that sizes a window before it draws
+calls ENSURE-SCENE-NODE from its INITIAL-WINDOW-SIZE instead, and this runs one commit
+earlier -- with no buffer, and in a group that will show it when it draws (D246).
 
 The default method gives it the next cascade position and puts it on top of the
 stack.  Creating the node and remembering it on the surface stays the framework's
@@ -1083,7 +1111,7 @@ job, so a compositor specialises this to choose *where* a window belongs -- a
 workspace, a layout or a rule (docs/framework.md §9) -- and CALL-NEXT-METHOD still
 places a window that needs no special treatment.")
   (:method ((compositor headless-compositor) surface)
-    ;; A window belongs to one output, and it is the one it was given at map time: a
+    ;; A window belongs to one output, and it is the one it was placed on: a
     ;; window that is dragged to the other side of a gap keeps its output unless a
     ;; policy moves it, because "which output" decides its scale and its zones.
     (let ((output (or (surface-output-state surface)
@@ -1613,9 +1641,12 @@ its cursor.  This method sets the flag for good and withdraws the node."
   nil)
 
 (defun ensure-scene-node (compositor surface)
-  "The node SURFACE is drawn through, creating it on the first mapped commit.
+  "The node SURFACE is drawn through, created the first time it is needed.
 
-A surface with a shell role is placed by ON-NEW-TOPLEVEL, ON-NEW-POPUP or
+A compositor that sizes a window before it draws calls this from its INITIAL-WINDOW-SIZE,
+which places the window one commit earlier than its map: the node is the compositor's slot
+for it, and the frame's chrome is hidden until the client's first buffer (D246).  A
+surface with a shell role is placed by ON-NEW-TOPLEVEL, ON-NEW-POPUP or
 ON-NEW-LAYER-SURFACE.  A bare wl_surface has no role and no compositor policy about
 where it goes, so its node stays at the scene origin and its attach offset -- the
 client's own statement about its content -- puts its pixels where the client asked.  A
@@ -1663,6 +1694,41 @@ cursor surface gets no node at all (CURSOR-SURFACE-P, SURFACE-POINTER-IMAGE-P)."
     ;; commit order instead would flip two redrawing clients between each other several
     ;; times a second.
     node))
+
+;;; ---------------------------------------------------------------------------
+;;; The initial configure: a window can be sized before it draws
+;;; ---------------------------------------------------------------------------
+;;
+;; A client's first commit carries no buffer: it is the client saying "tell me my size".
+;; The answer used to be 0x0 -- "you choose" -- for every compositor, so a client picked a
+;; size of its own and was resized after it mapped: a terminal drawn at 1011x663 for one
+;; round trip (~70 ms) and then snapped to its slot (measured; D246).  A compositor that
+;; knows where a window will go answers here instead, and places the window first so that
+;; the answer is its slot rather than a guess: CF:ENSURE-SCENE-NODE is what it calls, and
+;; the window is on no screen yet -- it has no buffer -- so nothing is drawn for it.
+
+(defmethod srv:initial-toplevel-size ((shell srv:xdg-surface) (surface cf-surface))
+  "Answer the size SURFACE's window is about to be given, as two values.
+
+This runs at the commit whose whole purpose is the size, before the client has drawn
+anything, and answers 0x0 -- the protocol's \"you choose\" -- unless the compositor has an
+opinion.  A compositor that has one answers through INITIAL-WINDOW-SIZE *and* places the
+window there, which is what makes the answer the size its layout gives it rather than a
+second derivation (D246).  A compositor with no opinion leaves the window where it was:
+it is placed when it maps, exactly as before this hook existed, so a demo, a test and
+cl-tinywl are unchanged."
+  (let* ((compositor (and (srv:surface-owner surface)
+                          (cf-compositor-headless (srv:surface-owner surface))))
+         (role (srv:xdg-surface-role shell)))
+    (if (and compositor
+             (typep role 'srv:xdg-toplevel)
+             (not (srv:surface-mapped-p surface))
+             (null (surface-scene-node surface)))
+        (multiple-value-bind (width height) (initial-window-size compositor surface)
+          (if (and width height (plusp width) (plusp height))
+              (values width height)
+              (values 0 0)))
+        (values 0 0))))
 
 (defun mark-dirty (compositor)
   "The output needs a frame; arrange one render at the end of this cycle.
@@ -1725,8 +1791,10 @@ follows has nothing to draw.  Returns SURFACE."
       ;; Whether this is the surface's first *mapped* commit is what decides focus,
       ;; not whether it happens to be focused now: with two windows, a "focus if not
       ;; focused" rule hands the keyboard to whichever client committed last, which
-      ;; is a fight rather than a policy.
-      (let ((first-map (null (surface-scene-node surface))))
+      ;; is a fight rather than a policy.  A window was placed at the commit before
+      ;; this one, so "it has no node" would answer the wrong question (D246).
+      (let ((first-map (not (surface-ever-mapped-p surface))))
+        (setf (surface-ever-mapped-p surface) t)
         (ensure-scene-node compositor surface)
         ;; A surface that asks for the keyboard when it maps takes it, so the client
         ;; learns it is activated and the keys it asked for arrive.  Once per map;
@@ -2792,14 +2860,20 @@ message about an object it no longer has."
             (srv:set-pointer-focus seat nil 0 0))))))
 
 (defun prune-surfaces (compositor)
-  "Forget surfaces that are gone or no longer mapped, before drawing.
+  "Forget surfaces that are gone or no longer on the screen, before drawing.
 
 A client that closed its window leaves a destroyed surface behind.  Dropping it here,
 rather than at destroy time, keeps the destroy mid-dispatch from touching a scene the
-render loop is walking, and keeps a long session from accumulating tombstones."
+render loop is walking, and keeps a long session from accumulating tombstones.
+
+A window that has been given its slot and has not drawn yet is not what this is about: it
+was placed at the commit that asked for its size (D246), so its node is the compositor's
+slot for it, and forgetting it here would take the window out of the scene for a cycle
+and place it a second time when it maps."
   (dolist (surface (compositor-surfaces compositor))
     (when (or (srv:resource-destroyed-p surface)
-              (not (srv:surface-mapped-p surface)))
+              (and (not (srv:surface-mapped-p surface))
+                   (surface-ever-mapped-p surface)))
       (forget-surface compositor surface))))
 
 (defun compositor-device-width (compositor)

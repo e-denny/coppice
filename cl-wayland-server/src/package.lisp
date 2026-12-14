@@ -1152,6 +1152,8 @@ transitions and error replies the protocol requires.")
    #:close-toplevel
    #:set-toplevel-activated
    #:request-toplevel-size
+   #:toplevel-wanted-size
+   #:initial-toplevel-size
    #:toplevel-fullscreen-requested
    #:toplevel-fullscreen-ended
    #:set-toplevel-fullscreen

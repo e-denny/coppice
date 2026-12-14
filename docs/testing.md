@@ -1013,7 +1013,20 @@ Phase 5's fourth piece adds the twenty-ninth:
     sockets each turn and photographs the frame the first time the client's surface is
     mapped, which is the D76 rule applied to a second kind of client buffer.
 
-All twenty-nine clauses pass. Two details worth knowing: the protocol clause
+30. **A window opens once, at its slot** (`scripts/first-frame-gate.sh`,
+    `scripts/first-frame-gate.lisp`). A `kitty` -- a system binary with its own libwayland,
+    which picks a size of its own when it is told "you choose" -- is started against a headless
+    coppice session of 1280x800 with no configuration, and **ten checks** hold the order of the
+    handshake: the toplevel's first configure already carries a size and it is `1280x800`, the
+    client has no buffer at that moment (so the compositor knew the size before the client
+    drew), the window is in a frame with a scene node, and that frame's chrome is hidden --
+    border, bar and background wait for pixels to frame. The size sampled every dispatch until
+    the surface maps is `(1280 800)` and nothing else: a client that kept its own size would put
+    one frame of it on the screen, which is the flash this gate exists for (D246). After the
+    map, the window holds the keyboard and 640 of 640 sampled pixels are its client's. The gate
+    is skipped, not failed, when `kitty` is not installed.
+
+All thirty clauses pass. Two details worth knowing: the protocol clause
 compiles all 69 files into throwaway packages without loading them (duplicate interface
 versions across the corpus make loading unsafe, compiling is local), and the demo clause is
 skipped rather than failed when there is no `WAYLAND_DISPLAY` socket, so the gate runs

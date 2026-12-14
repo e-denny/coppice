@@ -846,6 +846,22 @@ region per output."
        (not (srv:resource-destroyed-p window))
        (srv:surface-mapped-p window)))
 
+(defun awaiting-first-frame-p (window)
+  "True when WINDOW has been given a slot and has not drawn its first buffer.
+
+A window enters the model at the commit that asks for a size, which is before the client
+has committed anything (D246): for one round trip it is in a group with no pixels, and
+that is not the same thing as a window that has gone.  PRUNE-WORKSPACES keeps it for that
+reason, and PLACE-WINDOW's configure is what the client is about to answer.
+
+A window that has mapped and unmapped is not awaiting anything -- it has been on the
+screen, and the group must not keep a slot for it.  A destroyed surface is gone either
+way, so a client that asks for a size and then exits empties its slot."
+  (and window
+       (typep window 'srv:surface)
+       (not (srv:resource-destroyed-p window))
+       (not (cf:surface-ever-mapped-p window))))
+
 (defun show-workspace (workspace visible)
   "Show or hide the clients of WORKSPACE, one per frame.
 
@@ -1940,11 +1956,11 @@ removed."
       (dolist (region (region-leaves (first (output-regions output))))
         (dolist (workspace (coerce (region-groups region) 'list))
           (dolist (window (copy-list (workspace-windows workspace)))
-            (unless (live-window-p window)
+            (unless (or (live-window-p window) (awaiting-first-frame-p window))
               (workspace-remove-window workspace window)
               (setf removed t)))
           (dolist (window (copy-list (workspace-minimized workspace)))
-            (unless (live-window-p window)
+            (unless (or (live-window-p window) (awaiting-first-frame-p window))
               (setf (workspace-minimized workspace)
                     (remove window (workspace-minimized workspace) :test #'eq)
                     removed t))))
@@ -1961,6 +1977,27 @@ removed."
 ;;; ---------------------------------------------------------------------------
 ;;; The framework's placement question
 ;;; ---------------------------------------------------------------------------
+
+(defmethod cf:initial-window-size ((compositor coppice-compositor) surface)
+  "The size SURFACE's window is about to be given, so its first buffer is that size.
+
+The window is placed here, before the client has drawn: ON-NEW-TOPLEVEL puts it in a frame
+and the layout asks its client for the slot's content size, so the pending configure *is*
+the answer -- the same number the window would be resized to one round trip later (D246).
+Placing it first is what makes this the truth rather than a prediction; answering it is
+what makes a terminal appear once, at its slot, instead of at 1011x663 and then at its
+slot.
+
+The size is read from the configure rather than recomputed from the frame: a frame's
+content rectangle is the decoration's answer and the configure is what the client was
+told, and a second derivation here would be a second truth about the same number.
+Answers NIL -- \"no opinion\", so the client chooses and the window is placed when it maps
+-- for a window that has no toplevel and for one the layout did not place."
+  (when (null (cf:surface-scene-node surface))
+    (cf:ensure-scene-node compositor surface))
+  (let ((toplevel (window-toplevel surface)))
+    (when toplevel
+      (srv:toplevel-wanted-size toplevel))))
 
 (defmethod cf:on-new-toplevel ((compositor coppice-compositor) surface)
   "Put a newly mapped window where the configuration's rules say, or in the current region.

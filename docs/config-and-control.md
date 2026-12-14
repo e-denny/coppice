@@ -1154,6 +1154,11 @@ window, several are tabs, and empty is a slot.  Its outer rectangle comes from t
 the shown client is configured to.  Floating frames, drag clamping and the overview use the
 same helper, so the border is part of where a window is.
 
+The inner rectangle is also what a client is told *before* it has drawn: a window joins its
+frame at the commit that asks for its size, its initial configure carries that size, and the
+frame -- border, bar and background -- is not drawn until the client's first buffer arrives,
+so a window opening is one window appearing rather than a box with nothing in it (D246).
+
 ```lisp
 (set-decoration :border-width 2
             :border-active "#4a90d9"        ; CSS order: #RRGGBB or #RRGGBBAA

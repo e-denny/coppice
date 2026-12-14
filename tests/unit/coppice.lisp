@@ -155,6 +155,10 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
     (setf (srv:surface-owner surface) owner
           (srv:surface-current-buffer surface) buffer
           (srv:surface-mapped-p surface) t
+          ;; A window that is mapped has been on the screen: PRUNE-WORKSPACES keeps a
+          ;; window that has never mapped, because that is a window placed before it
+          ;; draws (D246), and the two facts are different.
+          (cf:surface-ever-mapped-p surface) t
           (srv:xdg-surface-surface shell) surface
           (srv:surface-shell-surface surface) shell
           (srv:xdg-surface-role-name shell) :toplevel
@@ -164,6 +168,38 @@ which is the link WL_COMPOSITOR.CREATE_SURFACE makes in a real session."
           (srv:xdg-toplevel-title toplevel) title)
     (let ((node (cf:on-new-toplevel compositor surface)))
       (values surface node toplevel shell))))
+
+(defun pending-window (compositor &key app-id title)
+  "A toplevel that has asked for its size and has not committed a buffer.
+
+That is the state a real client is in at its first commit -- the one that means \"tell me
+my size\" -- so the surface is unmapped, has no current buffer, and no scene node: the
+window exists in the protocol and nowhere else yet.  Returns (values surface shell
+toplevel) for a caller that is about to ask INITIAL-TOPLEVEL-SIZE, which is what places
+it in the model and tells the client its slot."
+  (let* ((display (cf:compositor-display compositor))
+         (client (make-instance 'srv:client :id 99 :display display :fd -1))
+         (surface (make-instance 'cf:cf-surface
+                                 :client client :id 9 :interface nil :version 1))
+         (owner (make-instance 'cf.backend.headless:cf-compositor
+                               :client client :id 3 :interface nil :version 3
+                               :surface-class 'cf.backend.headless:cf-surface
+                               :headless compositor))
+         (shell (make-instance 'recording-shell
+                               :client client :id 11 :interface nil :version 1))
+         (toplevel (make-instance 'recording-toplevel
+                                  :client client :id 12 :interface nil :version 1)))
+    (setf (srv:surface-owner surface) owner
+          (srv:surface-mapped-p surface) nil
+          (srv:surface-current-buffer surface) nil
+          (srv:xdg-surface-surface shell) surface
+          (srv:surface-shell-surface surface) shell
+          (srv:xdg-surface-role-name shell) :toplevel
+          (srv:xdg-surface-role shell) toplevel
+          (srv:xdg-toplevel-shell-surface toplevel) shell
+          (srv:xdg-toplevel-app-id toplevel) app-id
+          (srv:xdg-toplevel-title toplevel) title)
+    (values surface shell toplevel)))
 
 (defun run-idles (compositor)
   "Run one cycle of COMPOSITOR with no wait, which is enough for a queued configure
@@ -342,6 +378,53 @@ to go out."
                 (configure-shapes toplevel))
           (format nil "the client was asked for its slot's size, got ~S"
                   (configure-shapes toplevel))))))
+
+(deftest a-window-is-given-its-slot-before-it-draws
+  ;; A client's first commit says "tell me my size".  Answering "you choose" is what made
+  ;; a terminal appear at its own 1011x663 for a round trip and then snap to its slot
+  ;; (D246): the answer here is the slot, and it is the size the client is then asked for.
+  (with-coppice (compositor :width 1000 :height 600)
+    (multiple-value-bind (surface shell toplevel) (pending-window compositor :app-id "demo")
+      (multiple-value-bind (width height) (srv:initial-toplevel-size shell surface)
+        (ok (equal (list 1000 600) (list width height))
+            (format nil "the initial configure carries the window's slot, got ~S"
+                    (list width height)))
+        (ok (equal (list width height)
+                   (multiple-value-list (srv:toplevel-wanted-size toplevel)))
+            "and the size the client was asked for is the same number")
+        (ok (member surface
+                    (coppice:workspace-windows (coppice:current-workspace compositor))
+                    :test #'eq)
+            "the window is in its group before it has drawn anything")
+        (ok (not (coppice:prune-workspaces compositor))
+            "and a layout pass does not take it for a window that has gone")
+        (ok (null (cf:surface-ever-mapped-p surface))
+            "while it is still a window that has never been on the screen")))))
+
+(deftest a-frame-is-not-drawn-before-its-window-draws
+  ;; Chrome around a content rectangle with no pixels is a flash, which is what the
+  ;; window opening used to look like.  The frame waits for the client's first buffer,
+  ;; and appears with it, in the same frame (D246).
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar-height 20)")
+    (multiple-value-bind (surface shell toplevel) (pending-window compositor :app-id "demo")
+      (declare (ignore toplevel))
+      (srv:initial-toplevel-size shell surface)
+      (coppice:apply-layout compositor)
+      (let* ((frame (coppice:window-frame surface compositor))
+             (nodes (coppice::frame-decoration-nodes frame))
+             (background (coppice::frame-decoration-nodes-background nodes))
+             (title (coppice::frame-decoration-nodes-title nodes)))
+        (ok (not (scene:node-visible-p background)) "no frame is drawn yet")
+        (ok (not (scene:node-visible-p title)) "and no title with it")
+        ;; The client commits its first buffer: the frame, its bar and the window are
+        ;; drawn together, and the window takes the keyboard.
+        (setf (srv:surface-current-buffer surface) (make-mapped-buffer 796 576)
+              (srv:surface-mapped-p surface) t)
+        (srv:surface-committed surface nil)
+        (ok (scene:node-visible-p background) "the first buffer brings the frame with it")
+        (ok (eq surface (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
+            "and the window that was placed before it drew takes the keyboard when it does")))))
 
 (deftest closing-a-window-leaves-the-rest-tiled
   (with-coppice (compositor :width 1000 :height 600)

@@ -533,6 +533,26 @@ else
   fail 'gpu dmabuf' 'a client dma-buf was not imported, or not drawn where the client put it' "$log_dir/render-dmabuf.log"
 fi
 
+# 30. A window's first frame ---------------------------------------------------
+#
+# The one clause about the xdg-shell handshake that needs a real client: a
+# terminal that is told "you choose" picks a size of its own, and the resize is a
+# window drawn at the wrong size for a round trip (D246).  The gate watches the
+# configure a real kitty is given at its first commit, the sizes it is drawn at,
+# and the frame's chrome, which must wait for the first buffer.  77 means kitty is
+# not installed, which is a skip.
+printf '\nphase 6 gate: a window opens once, at its slot\n\n'
+
+first_frame_status=0
+gb "$log_dir/first-frame.log" "$repo_root/scripts/first-frame-gate.sh" || first_frame_status=$?
+if [ "$first_frame_status" -eq 0 ]; then
+  pass 'first frame' "$(grep -a '^first-frame-gate: ' "$log_dir/first-frame.log" | tail -n 1 | sed 's/^first-frame-gate: //')"
+elif [ "$first_frame_status" -eq 77 ]; then
+  skip 'first frame' 'kitty is not installed'
+else
+  fail 'first frame' 'a window was drawn before its slot was known' "$log_dir/first-frame.log"
+fi
+
 # Purity (D1) ---------------------------------------------------------------
 if gb "$log_dir/purity.log" "$repo_root/scripts/purity-check.sh"; then
   pass 'purity' 'no libwayland or libwlroots in the image'
@@ -552,7 +572,7 @@ elif [ "$todo" -gt 0 ]; then
   rm -rf "$log_dir"
   exit 2
 else
-  printf '  gate: PASSED (phase 0, 1, 2a, 2b, 3a, 3b, 3c, 3d, 3e, tinywl parity, popups, the focus stack, the switcher, the card, the screen, the input, the keymap, the VT, the GPU context, the GPU frame, GPU scanout and a client dma-buf)\n\n'
+  printf '  gate: PASSED (phase 0, 1, 2a, 2b, 3a, 3b, 3c, 3d, 3e, tinywl parity, popups, the focus stack, the switcher, the card, the screen, the input, the keymap, the VT, the GPU context, the GPU frame, GPU scanout, a client dma-buf and a window's first frame)\n\n'
   rm -rf "$log_dir"
   exit 0
 fi

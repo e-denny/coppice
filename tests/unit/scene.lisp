@@ -617,6 +617,10 @@ surface is not a window and must not be cycled.  Returns (values surface node)."
                          :pool nil :offset 0 :width width :height height
                          :stride (* 4 width) :format 0)
           (srv:surface-mapped-p surface) t
+          ;; A window that is mapped has been on the screen, which is a different fact
+          ;; from being on it now: PRUNE-SURFACES keeps a surface that has never mapped,
+          ;; because that is a window placed before it draws (D246).
+          (cf:surface-ever-mapped-p surface) t
           (srv:surface-shell-surface surface) shell
           (cf:surface-scene-node surface) node)
     (values surface node)))

@@ -198,6 +198,23 @@ same cycle repeats the drag's size rather than undoing it."
         (values (xdg-toplevel-configure-width toplevel)
                 (xdg-toplevel-configure-height toplevel)))))
 
+(defgeneric initial-toplevel-size (shell surface)
+  (:documentation
+   "The size to put in SHELL's initial configure, as two values, or 0 and 0.
+
+The initial configure is the only word a compositor gets in before a client has drawn
+anything: a client is told the size it should be, and it commits its first buffer at that
+size.  Answering 0x0 -- the protocol's \"you choose\" -- hands the client the decision, and
+a compositor that then places the window differently has to resize it, which is a window
+that appears at its own size for a round trip and then snaps (D246).
+
+SURFACE is the wl_surface the role draws through.  The default answers 0x0, so a server,
+a demo and a test are unchanged; a compositor that knows where the window will go answers
+with the slot it is about to give it.")
+  (:method ((shell xdg-surface) surface)
+    (declare (ignore shell surface))
+    (values 0 0)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; wl_surface role hooks
 ;;; ---------------------------------------------------------------------------
@@ -231,10 +248,16 @@ off.  DAMAGE is ignored here; the surface layer owns it."
     ((not (xdg-surface-configured-p shell))
      ;; The initial commit is the client saying "I am ready to be told a size".
      ;; Nothing may be attached yet (SURFACE-SHELL-CHECK-COMMIT has already refused
-     ;; it), so there is nothing to draw and no state to compute.
+     ;; it), so there is nothing to draw and no state to compute.  The size comes from
+     ;; the compositor, which is where the window's slot is known.
      (if (eq (xdg-surface-role-name shell) :popup)
          (configure-popup (xdg-surface-role shell) surface)
-         (send-configure shell)))
+         ;; A toplevel is told the size it is about to be given, when the compositor
+         ;; has an opinion: the alternative is a client that picks its own and is
+         ;; resized after it maps, which is a frame of the wrong size on screen
+         ;; (INITIAL-TOPLEVEL-SIZE says why that matters).
+         (multiple-value-bind (width height) (initial-toplevel-size shell surface)
+           (send-configure shell :width (max 0 (or width 0)) :height (max 0 (or height 0))))))
     (t
      (shell-surface-mapped shell surface)))
   nil)

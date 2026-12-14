@@ -742,6 +742,11 @@ Window management
       no picture rather than a draw that stops at it; and a policy callback that signals
       is logged at :warn, not only recorded (D242). Owed: Super+o on a GPU session with a
       dma-buf client on screen
+- [x] a window's first frame at its slot: the window is placed at the commit that asks it for
+      its size, the initial configure carries that size, the frame's chrome is not drawn until
+      the client's first buffer arrives, and the first *mapped* commit is where a window takes
+      the keyboard -- so a terminal appears once, at its slot, instead of at its own default
+      size for a round trip (D246). Owed: open a terminal in the session and look
 - [x] window rules (app-id/title → region/group/layout/float): added with
       `add-window-rule`, applied when a window maps, first match wins, and a rule's layout
       goes to the destination group (D157)

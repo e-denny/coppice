@@ -573,6 +573,12 @@ node has a position in its parent's space, a visibility flag and a parent.
 - **Placement** is a policy hook, not a framework rule:
   `(defmethod cf:on-new-toplevel ((c my-compositor) surface) ...)`. The default is a cascade
   at 32-pixel steps from the origin, which is enough to make two windows two windows.
+  It runs at the commit that asks for the window's size -- before the client has a buffer and
+  before the surface is mapped -- and `cf:initial-window-size` is the hook that answers with
+  the size the window is about to be given, which is what the initial configure carries
+  (D246). A compositor with no opinion answers NIL and the client chooses, as before; a
+  window that has been placed and has not drawn is not a window that has gone, so a compositor
+  that prunes has to say so (`cf:surface-ever-mapped-p` is the fact that separates them).
 - **A commit is a policy hook too**: `(defmethod cf:on-surface-commit ((c my-compositor)
   surface) ...)` runs after a mapped surface's damage is recorded. It is how drawn chrome
   learns that a window's title or application id changed, which is a commit with no pixels
@@ -852,7 +858,10 @@ subclass that specialises the same hooks. What is implemented:
 - `xdg_surface.configure` is sent only after the initial commit; a toplevel that commits a
   buffer before acking its initial configure is a protocol error (`unconfigured_buffer`).
 - `xdg_toplevel.configure` carries the size the client should use (0×0 = "you choose") and a
-  *complete* state array; states are recomputed, never patched.
+  *complete* state array; states are recomputed, never patched. The initial configure asks the
+  compositor for the size through `initial-toplevel-size` (default 0×0), so a compositor that
+  knows where a window will go tells the client *before* it draws instead of resizing it after
+  it maps (D246).
 - `ack_configure` consumes the serial it names and every older one; a serial we never sent, or
   one already consumed, is `invalid_serial` (the XML says this is an error, so we do not ignore
   it — see D26).
