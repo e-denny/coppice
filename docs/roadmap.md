@@ -722,11 +722,21 @@ Window management
       clickable; a frame with one window puts its title over the picture; a drag carries the
       window's footprint under the pointer; and a window leaving its group rebuilds the
       overview instead of taking it away (D206)
+- [x] an overview that draws a frame the way the screen draws it: the picture is the frame's
+      content rectangle -- inside its border and its bar -- and a lone window's title is
+      drawn in the bar and nowhere else, so titles switched off in the configuration mean no
+      titles in the overview, and titles on are shaped at the bar's scaled size in the
+      decoration's own family, with a close box scaled to the frame and drawn in the bar
+      (D243). Owed: Super+o with `:bar :never`, with `:bar :always`, and a look at a dense
+      grid to say whether a three-pixel title is worth drawing
 - [x] a window's picture drawn from its surface tree -- the surface and its sub-surfaces, in
       the protocol's order, from the same draw items a frame draws -- so a client that paints
       its page into a sub-surface (a browser) has a picture instead of a title bar over a
       transparent hole; hidden nodes are drawn, and an item the renderer cannot read is left
       out rather than signalled (D245). Owed: Super+o and Alt+Tab with Firefox on workspace 2
+- [x] an overview that yields a press the configuration has bound, so the console chord
+      (Ctrl+Alt+F1..F12) and a screenshot binding still run behind it; everything else it
+      still swallows (D244). Owed: Ctrl+Alt+F2 and the screenshot key with the overview up
 - [x] an overlay's pictures drawn by the session's own renderer, so a dma-buf client has
       one in the overview and in the switcher, and a buffer that renderer cannot draw is
       no picture rather than a draw that stops at it; and a policy callback that signals

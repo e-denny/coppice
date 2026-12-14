@@ -1275,40 +1275,9 @@ edge is even."
 ;; resolution it will be shown at, makes the thumbnail a constant -- and a
 ;; constant is something a damage diff can reason about.
 ;;
-;; Whether a buffer is pixels right now is RENDER:BUFFER-DRAWABLE-P's question:
-;; a shared-memory buffer's pool must still be mapped, a dma-buf must have
-;; imported.
-
-(defun snapshot-surface (surface width height &key (scale 1))
-  "Return SURFACE's current buffer downscaled into a WIDTH x HEIGHT layout box.
-
-SURFACE is the client's surface and SCALE the output scale, so a 72x48 box on a
-scale-2 output becomes a 144x96 picture: the resolution it will be drawn at,
-never more and never less.  Drawing it is then a 1:1 copy with no filter, which
-is why the resample happens here, once per opening, instead of once per frame.
-
-Returns (values OCTETS PIXEL-WIDTH PIXEL-HEIGHT), premultiplied ARGB8888 at the
-output's resolution for that box, or NIL when there are no pixels to take.
-
-The filter is bilinear, a judgement about pictures rather than text: a window's
-content is not a glyph grid, so nearest-neighbour turns a downscaled title bar
-into a row of dropped pixels.  Text is the case where nearest is right; a
-picture is the case where it is not."
-  (let ((buffer (and surface (surface-current-buffer surface))))
-    (when (render:buffer-drawable-p buffer)
-      (let* ((pixel-width (scale-length width scale))
-             (pixel-height (scale-length height scale))
-             (target (render:make-target pixel-width pixel-height)))
-        (unwind-protect
-             (progn
-               (render:composite-buffer target buffer
-                                        :width pixel-width :height pixel-height
-                                        :transform (or (surface-buffer-transform surface) 0)
-                                        :filter :bilinear)
-               (values (render:target-octets-copy target)
-                       pixel-width pixel-height))
-          (render:destroy-target target))))))
-
+;; What a picture is *of* is a window, not a surface, and a window is a surface
+;; tree: CF.SNAPSHOT-WINDOW walks it where the nodes and the surfaces meet, and
+;; builds the copy from the same draw items a frame draws.
 
 (defun make-bitmap-item (node x y scale)
   "Return a draw item for bitmap NODE.

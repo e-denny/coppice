@@ -2803,13 +2803,6 @@ with one window wants; a test with a neighbour needs the frame the new window go
             (ok (null (coppice:compositor-overview compositor))
                 "and choosing a tab is choosing a window")))))))
 
-(deftest an-overview-frame-carries-its-window-s-title
-  (with-coppice (compositor :width 800 :height 600)
-    (fake-window compositor :title "editor")
-    (coppice:overview-show compositor)
-    (ok (member "editor" (overlay-texts compositor) :test #'string=)
-        "a frame whose window has a title draws it over the picture")))
-
 (deftest a-drag-carries-a-ghost-of-the-window
   (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
     (multiple-value-bind (moving) (fake-window compositor)
@@ -2877,6 +2870,105 @@ with one window wants; a test with a neighbour needs the frame the new window go
       (ok (= 1 (length pictures)) "the window is drawn as a snapshot, not as itself")
       (ok (plusp (scene:node-width (first pictures)))
           "and the picture has the size of the frame it sits in"))))
+
+(deftest a-frame-without-a-bar-draws-no-title-in-an-overview
+  ;; The overview shows what the screen shows.  A decoration that draws no bar has no band
+  ;; for a title, so the window's name appears nowhere -- and the picture is the whole
+  ;; frame, because the client's pixels are the whole frame.
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(set-decoration :bar :never :border-width 0)")
+    (fake-window compositor :title "not on screen" :width 200 :height 150)
+    (let* ((view (coppice:overview-show compositor))
+           (tile (first (getf (coppice:overview-view-layout view) :tiles)))
+           (frame (first (getf tile :frames))))
+      (ok (not (member "not on screen" (overlay-texts compositor) :test #'string=))
+          "the window's title is nowhere in the overlay")
+      (ok (null (getf frame :bar)) "the frame has no bar to put one in")
+      (ok (equal (getf frame :content) (getf frame :rect))
+          "and its picture is the whole frame, as the client's pixels are"))))
+
+(deftest a-frame-with-a-bar-puts-the-title-in-the-bar
+  ;; A frame that draws a bar draws its title inside it and the picture below: the bar is
+  ;; part of the frame, so it is scaled with the frame instead of being laid over the
+  ;; client's pixels at the overlay's own font size.
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor
+                       "(set-decoration :bar :always :bar-height 26 :border-width 0)")
+    (fake-window compositor :title "in the bar" :width 200 :height 150)
+    (let* ((view (coppice:overview-show compositor))
+           (tile (first (getf (coppice:overview-view-layout view) :tiles)))
+           (frame (first (getf tile :frames)))
+           (bar (getf frame :bar))
+           (content (getf frame :content)))
+      (ok (member "in the bar" (overlay-texts compositor) :test #'string=)
+          "the title is drawn")
+      (ok bar "because the frame has a bar")
+      (ok (> (second content) (second (getf frame :rect)))
+          "the picture starts below the frame's top")
+      (ok (<= (+ (second bar) (fourth bar)) (second content))
+          "and where the bar ends: no pixel of the client is under the title")
+      (let* ((title (find-if (lambda (node)
+                               (and (typep node 'scene:text-node)
+                                    (string= "in the bar" (scene:text-node-text node))))
+                             (overlay-children compositor)))
+             (font (scene:text-node-font title))
+             (size (and font
+                        (parse-integer font :start (1+ (position #\Space font
+                                                                 :from-end t))
+                                            :junk-allowed t))))
+        (ok (< (scene:node-y title) (second content))
+            "the title is in the bar, not over the picture")
+        (ok font "and it is shaped, so its size is the picture's")
+        (ok (and size (< size 10))
+            "at the scaled bar's height, not at the screen font's 10")))))
+
+(deftest an-overview-s-close-box-is-sized-to-its-frame
+  ;; The close box is the frame's scale, not eight layout pixels: an eight-pixel square in
+  ;; an eight-pixel bar is a red block the width of the bar, and one press target does not
+  ;; need to be drawn as though the picture were life size.
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 9)
+    (apply-rule-config compositor
+                       "(set-decoration :bar :always :bar-height 26 :border-width 0)")
+    (fake-window compositor :title "close me" :width 200 :height 150)
+    (let* ((view (coppice:overview-show compositor))
+           (tile (first (getf (coppice:overview-view-layout view) :tiles)))
+           (frame (first (getf tile :frames)))
+           (bar (getf frame :bar))
+           (close (getf frame :close)))
+      (ok close "the frame has a close box")
+      (ok (< (third close) 8) "smaller than the eight-pixel box it used to be")
+      (ok (>= (third close) 2) "and still something to press")
+      (ok (and bar (>= (second close) (second bar))
+               (<= (+ (second close) (fourth close))
+                   (+ (second bar) (fourth bar))))
+          "drawn inside the bar, where a title bar's own control is"))))
+
+(deftest a-bound-key-still-runs-behind-the-overview
+  ;; The overlay covers the screen, and the configuration's own keys are not its to eat:
+  ;; the console chord is the way out of a session whose keyboard is grabbed (D240), and
+  ;; a screenshot binding is how a person shows what the overlay looks like.  Both are
+  ;; bindings, and an overlay that swallowed them would trap the person behind it.
+  (with-coppice (compositor :width 800 :height 600)
+    (fake-window compositor :width 200 :height 150)
+    (let ((calls 0)
+          (vt (logior input:+modifier-control+ input:+modifier-mod1+)))
+      (cf:add-keybinding compositor "F1" (lambda () (incf calls)) :modifiers vt)
+      (coppice:overview-show compositor)
+      (cf:inject-key compositor "Control_L" :pressed)
+      (cf:inject-key compositor "Alt_L" :pressed)
+      (ok (eq t (cf:inject-key compositor "F1" :pressed))
+          "the chord is consumed, by its binding")
+      (ok (= 1 calls) "Ctrl+Alt+F1 still runs its command")
+      (ok (coppice:compositor-overview compositor) "and the overview stays up")
+      (cf:inject-key compositor "F1" :released)
+      (cf:inject-key compositor "Alt_L" :released)
+      (cf:inject-key compositor "Control_L" :released)
+      (ok (eq t (cf:inject-key compositor "j" :pressed))
+          "a key the overview answers itself is still its own")
+      (cf:inject-key compositor "j" :released)
+      (ok (eq t (cf:inject-key compositor "Escape" :pressed)) "Escape is the overview's")
+      (ok (null (coppice:compositor-overview compositor)) "and closes it")
+      (cf:inject-key compositor "Escape" :released))))
 
 (deftest the-overview-paints-the-screen-under-it
   ;; The nodes are what the overview builds; this is what reaches a pixel.  The

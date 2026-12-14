@@ -685,7 +685,6 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:snapshot-node
    #:make-snapshot-node
    #:buffer-drawable-p
-   #:snapshot-surface
    #:text-node
    #:make-text-node
    #:text-node-text

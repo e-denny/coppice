@@ -82,9 +82,6 @@ a strip that covers the picture would be worse than the picture.")
 (defparameter +overview-label-height+ 12
   "Layout pixels at the top of a tile, where its label goes.")
 
-(defparameter +overview-frame-border+ 1
-  "Layout pixels of frame rectangle left showing around a picture.")
-
 (defparameter +overview-highlight-border+ 2
   "Layout pixels of ring drawn round the selected frame, so the picture does not cover it.")
 
@@ -180,16 +177,44 @@ have none; the placeholder says so rather than leaving the tile anonymous."
         (format nil "~A ~A/~A" (or (output-name output) "output") region-name group-name)
         (format nil "~A/~A" region-name group-name))))
 
-(defun overview-close-rect (rect)
-  "The close box in the top-right corner of RECT, or NIL when RECT is too small for one.
+(defun overview-close-rect (rect size bar)
+  "The close box in RECT, SIZE pixels square, or NIL when RECT is too small for one.
 
-A box on a four-pixel picture would be all box, so a frame too small to hold one gets no
-close box and a press there is a press on the picture."
+SIZE is the frame's scaled share of +OVERVIEW-CLOSE-SIZE+, so the box is 2 or 3 pixels in a
+dense grid instead of an eight-pixel square that fills the bar it sits in.  BAR, when the
+frame draws one, is where the box goes -- inset from its right end and centred in it, which
+is where a title bar's own control would be; a frame with no bar puts the box in the
+picture's corner.  A box on a four-pixel picture would be all box, so a frame too small to
+hold one gets none and a press there is a press on the picture."
   (destructuring-bind (x y width height) rect
-    (when (and (>= width (* 3 +overview-close-size+))
-               (>= height (* 2 +overview-close-size+)))
-      (list (+ x (- width +overview-close-size+)) y
-            +overview-close-size+ +overview-close-size+))))
+    (when (and (>= width (* 3 size)) (>= height (* 2 size)))
+      (if bar
+          (destructuring-bind (bar-x bar-y bar-width bar-height) bar
+            (list (+ bar-x (- bar-width size 1))
+                  (+ bar-y (max 0 (floor (- bar-height size) 2)))
+                  size size))
+          (list (+ x (- width size)) y size size)))))
+
+(defun overview-bar-font (decoration bar-height)
+  "The font a frame's title is drawn with in the overview, or NIL.
+
+A bar is scaled with its frame, so its text is too: the size in the decoration's own font
+description, times the share of the bar that survived the scaling, in the decoration's own
+family.  A title scaled with the picture is a smudge at a dense grid and a name at a sparse
+one, which is what the screen would look like from the same distance; the alternative -- a
+legible font at a fixed size -- is text that covers most of a small bar.
+
+NIL when the bar is too short for a font at all, and NIL when the description has no size to
+scale, so a caller that gets NIL draws no title rather than a wrongly sized one."
+  (let* ((description (decoration-bar-font decoration))
+         (space (and description (position #\Space description :from-end t))))
+    (when space
+      (let ((family (subseq description 0 space))
+            (size (parse-integer description :start (1+ space) :junk-allowed t))
+            (bar (decoration-bar-height decoration)))
+        (when (and size (plusp size) (plusp bar) (>= bar-height 3))
+          (format nil "~A ~D" family
+                  (max 1 (round (* size bar-height) bar))))))))
 
 (defun overview-frame-title (client)
   "CLIENT's title, or NIL when it has none to show."
@@ -222,35 +247,57 @@ away is not drawn."
 
 RECTS is what WORKSPACE-FRAME-RECTS answers -- (FRAME X Y WIDTH HEIGHT) in the region's
 coordinates -- and CONTENT is the part of the tile below the label.  Each plist holds the
-frame, its rectangle in output coordinates, the live clients of its stack, the client that
+frame, its rectangle in output coordinates, the content rectangle inside its chrome, the
+bar it draws when its decoration draws one, the live clients of its stack, the client that
 is its tab, and the close box, if the frame is big enough for one.
 
 The arrangement is scaled rather than re-laid out: the group's own policy decided where its
 frames are, and a picture that rearranged them would be a second opinion about the same
 group."
-  (destructuring-bind (content-x content-y content-width content-height) content
+  (destructuring-bind (box-x box-y box-width box-height) content
     (multiple-value-bind (scale offset-x offset-y)
         (overview-fit (region-width region) (region-height region)
-                      content-width content-height)
-      (loop for (frame frame-x frame-y frame-width frame-height) in rects
-            for x = (+ content-x offset-x (round (* scale (- frame-x (region-x region)))))
-            for y = (+ content-y offset-y (round (* scale (- frame-y (region-y region)))))
-            for width = (round (* scale frame-width))
-            for height = (round (* scale frame-height))
-            ;; A frame that scaled away is left out rather than drawn as a sliver: it
-            ;; could not be identified, so it could not be chosen on purpose.
-            when (and (>= width +overview-minimum-frame-size+)
-                      (>= height +overview-minimum-frame-size+))
-              collect (let* ((rect (list x y width height))
-                             (clients (remove-if-not #'live-window-p (frame-stack frame)))
-                             (shown (frame-shown-client frame)))
-                        (list :frame frame
-                              :rect rect
-                              :clients clients
-                              :shown shown
-                              :title (overview-frame-title shown)
-                              :tabs (overview-tab-rects rect clients shown)
-                              :close (and clients (overview-close-rect rect))))))))
+                      box-width box-height)
+      ;; The frame's chrome is scaled with the frame, which is what makes the picture
+      ;; agree with the screen: a bar 26 pixels high on the screen is its own share of 26
+      ;; in the tile, the client's rectangle is the one below it, and a decoration that
+      ;; draws no bar leaves one rectangle with no band for a title to sit in.
+      (flet ((place (rect-x rect-y rect-width rect-height)
+               (list (+ box-x offset-x (round (* scale (- rect-x (region-x region)))))
+                     (+ box-y offset-y (round (* scale (- rect-y (region-y region)))))
+                     (round (* scale rect-width))
+                     (round (* scale rect-height)))))
+        (loop for (frame frame-x frame-y frame-width frame-height) in rects
+              for rect = (place frame-x frame-y frame-width frame-height)
+              for decoration = (frame-drawing-decoration frame)
+              for content-rect = (multiple-value-bind (x y width height)
+                                     (frame-content-rect decoration frame-x frame-y
+                                                         frame-width frame-height)
+                                   (place x y width height))
+              for bar = (let ((bar (frame-bar-rect decoration frame-x frame-y
+                                                  frame-width frame-height)))
+                          (and bar (apply #'place bar)))
+              for close-size = (max 2 (round (* +overview-close-size+ scale)))
+              ;; A frame that scaled away is left out rather than drawn as a sliver: it
+              ;; could not be identified, so it could not be chosen on purpose.
+              when (and (>= (third rect) +overview-minimum-frame-size+)
+                        (>= (fourth rect) +overview-minimum-frame-size+))
+                collect (let ((clients (remove-if-not #'live-window-p (frame-stack frame)))
+                              (shown (frame-shown-client frame)))
+                          (list :frame frame
+                                :rect rect
+                                :content content-rect
+                                :bar bar
+                                :clients clients
+                                :shown shown
+                                :title (overview-frame-title shown)
+                                :title-font (and bar
+                                                 (overview-bar-font decoration
+                                                                    (fourth bar)))
+                                :tabs (overview-tab-rects rect clients shown)
+                                :close (and clients
+                                            (overview-close-rect rect close-size
+                                                                 bar)))))))))
 
 (defun overview-tile (output region group rect index multiple-output-p)
   "TILE for GROUP of REGION on OUTPUT, drawn in RECT; INDEX is the tile's place in the grid.
@@ -345,39 +392,54 @@ moved far enough to be a drag.  GHOST is the footprint a drag carries under the 
     (scene:scene-add-overlay-node
      scene (scene:make-rect-node (max 1 width) (max 1 height) colour) :x x :y y)))
 
-(defun overview-add-label (scene text x y width colour)
+(defun overview-add-label (scene text x y width colour &key font)
   "Put TEXT at (X, Y), cut to WIDTH, in SCENE's overlay and return the node, or NIL.
+
+FONT, when given, is a Pango description: the text is shaped at that size and ellipsised by
+the shaper at WIDTH rather than cut for the bitmap font.  That is what a frame's title uses,
+because its size belongs to the picture rather than to the font -- the tile is a smaller
+screen, and the screen's title bar does not grow when the window does.
 
 A label with no room left after the cut is not drawn: a single ellipsis says nothing that
 the empty space does not."
-  (let ((cut (font:truncate-text text (max 1 width))))
+  (let* ((cut (if font text (font:truncate-text text (max 1 width))))
+         (node (if font
+                   (scene:make-text-node cut :colour colour :font font
+                                               :max-width (max 1 width))
+                   (scene:make-text-node cut :colour colour))))
     (when (plusp (length cut))
-      (scene:scene-add-overlay-node
-       scene (scene:make-text-node cut :colour colour) :x x :y y))))
+      (scene:scene-add-overlay-node scene node :x x :y y))))
 
 (defun overview-add-picture (scene compositor frame rect)
   "Put a snapshot of FRAME's tab into RECT, and return the node, or NIL when it has no pixels.
 
-The snapshot is taken at the size the picture is drawn at, once, so drawing it later is a
-copy rather than a resample.  A client with no drawable buffer -- or one that has gone
-between the layout and this call -- leaves the frame's rectangle showing, which is the same
-picture an empty frame has."
+RECT is the frame's content rectangle -- inside its border and its bar, the rectangle the
+client is configured to -- so the picture covers what the client owns and nothing the
+frame draws: the bar above it keeps its title, and a frame whose decoration draws no bar
+has its picture touching the border, which is what is on the screen.  The snapshot is
+taken at the size the picture is drawn at, once, so drawing it later is a copy rather
+than a resample.  A client with no drawable buffer -- or one that has gone between the
+layout and this call -- leaves the frame's rectangle showing, which is the same picture
+an empty frame has."
   (destructuring-bind (x y width height) rect
-    (let ((client (getf frame :shown))
-          (border +overview-frame-border+))
-      (when (and client (live-window-p client)
-                 (>= width (* 2 border)) (>= height (* 2 border)))
-        (let ((inner-width (- width (* 2 border)))
-              (inner-height (- height (* 2 border))))
-          (multiple-value-bind (octets pixel-width pixel-height)
-              (scene:snapshot-surface
-               client inner-width inner-height
-               :scale (scene:scene-scale (cf:compositor-scene compositor)))
-            (when octets
-              (scene:scene-add-overlay-node
-               scene (scene:make-snapshot-node octets pixel-width pixel-height
-                                               inner-width inner-height)
-               :x (+ x border) :y (+ y border)))))))))
+    (let ((client (getf frame :shown)))
+      (when (and client (live-window-p client) (plusp width) (plusp height))
+        (multiple-value-bind (octets pixel-width pixel-height)
+            ;; The window, not its toplevel surface: a client that paints its page
+            ;; into a sub-surface has a toplevel buffer that is chrome with a hole in
+            ;; it, so a picture of one buffer is a bar over nothing (D245).
+            (cf:snapshot-window
+             client width height
+             :scale (scene:scene-scale (cf:compositor-scene compositor))
+             ;; The session's own renderer, because a dma-buf client's picture is
+             ;; only drawable by the one that imported it; the reference renderer
+             ;; refuses it, and that refusal used to take the whole draw with it.
+             :renderer (cf:compositor-renderer compositor))
+          (when octets
+            (scene:scene-add-overlay-node
+             scene (scene:make-snapshot-node octets pixel-width pixel-height
+                                             width height)
+             :x x :y y)))))))
 
 (defun overview-add-tabs (scene frame)
   "Draw FRAME's tab strip, and return the number of tabs drawn.
@@ -394,26 +456,32 @@ part of the picture."
     (length tabs)))
 
 (defun overview-add-frame-title (scene frame)
-  "Put FRAME's title where it can be read: in its tabs, or over a single window's picture.
+  "Put FRAME's title where the screen has it: in the bar it draws, or in its tabs.
 
-A stacked frame names each tab, because that is what makes the strip a list of choices; a
-frame with one window puts the window's title at the top-left, over the picture.  Too little
-room means no title, since an ellipsis is not a name."
-  (let ((rect (getf frame :rect))
-        (tabs (getf frame :tabs)))
-    (destructuring-bind (x y width height) rect
-      (if tabs
-          (dolist (tab tabs)
-            (destructuring-bind (tab-x tab-y tab-width tab-height) (getf tab :rect)
-              (when (>= tab-height +overview-tab-height+)
-                (overview-add-label scene
-                                    (or (overview-frame-title (getf tab :client)) "")
-                                    (+ tab-x 2) (+ tab-y 1) (max 1 (- tab-width 4))
-                                    +overview-frame-title-colour+))))
-          (when (and (>= width 24) (>= height 16))
-            (overview-add-label scene (or (getf frame :title) "")
-                                (+ x 3) (+ y 2) (- width 6)
-                                +overview-frame-title-colour+)))))
+A stacked frame names each tab, because that is what makes the strip a list of choices.
+A frame with one window draws its title in the frame's own bar and nowhere else: whether
+there is a bar is the decoration's answer, so a frame whose configuration switched titles
+off draws no title here either, and one that draws a bar has the title inside it, above
+the picture rather than over it.  A bar scaled too short for the bitmap font gets no
+title, for the same reason a tab strip that short gets none."
+  (let ((tabs (getf frame :tabs))
+        (bar (getf frame :bar)))
+    (cond
+      (tabs
+       (dolist (tab tabs)
+         (destructuring-bind (tab-x tab-y tab-width tab-height) (getf tab :rect)
+           (when (>= tab-height +overview-tab-height+)
+             (overview-add-label scene
+                                 (or (overview-frame-title (getf tab :client)) "")
+                                 (+ tab-x 2) (+ tab-y 1) (max 1 (- tab-width 4))
+                                 +overview-frame-title-colour+)))))
+      (bar
+       (let ((font (getf frame :title-font)))
+         (destructuring-bind (bar-x bar-y bar-width bar-height) bar
+           (when (and font (>= bar-width 8))
+             (overview-add-label scene (or (getf frame :title) "")
+                                 (+ bar-x 2) (+ bar-y 1) (max 1 (- bar-width 4))
+                                 +overview-frame-title-colour+ :font font)))))))
   frame)
 
 (defun overview-draw (view)
@@ -448,7 +516,7 @@ would change the draw list's order, and a changed order is a full repaint by def
       (dolist (frame (getf tile :frames))
         (let ((rect (getf frame :rect)))
           (overview-add-rect scene rect +overview-frame-colour+)
-          (overview-add-picture scene compositor frame rect)
+          (overview-add-picture scene compositor frame (getf frame :content))
           (overview-add-tabs scene frame)
           (overview-add-frame-title scene frame)
           (let ((close (getf frame :close)))
@@ -780,16 +848,47 @@ window, not a second copy of its pixels (D206)."
 ;;; Keys
 ;;; ---------------------------------------------------------------------------
 
+(defparameter +overview-keys+
+  '("Tab" "ISO_Left_Tab" "j" "k" "h" "l" "Up" "Down" "Left" "Right"
+    "Return" "c" "Escape")
+  "The keys the overview answers itself, so they are never handed to a binding.
+
+Every other press goes to a binding when the configuration has one for it.  The overlay
+covers the screen, and it must not disable the configuration that put it there: the console
+chord (Ctrl+Alt+F1..F12) is the way out of a session whose keyboard is grabbed (D240), and
+a screenshot binding is how a person shows what the overlay looks like.  Both are bindings,
+and neither is the overlay's to eat.")
+
+(defun overview-yields-key-p (compositor name)
+  "True when NAME, with the modifiers down now, is a key COMPOSITOR has bound.
+
+A binding is the person's own configuration, and the overview is a view: the keys it does
+not answer itself are the configuration's.  A binding that changes the model leaves this
+overview as it was computed, and showing it again computes it again -- the same answer it
+gives after any change it did not make itself."
+  (and (not (member name +overview-keys+ :test #'string-equal))
+       (let ((modifiers (cf:compositor-modifiers compositor)))
+         (and modifiers
+              (cf.keybindings:binding-for (cf:compositor-keybindings compositor)
+                                          name
+                                          (input:modifiers-depressed modifiers))))))
+
 (defun overview-key (compositor name state)
   "Act on the key NAME in STATE while the overview is open, and return true.
 
-Only a press acts, and every press is consumed, including one the overview does not use: a
-client the overview is covering must not be typed into by a keypress aimed at the overlay,
-and a key that fell through to the framework would open a switcher on top of the overview.
+Only a press acts, and a press the overview does not use is still consumed: a client the
+overview is covering must not be typed into by a keypress aimed at the overlay, and a key
+that fell through to the framework would open a switcher on top of the overview.  The one
+exception is a press the configuration has bound, which is the compositor's own key and
+runs behind the overlay (OVERVIEW-YIELDS-KEY-P).
 
 Tab and j/k walk the entries, h/l walk the tiles, Enter chooses and Escape closes.  The
 tile keys are what the grid is for: a region's other group is one key away instead of a
 walk through every window of the current one."
+  (when (and (compositor-overview compositor)
+             (eq state :pressed)
+             (overview-yields-key-p compositor name))
+    (return-from overview-key nil))
   (when (eq state :pressed)
     (let ((view (compositor-overview compositor)))
       (when view
@@ -890,7 +989,9 @@ This is the command a binding calls: (define-key \"Super+o\" (overview-toggle)).
 
 The framework asks this seam before a grab or a binding, which is exactly where a modal
 overlay belongs: a key pressed while the overview is up is the overview's, and the same
-seam is what stops Alt+Tab from drawing a second overlay on top of it."
+seam is what stops Alt+Tab from drawing a second overlay on top of it.  The overview gives
+back the one kind of key that is not its to answer -- a press the configuration bound, so
+the console chord keeps working behind it (OVERVIEW-YIELDS-KEY-P)."
   (if (compositor-overview compositor)
       (overview-key compositor name state)
       (call-next-method)))

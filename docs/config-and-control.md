@@ -515,12 +515,20 @@ nothing else, and a window's frame carries a snapshot of its picture with a labe
 it naming the region and group.  A frame with several windows draws a strip of tabs along its
 bottom, one segment per window with that window's title, the shown one marked -- and a press
 on a segment chooses that window, so a stack's other tabs are visible choices rather than
-keyboard-only ones.  A frame with one window puts its title over the picture instead; a frame
-too small for a readable strip or title gets neither, because an ellipsis is not a name.
+keyboard-only ones.  A frame with one window draws its title in the frame's own bar and
+nowhere else, so what the overview shows is the frame's chrome scaled with the frame: a
+decoration that draws no bar (titles switched off) gets no title in the overview either, and
+the picture is the client's rectangle -- inside the border and the bar -- rather than the
+frame's.  A bar's title is shaped at the bar's scaled size -- the decoration's own family and a
+size proportional to the bar -- so the tile's title is the picture's, not the overlay's;
+a strip scaled too short for the font gets none, because an ellipsis is not a name.  A
+frame's close box is scaled with the frame too, and sits in the bar.
 While it is up the overview owns the keyboard and
 the pointer: Tab and j/k walk every client, h/l jump to the next tile with a client, Return
 chooses the window under the ring, `c` closes it, Escape hides the overview, and a key it does
-not use is swallowed rather than typed into a window the person cannot see.  The pointer
+not use is swallowed rather than typed into a window the person cannot see.  The one press it
+does not take is one the configuration has bound: a binding is the compositor's own key, so
+the console chord (Ctrl+Alt+F1..F12) and a screenshot binding still run behind the overlay.  The pointer
 presses and releases are its too: a click chooses the picture it landed on, a drag of more than
 four pixels carries the window to the frame under the pointer (a drop into another region is a
 membership change, so the single-display rule applies), and a drag also carries the window's
