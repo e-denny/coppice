@@ -15018,3 +15018,123 @@ A well-behaved client is untouched: Firefox on a fresh profile took 2540x1364 an
 frame's `configure-retried` stayed NIL. The whole suite is green: 43 suites / 1310 tests.
 What the walk has to answer is the case that started this: launch Firefox onto workspace
 2 and see whether it fills the frame now, or whether it is the clamp rather than the drop.
+
+## D242 — A picture is drawn by the session's renderer, and a dropped callback is logged
+
+**What was wrong.** On a VT session (2560x1440 at scale 3/2, nine regions of one group
+each, six clients) Super+o took a long time to show anything and then showed a grid of
+tiles with no windows in them. The model is not the problem: `overview-layout` answers
+**0.0 ms** on the live session's own image -- nine tiles, six entries, the right
+rectangles. The draw is. `overview-draw` puts up the sheet, the tiles, the labels and the
+two rings, then asks `scene:snapshot-surface` for the first frame's picture, and
+`snapshot-surface` made its target with `(render:make-target width height)` -- the
+*reference*, pixman renderer -- whatever the session draws its frames with. Pixman refuses
+a client dma-buf by design, and the refusal is an error:
+
+```
+cf.render.pixman cannot draw a client dma-buf (2085x2046, fourcc #x34325241)
+```
+
+Two of those were sitting in that session's libinput driver, one per press
+(`input-driver-callback-errors`). Three things then compound:
+
+1. The error escapes `overview-draw` before its last `cf:request-frame`, so nothing asks
+   for a frame and the overlay appears only at the next unrelated repaint -- the "really
+   long time". What is on screen when it does appear is whatever was added before the
+   first picture.
+2. `overview-show` sets `compositor-overview` *before* drawing, so the view stays up with
+   most of it missing; the next Super+o hides a view nobody saw.
+3. `cf.backend.libinput:deliver` catches a policy sink's error into `callback-errors` and
+   says nothing at any level. From the tty, the failure was invisible.
+
+The GPU path could always have done it. A 200x150 snapshot of that same client through the
+session's own gles2 renderer takes 3 ms -- 1 ms to make the target, 2 ms to compose and
+read back -- and answers 120000 octets.
+
+**The decision.** `snapshot-surface` takes `:renderer`, and both callers -- the overview's
+picture and the switcher's thumbnail -- pass `(cf:compositor-renderer compositor)`, which
+`cf` exports now. The reference renderer is still the default and NIL still means it, so a
+session with no GPU renderer (headless, the unit tests, a pixman session) is unchanged and
+no caller has to ask whether its compositor has one. The capability is asked before the
+target is made: a dma-buf with a renderer that cannot import it answers NIL, the same
+answer as a surface with no buffer, because *drawable* is the buffer's question and this
+is the renderer's.
+
+`deliver` logs a dropped callback error at `:warn` with the event's kind and the condition,
+and still records it. `:warn` sits above the default `:info`, so it is seen without
+turning on debug output, and the list stays for a REPL and for a test.
+
+**What this does not change.** A picture is still one snapshot taken at open, at the box's
+device size, drawn later as a 1:1 copy (D52). Nothing here draws a client's buffer outside
+the geometry it declared (D241's rejected alternative), and the overview is still a
+computation of the model, not stored state (D146).
+
+**Consequences.** A dma-buf client has a picture in the overview and in the switcher on a
+GPU session; a picture that cannot be taken leaves its frame rectangle and keeps the rest
+of the overlay; and the next policy error a binding or a sink signals reaches the log
+instead of only a slot. On a GPU session a snapshot is one small target on that renderer
+plus a readback per client per opening -- 3 ms a picture, measured -- where it used to be
+pixman's memory; a pixman session's cost is what it was.
+
+**Evidence.** `wayland.test.switcher` gains
+`a-dma-buf-picture-is-drawn-by-the-session-s-renderer`: the reference renderer answers no
+picture for a dma-buf rather than signalling, and a renderer that imports one draws it,
+into a target of its own. `wayland.test.libinput`'s
+`a-sink-that-signals-does-not-stop-decoding` now also asserts the `:warn` line, the
+condition's text and the event's kind. What this still owes is the walk that found it:
+Super+o in a real GPU session with a dma-buf client on screen.
+
+## D245 — A window's picture is its surface tree, drawn from the frame's own items
+
+**What was wrong.** Firefox on workspace 2 had no picture in the overview -- a frame with
+a title and nothing under it -- while the terminals on workspace 1 did. The window's own
+buffer was not the reason: the workspace-2 toplevel is a `shm 5184x2832` buffer (scale 2,
+so 2592x1416 logical) that holds **only the chrome**. Rows 30 and 100 carry ~1k and ~4k
+nonzero bytes, rows 500..2000 carry 44 (the frame edge), row 2800 ~1k: a title bar, a
+border and a strip at the bottom, and a transparent hole where the page is. The page is a
+sub-surface above it:
+
+```
+region/2 Firefox toplevel -> subsurfaces-above: 1 x (dmabuf 2540x1327, scale 1)
+```
+
+That is what Firefox does: the content process paints into a sub-surface and the toplevel
+keeps the browser's chrome. A snapshot of the toplevel's current buffer is therefore a
+title bar over nothing, whatever renderer takes it -- measured with the reference renderer
+and with the session's gles2 renderer, both answered the same near-empty picture. D242
+fixed which renderer draws a picture; it could not fix *what* a picture is of.
+
+**The decision.** A window is a surface tree, and its picture is that tree. `cf:snapshot-window`
+(in `cf.backend.headless`, where surfaces and their nodes meet) walks the surface's
+sub-surfaces in the protocol's order -- below, the surface, above, each with its own
+descendants -- collects each node's draw items with `scene:collect-draw-items`, draws them
+into one target with `scene:draw-item`, and reads it back. So a picture is built from the
+same items a frame draws, at the picture's own scale, which is what keeps a thumbnail from
+becoming a second opinion about the same window: sub-surface offsets, transforms, viewports
+and clips are the frame's, not re-derived here.
+
+Two things had to be said for that to work. `collect-draw-items` gained `:include-hidden`,
+because a frame draws the screen and a picture draws *the window it is of*, which is usually
+not on the screen at all -- a window on another workspace is what an overlay exists for.
+And the per-item capability test from D242 moved with the code: a buffer whose pixels the
+picture's renderer cannot read (a dma-buf under the reference renderer, a wl_shm buffer
+whose pool is gone) is left out rather than signalled, and a window whose every item was
+left out has no picture. `scene:snapshot-surface` -- the single-buffer version -- is gone;
+one picture function, one answer.
+
+**Consequences.** The overview and the switcher now show a browser, a video player or
+anything else that paints through sub-surfaces, and they show it as the screen draws it.
+A picture costs one target and one readback per window per opening, plus one item list --
+the walk is the same one `sync-subsurface-nodes` already does per frame. A client that
+paints its content into a sub-surface *and* keeps that sub-surface below its chrome still
+pictures correctly, because the order is the protocol's. The known limit is unchanged: a
+client that stops painting while it is hidden (a suspended tab, a minimised player) has the
+last buffer it painted, and the picture shows that, which is honest.
+
+**Evidence.** `wayland.test.subsurface` gains `a-window-s-picture-holds-its-sub-surface`:
+with a parent 20x10 blue and a child 8x4 red at the origin, `cf:snapshot-window` answers a
+20x10 picture whose pixel at (1, 1) is the child's colour and whose pixel at (10, 5) is the
+parent's -- the same two pixels the frame has. The overview's own tests still pass: a fake
+window with a mapped buffer still gets a picture, and a window with none gets none. The
+whole suite is green: 43 suites / 1314 tests, and `purity` passes. The walk owed is the
+reported one: Super+o with Firefox on workspace 2, and Alt+Tab over it.

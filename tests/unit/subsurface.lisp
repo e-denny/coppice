@@ -617,3 +617,54 @@ parent commit."
              (ok (= #xFF000000 (render-pixel compositor 1 1))
                  "the output behind it is what is left"))
         (ffi:close-fd socket)))))
+
+;;; ---------------------------------------------------------------------------
+;;; A window's picture, which is the whole surface tree
+;;; ---------------------------------------------------------------------------
+;;
+;; A thumbnail and an overview tile show a *window*, and a window is a surface tree: a
+;; client that paints its content into a sub-surface leaves its toplevel buffer as chrome
+;; with a transparent hole where the content goes.  CF:SNAPSHOT-WINDOW draws the run the
+;; frame draws, which is what these read back.
+
+(defun picture-pixel (octets width x y)
+  "The 0xAARRGGBB pixel at (X, Y) of a premultiplied ARGB raster WIDTH pixels wide."
+  (let ((offset (* 4 (+ x (* width y)))))
+    (logior (aref octets offset)
+            (ash (aref octets (+ offset 1)) 8)
+            (ash (aref octets (+ offset 2)) 16)
+            (ash (aref octets (+ offset 3)) 24))))
+
+(deftest a-window-s-picture-holds-its-sub-surface
+  ;; The child covers the parent's top-left 8x4 at its own offset, so a picture of the
+  ;; toplevel alone would be blue there.  Red says the sub-surface was drawn, and blue
+  ;; elsewhere says the toplevel's own buffer was drawn too.
+  (with-subsurface-compositor (compositor :width 100 :height 80)
+    (let* ((display (cf:compositor-display compositor))
+           (socket (raw-connect display)))
+      (unwind-protect
+           (progn
+             (map-parent-then-child display socket)
+             (commit-surface display socket 31)
+             (ok (= #xFFFF0000 (render-pixel compositor 1 1))
+                 "the frame draws the child over the parent")
+             ;; The window is then moved off the output's corner, because a picture is
+             ;; measured from the window and a frame from the output: an item placed at
+             ;; the node's place on the output instead of at the picture's top-left is
+             ;; only visible once the two are not the same point.
+             (let ((parent (server-object display 31)))
+               (scene:set-node-position (cf:surface-scene-node parent) 30 20)
+               (cf:render-frame compositor)
+
+               (multiple-value-bind (octets width height)
+                   (cf:snapshot-window parent 20 10)
+                 (ok octets "the window has a picture")
+                 (ok (equal (list width height) (list 20 10))
+                     "at the box's device size")
+                 (ok (= #xFFFF0000 (picture-pixel octets width 1 1))
+                     "the sub-surface is in it, at the offset the client asked for")
+                 (ok (= #xFF0000FF (picture-pixel octets width 10 5))
+                     "and the toplevel's own buffer everywhere else")
+                 (ok (= #xFF0000FF (picture-pixel octets width 19 9))
+                     "and its far corner, so nothing is shifted by the window's place"))))
+        (ffi:close-fd socket)))))

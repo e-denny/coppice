@@ -1388,6 +1388,96 @@ sub-surface draw above the surface it belongs to rather than at the top of the s
             ;; The parent is not on screen: its children must not be either.
             (sync-subsurface-tree compositor surface 0 0 nil))))))
 
+;;; ---------------------------------------------------------------------------
+;;; A window's picture is its surface tree
+;;; ---------------------------------------------------------------------------
+;;
+;; A window is not one buffer.  A client may paint its content into a sub-surface --
+;; a browser does, and leaves its toplevel buffer as chrome with a transparent hole
+;; where the page goes -- so a picture of the surface's own buffer is a title bar over
+;; nothing.  What the screen shows is the run SYNC-SUBSURFACE-NODES orders: the
+;; sub-surfaces below, the surface's node, the sub-surfaces above.
+;;
+;; A picture is that run drawn into a target of its own, and it is built from the same
+;; draw items a frame draws (SCENE:COLLECT-DRAW-ITEMS then SCENE:DRAW-ITEM), which is
+;; what keeps it from becoming a second opinion about the same window.  The copy has to
+;; exist because a thumbnail is a constant: a picture drawn straight from the client's
+;; buffer changes whenever the client draws, and repaints the panel with it (D52).
+
+(defun collect-window-items (surface origin-x origin-y scale items)
+  "Push SURFACE's tree's draw items onto ITEMS, bottom to top; return ITEMS.
+
+ORIGIN-X and ORIGIN-Y are the window's own top-left in layout coordinates, so every item
+comes out relative to it, and SCALE is the ratio of device pixels to layout coordinates
+for the picture -- not the output's scale, because a picture is smaller than the window it
+shows.
+
+The order is the protocol's, the same one SYNC-SUBSURFACE-TREE gives the frame.  A node's
+visibility is ignored: a window on a workspace that is not showing is what an overlay is
+for, and what it would look like is what its nodes say."
+  (dolist (subsurface (srv:surface-subsurfaces-below surface))
+    (setf items (collect-window-items (srv:subsurface-surface subsurface)
+                                      origin-x origin-y scale items)))
+  (let ((node (surface-scene-node surface)))
+    (when node
+      (setf items (scene:collect-draw-items node (- origin-x) (- origin-y) scale items
+                                           :include-hidden t))))
+  (dolist (subsurface (srv:surface-subsurfaces-above surface))
+    (setf items (collect-window-items (srv:subsurface-surface subsurface)
+                                      origin-x origin-y scale items)))
+  items)
+
+(defun drawable-picture-item-p (item renderer)
+  "True when ITEM can be drawn by RENDERER: a picture is only drawn from pixels it can read.
+
+A buffer that is not drawable, or a dma-buf under a renderer that cannot import one, is
+left out rather than signalled.  A frame trusts BUFFER-USABLE-P because it draws only what
+the session advertised; a snapshot is asked for a specific renderer, which may be the
+reference one, and a window whose every item was left out has no picture at all."
+  (if (eq (scene:draw-item-kind item) :buffer)
+      (let ((buffer (scene:draw-item-buffer item)))
+        (and (render:buffer-drawable-p buffer)
+             (or (not (typep buffer 'render:dmabuf-buffer))
+                 (render:renderer-dmabuf-p renderer))))
+      t))
+
+(defun snapshot-window (surface width height &key (scale 1) renderer)
+  "Return SURFACE's window -- the surface and its sub-surfaces -- into a WIDTH x HEIGHT box.
+
+SURFACE is the window's toplevel surface, WIDTH and HEIGHT the layout box the picture is
+drawn in, SCALE the output scale and RENDERER the renderer the session draws its frames
+with, which defaults to the reference renderer (NIL means that too).  A 72x48 box on a
+scale-2 output becomes a 144x96 picture: the resolution it will be drawn at, never more
+and never less, so drawing it later is a 1:1 copy with no filter.
+
+RENDERER is not a detail.  A client's buffer is drawn by the renderer that imported it, and
+the two answer differently: the reference renderer draws wl_shm and refuses a dma-buf, a
+GPU renderer draws both.  A buffer RENDERER cannot draw is the same answer as no pixels,
+which is why the capability is asked of each item before it is drawn.
+
+Returns (values OCTETS PIXEL-WIDTH PIXEL-HEIGHT), premultiplied ARGB8888 at the output's
+resolution for that box, or NIL when there is nothing to draw."
+  (let ((node (and surface (surface-scene-node surface))))
+    (when node
+      (let* ((renderer (or renderer (render:reference-renderer)))
+             (device-width (max 1 (round (* width scale))))
+             (device-height (max 1 (round (* height scale))))
+             (item-scale (/ device-width (max 1 (scene:node-width node))))
+             (target (render:make-target device-width device-height :renderer renderer)))
+        (unwind-protect
+             (multiple-value-bind (origin-x origin-y) (scene:node-position node)
+               (let ((items (collect-window-items surface origin-x origin-y
+                                                  item-scale nil)))
+                 (let ((drawn 0))
+                   (dolist (item (nreverse items))
+                     (when (drawable-picture-item-p item renderer)
+                       (scene:draw-item target item)
+                       (incf drawn)))
+                   (when (plusp drawn)
+                     (values (render:target-octets-copy target)
+                             device-width device-height)))))
+          (render:destroy-target target))))))
+
 (defmethod srv:surface-subsurface-lost ((surface cf-surface))
   "The sub-surface role went away: stop drawing SURFACE at its old place.
 

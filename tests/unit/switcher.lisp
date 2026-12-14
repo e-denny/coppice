@@ -214,6 +214,68 @@ WIDTH and HEIGHT are the picture's size in pixels.  Returns COLOUR."
             (ash (aref octets (+ offset 2)) 16)
             (ash (aref octets (+ offset 3)) 24))))
 
+;;; ---------------------------------------------------------------------------
+;;; A renderer that draws a dma-buf
+;;; ---------------------------------------------------------------------------
+;;
+;; A picture is drawn by the renderer that imported the client's buffer, and the two
+;; renderers answer differently: the reference one draws wl_shm and refuses a dma-buf.
+;; SNAPSHOT-SURFACE therefore takes the session's renderer, and the definitions below
+;; are the other side of that question -- a renderer that says it imports a dma-buf, a
+;; target it makes, and an octet only it produces, so a test can see which renderer
+;; drew the picture rather than only that a picture came back.
+
+(defclass picture-renderer (cf.render:renderer) ())
+
+(defclass picture-target (cf.render:render-target) ())
+
+(defun make-picture-renderer ()
+  (make-instance 'picture-renderer :name "picture" :description "imports a dma-buf"))
+
+(defmethod cf.render:renderer-dmabuf-p ((renderer picture-renderer))
+  (declare (ignore renderer))
+  t)
+
+(defmethod cf.render:make-render-target ((renderer picture-renderer) width height)
+  (make-instance 'picture-target :renderer renderer :width width :height height
+                                 :stride (* 4 width)))
+
+(defmethod cf.render:destroy-target ((target picture-target))
+  (declare (ignore target))
+  nil)
+
+(defmethod cf.render:composite-buffer ((target picture-target) buffer
+                                       &key x y width height transform filter)
+  (declare (ignore buffer x y width height transform filter))
+  target)
+
+(defmethod cf.render:target-set-clip ((target picture-target) region)
+  (declare (ignore region))
+  target)
+
+(defmethod cf.render:target-clear-clip ((target picture-target))
+  target)
+
+(defmethod cf.render:target-octets-copy ((target picture-target))
+  (make-array (* 4 (cf.render:target-width target) (cf.render:target-height target))
+              :element-type '(unsigned-byte 8) :initial-element 7))
+
+(defun dmabuf-buffer (width height)
+  "A dma-buf buffer with one import entry: pixels, in GPU memory, that nothing here opens.
+
+WIDTH and HEIGHT are its pixel size.  The import entry is a placeholder, which is all
+BUFFER-DRAWABLE-P asks of it, and the plane's descriptor is -1 so that a buffer that dies
+with the test has nothing to close."
+  (let ((buffer (make-instance 'cf.render:dmabuf-buffer
+                               :client nil :id 5 :interface nil
+                               :width width :height height
+                               :fourcc #x34325258
+                               :planes (list (cf.render:make-dmabuf-plane -1 0 256 0))
+                               :opaque-p t)))
+    (push (cons (make-picture-renderer) :an-import)
+          (cf.render:dmabuf-buffer-imports buffer))
+    buffer))
+
 (defun focus-stack-of (compositor)
   (cf:compositor-focus-stack compositor))
 
@@ -591,6 +653,25 @@ Returns the three surfaces as a list (A B C), in the order they were focused."
                      "and it is drawn at the box's layout size, times the scale")))
           (wayland.ffi:unmap-file mapping (* 16 4 8))
           (wayland.ffi:close-fd fd))))))
+
+(deftest a-dma-buf-picture-is-drawn-by-the-session-s-renderer
+  ;; The reference renderer refuses a dma-buf, and a picture that signalled while being
+  ;; built would take the whole overlay's draw with it -- which is how a full-screen
+  ;; Firefox left the overview with no windows in it at all.  The answer for a buffer
+  ;; this renderer cannot draw is no picture; a session that has a GPU renderer hands its
+  ;; own over, and then the picture is that renderer's, not the reference one's.
+  (with-compositor (compositor :width 320 :height 240)
+    (let ((window (window compositor :title "GPU" :width 64 :height 48)))
+      (setf (srv:surface-current-buffer window) (dmabuf-buffer 64 48))
+      (ok (cf.render:buffer-drawable-p (srv:surface-current-buffer window))
+          "the client's buffer has pixels to take")
+      (ok (null (cf:snapshot-window window 32 24))
+          "the reference renderer cannot draw it, and says so as no picture")
+      (multiple-value-bind (octets width height)
+          (cf:snapshot-window window 32 24 :renderer (make-picture-renderer))
+        (ok octets "the session's renderer draws it")
+        (ok (= 7 (aref octets 0)) "into a target that renderer made")
+        (ok (equal (list width height) '(32 24)) "at the box's pixel size")))))
 
 (deftest a-thumbnail-is-taken-once-and-not-followed-around
   ;; A client may repaint whenever it likes.  The picture in the row does not move

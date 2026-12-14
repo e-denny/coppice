@@ -544,10 +544,16 @@ would be freed by whichever driver closed first."
 The sink is a function rather than a generic function because it is a *policy*
 seam -- a compositor's seat, a test's recording list -- and not an implementation
 seam like the kernel calls.  A sink that signals is recorded in the driver's
-CALLBACK-ERRORS, not propagated: input decoding must not stop because a policy
-objected to one event."
+CALLBACK-ERRORS and logged, not propagated: input decoding must not stop because
+a policy objected to one event, and a policy that fails where nobody can see it
+is not a policy that failed quietly -- it is one that failed invisibly, which is
+exactly how a dma-buf the overview could not draw went unnoticed for a whole
+session."
   (handler-case (funcall (input-driver-sink driver) kind payload)
-    (error (condition) (push condition (input-driver-callback-errors driver))))
+    (error (condition)
+      (srv:log-message :warn "a ~(~A~) callback signalled and was dropped: ~A"
+                       kind condition)
+      (push condition (input-driver-callback-errors driver))))
   kind)
 
 (defun device-info (device)

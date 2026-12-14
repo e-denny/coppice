@@ -182,9 +182,16 @@ opens."
     (when (and (plusp window-width) (plusp window-height))
       (multiple-value-bind (width height) (thumbnail-size window-width window-height)
         (multiple-value-bind (octets pixel-width pixel-height)
-            (scene:snapshot-surface
+            ;; The window's surface tree, not its toplevel buffer: a client that
+            ;; paints its page into a sub-surface has a toplevel buffer that is
+            ;; chrome with a hole in it (D245).
+            (headless:snapshot-window
              surface width height
-             :scale (scene:scene-scale (headless:compositor-scene compositor)))
+             :scale (scene:scene-scale (headless:compositor-scene compositor))
+             ;; The renderer that imported the client's buffer: a dma-buf has no
+             ;; picture under the reference renderer, and a switcher row that is
+             ;; all titles is not what a picture is for.
+             :renderer (headless:compositor-renderer compositor))
           (when octets
             (list :octets octets :pixel-width pixel-width :pixel-height pixel-height
                   :width width :height height)))))))

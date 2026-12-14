@@ -280,16 +280,27 @@ so the recording is reversed to recover arrival order."
     (ok (null (delivered :key)))))
 
 (deftest a-sink-that-signals-does-not-stop-decoding
+  ;; The error is recorded *and* logged.  A policy seam that keeps its own failures to
+  ;; itself is how a dma-buf the overview could not draw went unseen for a whole session:
+  ;; the condition was in the driver's list and nowhere the person at the screen could
+  ;; look, so the session appeared to do nothing at all.
   (let ((driver (li:make-input-driver
                  :width 100 :height 100
                  :sink (lambda (kind payload)
                          (declare (ignore kind payload))
-                         (error "sink policy failed")))))
+                         (error "sink policy failed"))))
+        (log (make-string-output-stream)))
     (unwind-protect
-         (progn
+         (let ((srv:*log-stream* log)
+               (srv:*log-level* :warn))
            (ok (eq :key (li:apply-raw-event
                          driver (raw :keyboard-key :key 30 :key-state :pressed))))
            (ok (= 1 (length (li:input-driver-callback-errors driver))))
+           (let ((line (get-output-stream-string log)))
+             (ok (search "[warn]" line) "the dropped error is logged at :warn")
+             (ok (search "sink policy failed" line) "with the condition's own text")
+             (ok (search "a key callback" line)
+                 "and the kind of event it was handling"))
            (li:apply-raw-event driver (raw :keyboard-key :key 31 :key-state :pressed))
            (ok (= 2 (li:input-driver-key-count driver))))
       (li:close-input driver))))

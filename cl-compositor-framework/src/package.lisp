@@ -627,6 +627,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:scene-render
    #:scene-render-items
    #:scene-draw-list
+   #:collect-draw-items
    #:scene-background-region
    #:scene-damage-between
    #:scene-consume-damage
@@ -1655,6 +1656,7 @@ the INJECT-* calls stand in for an input device.")
    #:on-pointer-motion
    #:window-node-p
    #:surface-scene-node
+   #:snapshot-window
    #:surface-pointer-image-p
    #:compositor-grab
    #:compositor-focus-stack
@@ -2095,6 +2097,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:on-pointer-motion
                 #:window-node-p
                 #:surface-scene-node
+                #:snapshot-window
                 #:compositor-grab
                 #:compositor-focus-stack
                 #:compositor-keybindings
@@ -2292,6 +2295,7 @@ defines it.")
    #:compositor-seat
    #:compositor-modifiers
    #:compositor-scene
+   #:compositor-renderer
    #:compositor-cursor-x
    #:compositor-cursor-y
    #:seat-pointer-cursor-image
@@ -2375,6 +2379,7 @@ defines it.")
    #:switcher-key
    #:window-node-p
    #:surface-scene-node
+   #:snapshot-window
    #:compositor-grab
    #:compositor-focus-stack
    #:compositor-keybindings

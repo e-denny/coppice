@@ -722,6 +722,16 @@ Window management
       clickable; a frame with one window puts its title over the picture; a drag carries the
       window's footprint under the pointer; and a window leaving its group rebuilds the
       overview instead of taking it away (D206)
+- [x] a window's picture drawn from its surface tree -- the surface and its sub-surfaces, in
+      the protocol's order, from the same draw items a frame draws -- so a client that paints
+      its page into a sub-surface (a browser) has a picture instead of a title bar over a
+      transparent hole; hidden nodes are drawn, and an item the renderer cannot read is left
+      out rather than signalled (D245). Owed: Super+o and Alt+Tab with Firefox on workspace 2
+- [x] an overlay's pictures drawn by the session's own renderer, so a dma-buf client has
+      one in the overview and in the switcher, and a buffer that renderer cannot draw is
+      no picture rather than a draw that stops at it; and a policy callback that signals
+      is logged at :warn, not only recorded (D242). Owed: Super+o on a GPU session with a
+      dma-buf client on screen
 - [x] window rules (app-id/title → region/group/layout/float): added with
       `add-window-rule`, applied when a window maps, first match wins, and a rule's layout
       goes to the destination group (D157)

@@ -1074,8 +1074,17 @@ A zero width or height means they miss, which is a clip that draws nothing."
             (y2 (min (+ ay ah) (+ by bh))))
         (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))
 
-(defun make-buffer-item (node surface scale)
-  "Return a draw item for SURFACE drawn at NODE's position, in device pixels.
+(defun make-buffer-item (node surface x y scale)
+  "Return a draw item for SURFACE drawn at X, Y, in device pixels.
+
+X and Y are NODE's *accumulated* position in layout coordinates -- its own and every
+ancestor's -- so a node under something that is itself placed is drawn where the frame
+draws it rather than where it says it is relative to its parent.  COLLECT-DRAW-ITEMS
+computes that position for every kind of node; a buffer node that read NODE-X itself was
+the one kind that could disagree with the frame, and a picture taken from a window's own
+origin is where that showed: the item landed at the window's place on the output instead
+of at the picture's top-left, and a window far enough along the output fell outside the
+picture entirely.
 
 The item's destination is the surface's layout size, which a viewport may have
 changed, and its source is the whole buffer unless the client set a viewport source
@@ -1087,10 +1096,8 @@ what is not drawn cannot hide anything above it.  Damage and opaque rectangles s
 the destination's coordinates."
   (let* ((buffer (surface-current-buffer surface))
          (buffer-scale (max 1 (or (surface-buffer-scale surface) 1)))
-         (node-x (node-x node))
-         (node-y (node-y node))
-         (origin-x (scale-coordinate (+ node-x (surface-current-x surface)) scale))
-         (origin-y (scale-coordinate (+ node-y (surface-current-y surface)) scale))
+         (origin-x (scale-coordinate (+ x (surface-current-x surface)) scale))
+         (origin-y (scale-coordinate (+ y (surface-current-y surface)) scale))
          (transform (or (surface-buffer-transform surface) 0)))
     (multiple-value-bind (display-width display-height)
         (render:buffer-display-size (render:buffer-pixel-width buffer)
@@ -1112,11 +1119,11 @@ the destination's coordinates."
               (let ((x-scale (/ layout-width source-width))
                     (y-scale (/ layout-height source-height)))
                 (setf draw-x (scale-coordinate
-                              (- (+ node-x (surface-current-x surface))
+                              (- (+ x (surface-current-x surface))
                                  (* source-x x-scale))
                               scale)
                       draw-y (scale-coordinate
-                              (- (+ node-y (surface-current-y surface))
+                              (- (+ y (surface-current-y surface))
                                  (* source-y y-scale))
                               scale)
                       draw-width (max 1 (round (* full-width x-scale scale)))
@@ -1302,6 +1309,7 @@ picture is the case where it is not."
                        pixel-width pixel-height))
           (render:destroy-target target))))))
 
+
 (defun make-bitmap-item (node x y scale)
   "Return a draw item for bitmap NODE.
 
@@ -1327,7 +1335,7 @@ bilinearly so it keeps its shape instead of growing an uneven edge."
                      :filter (scale-filter scale)
                      :cursor-p nil)))
 
-(defun collect-draw-items (node base-x base-y scale items)
+(defun collect-draw-items (node base-x base-y scale items &key (include-hidden nil))
   "Push NODE's subtree's draw items onto ITEMS, back to front; return ITEMS.
 
 BASE-X and BASE-Y are NODE's parent's accumulated position in layout
@@ -1337,14 +1345,17 @@ order because PUSH prepends, so the caller reverses the result.
 A node that is not visible contributes nothing and leaves ITEMS alone: a hidden
 window in the middle of a group must not take the items collected before it with
 it, which is why the accumulator is returned outside the visibility test rather
-than as the body of it."
-  (when (node-visible-p node)
+than as the body of it.  INCLUDE-HIDDEN is for the one caller that is not drawing
+a frame: a window's picture is taken from nodes the screen is not showing, because
+a window on another workspace is exactly what an overlay is for."
+  (when (or include-hidden (node-visible-p node))
     (let ((x (+ base-x (node-x node)))
           (y (+ base-y (node-y node))))
       (cond
         ((tree-node-p node)
          (dolist (child (node-children node))
-           (setf items (collect-draw-items child x y scale items))))
+           (setf items (collect-draw-items child x y scale items
+                                           :include-hidden include-hidden))))
         ((buffer-node-p node)
          (let* ((surface (buffer-node-surface node))
                 (buffer (and surface (surface-current-buffer surface))))
@@ -1354,7 +1365,7 @@ than as the body of it."
            (when (and buffer
                       (srv:buffer-usable-p buffer)
                       (surface-mapped-p surface))
-             (push (make-buffer-item node surface scale) items))))
+             (push (make-buffer-item node surface x y scale) items))))
         ((rect-node-p node)
          (let* ((colour (rect-node-color node))
                 (radius (scale-radius (rect-node-radius node) scale))

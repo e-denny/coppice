@@ -685,16 +685,23 @@ node has a position in its parent's space, a visibility flag and a parent.
   because a pixel's coverage depends on the shape only through its distance to the outline
   and that distance is zero between the corners: a frame-sized shape costs its corners, not
   its area (D228).
-- **A row's picture is a snapshot, taken once** (D52). `scene:snapshot-surface` reads a
-  surface's current buffer into premultiplied ARGB8888 at *the resolution it will be drawn at*
-  (the layout box times the output scale), and `make-snapshot-node` draws those octets as a box.
+- **A row's picture is a snapshot, taken once** (D52). `cf:snapshot-window` renders a window --
+  the surface *and its sub-surfaces*, in the protocol's order -- into premultiplied ARGB8888 at
+  *the resolution it will be drawn at* (the layout box times the output scale), from the same
+  draw items a frame draws, and `make-snapshot-node` draws those octets as a box. A window is not
+  one buffer: a client may paint its content into a sub-surface and leave its toplevel buffer as
+  chrome with a transparent hole where the content goes, so a picture of one buffer is a frame
+  with nothing in it (D245).
   Drawing is then a 1:1 copy -- no filter, no per-frame resample -- and the picture is a constant,
   which is what makes it honest with the damage diff: the item's signature carries the octets,
   and a vector we allocated does not change, so a client that keeps repainting its window does
   not keep repainting its thumbnail. It is a `bitmap-node`, not a `buffer-node`, for exactly that
   reason: a buffer node's size and content are the client's, a snapshot's are ours. The single
   downscale happens at open, bilinear -- pictures, unlike glyphs, do not want nearest. A window
-  with no buffer gets no picture rather than a placeholder.
+  with no buffer gets no picture rather than a placeholder. `snapshot-window` takes the session's
+  renderer, because a client's buffer is drawn by the one that imported it: the reference renderer
+  refuses a dma-buf outright, and a picture item the renderer cannot draw is that same no-picture
+  answer rather than an error, so one client can never take an overlay's draw with it (D242).
 - **`set-node-size` resizes what the compositor owns**: a rectangle (a selection bar is as tall as
   the row it selects, D52) and a bitmap's drawn size. A buffer node's size is the client's answer,
   a text node's is its font's, and a snapshot's is the box it was taken for; setting those would
