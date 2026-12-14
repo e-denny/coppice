@@ -5233,3 +5233,50 @@ the point of the fake is that nobody has to remember to pass anything."
            (ok (and (first fired) (>= (first fired) 0.5))
                "the report carries how long the loop was silent"))
       (coppice:stop-stall-guard session))))
+
+;;; ---------------------------------------------------------------------------
+;;; A client that does not take the size it was given
+;;; ---------------------------------------------------------------------------
+;;
+;; The configure that arrives with a map is the one a client is least likely to take:
+;; Firefox, given a size that is nearly the output's width, keeps the window it started
+;; with and shows no sign of it until something else asks (D241).  The compositor asks
+;; again on the commit that disagrees, and exactly once per size, so a client clamped by
+;; its own maximum is not fought over every frame.
+
+(deftest a-disagreeing-commit-is-asked-once-and-a-taken-size-is-not
+  (with-coppice (compositor :width 800 :height 600)
+    (multiple-value-bind (surface node toplevel shell)
+        (fake-window compositor :width 200 :height 150 :app-id "a-client")
+      (declare (ignore node))
+      ;; The map's own layout asks for the slot, and the idle sends it.
+      (run-idles compositor)
+      (let ((asked-width (srv:xdg-toplevel-configure-width toplevel))
+            (asked-height (srv:xdg-toplevel-configure-height toplevel)))
+        (ok (and (plusp asked-width) (plusp asked-height))
+            "the window was asked for its slot's size")
+        (let ((asked (length (recording-toplevel-configures toplevel))))
+          ;; The client answers with a window one pixel narrower, which is the shape of
+          ;; the bug: a client that took the height and not the width of what it was
+          ;; given.
+          (setf (srv:xdg-surface-window-geometry shell)
+                (list 0 0 (1- asked-width) asked-height))
+          (cf:on-surface-commit compositor surface)
+          (run-idles compositor)
+          (ok (= (1+ asked) (length (recording-toplevel-configures toplevel)))
+              "a commit smaller than the slot asks for the slot again")
+          ;; The client answers the same way again.  One repeat is the whole policy: a
+          ;; client whose maximum is smaller than its slot would otherwise be asked on
+          ;; every frame.
+          (cf:on-surface-commit compositor surface)
+          (run-idles compositor)
+          (ok (= (1+ asked) (length (recording-toplevel-configures toplevel)))
+              "the repeat is not repeated")
+          ;; And a client that took what it was given is left alone.
+          (setf (srv:xdg-surface-window-geometry shell)
+                (list 0 0 asked-width asked-height))
+          (let ((settled (length (recording-toplevel-configures toplevel))))
+            (cf:on-surface-commit compositor surface)
+            (run-idles compositor)
+            (ok (= settled (length (recording-toplevel-configures toplevel)))
+                "a client that took its size is not asked again")))))))

@@ -556,6 +556,54 @@ Returns WINDOW."
         (srv:request-toplevel-size toplevel width height))))
   window)
 
+(defun window-content-size (window)
+  "WINDOW's own size in layout pixels, as two values, or NIL when it has none.
+
+A client with client-side decorations declares the window inside a buffer that also
+holds its shadow, so the declaration is the answer; one that declares nothing is its
+whole buffer, which the node already carries."
+  (let ((clip (window-geometry-clip window)))
+    (cond
+      (clip (values (third clip) (fourth clip)))
+      ((cf:surface-scene-node window)
+       (let ((node (cf:surface-scene-node window)))
+         (values (scene:node-width node) (scene:node-height node))))
+      (t nil))))
+
+(defun retry-toplevel-size (window frame)
+  "Ask WINDOW's client once more for the size its frame gave it, and return true when it
+was asked.
+
+A client that maps with a size of its own may drop or clamp the configure that arrives
+with the map: Firefox, given one that is nearly the output's width, keeps the window it
+started with, and nothing about the window changes again until a person touches it, so
+the window sits smaller than its frame and the frame's own fill shows beside it (D241).
+The last configure is what was asked for, so the client's own size against it is the
+whole question, and asking again is the answer to a disagreement.
+
+The repeat is bounded by the size that was asked: a frame remembers the last size it
+repeated a configure for, so a client that cannot take the size at all -- one clamped by
+its own maximum, or one holding a fixed size -- is asked once and then left alone. A
+commit that disagrees with a *different* size is a different question and is asked
+again, because that means the slot has moved and the client has not followed it."
+  (let* ((toplevel (window-toplevel window))
+         (asked (and toplevel
+                     (list (srv:xdg-toplevel-configure-width toplevel)
+                           (srv:xdg-toplevel-configure-height toplevel)))))
+    (when (and asked (plusp (first asked)) (plusp (second asked)))
+      (multiple-value-bind (width height) (window-content-size window)
+        (when (and width height
+                   (or (/= width (first asked)) (/= height (second asked)))
+                   (not (equal asked (frame-configure-retried frame))))
+          (setf (frame-configure-retried frame) asked)
+          (srv:request-toplevel-size toplevel (first asked) (second asked))
+          (srv:log-message
+           :debug
+           "client ~D: surface ~D took ~Dx~D of the ~Dx~D it was given; asking again"
+           (srv:client-id (srv:resource-client window))
+           (srv:resource-id window) width height (first asked) (second asked))
+          t)))))
+
 (defun window-grabbed-p (node compositor)
   "True when COMPOSITOR's live grab owns NODE.
 

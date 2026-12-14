@@ -39,7 +39,12 @@ order and never needs to know the shape of the tree above them."))
    (decoration :initarg :decoration :initform nil :accessor frame-decoration)
    (decoration-nodes :initform nil :accessor frame-decoration-nodes)
    (extent :initarg :extent :initform nil :accessor frame-extent)
-   (maximized-p :initform nil :accessor frame-maximized-p))
+   (maximized-p :initform nil :accessor frame-maximized-p)
+   ;; The size a configure has already been repeated for, as (WIDTH HEIGHT), or NIL.
+   ;; A client may drop or clamp the configure that arrives with the map, and the one
+   ;; repeat per size is what keeps a client that really cannot take the size from
+   ;; being asked again on every commit (RETRY-TOPLEVEL-SIZE).
+   (configure-retried :initform nil :accessor frame-configure-retried))
   (:documentation
    "One container of a group: a stack of clients with one of them shown.
 

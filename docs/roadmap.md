@@ -570,6 +570,10 @@ Core
       is the live walk -- away for a minute and back, away for ten (the idle policy's
       `blank`) and back -- with the switch's two new log lines read against the idle
       policy's, and with the pointer and a key pressed after each return
+- [x] a window that does not take the size it was given at map is asked again on the commit
+      that disagrees, once per size: a client that clamps is not fought over every frame
+      (D241).  What is owed is the walk: launch Firefox onto workspace 2 and read whether
+      it fills the frame now, or whether what is left is the clamp rather than the drop
 - [x] a session whose loop wedges gives the keyboard back instead of taking the machine
       with it: a stall guard runs in a thread outside the reactor, and a loop that has not
       finished a cycle for `*stall-seconds*` ends the process -- the death is what closes

@@ -546,6 +546,10 @@ node has a position in its parent's space, a visibility flag and a parent.
   shadow around a client-side decoration is not drawn over the frame's border or the window
   beside it.  The clip is intersected with a viewport's destination, and the node's opaque
   rectangles are clipped with it, so pixels that are not drawn cannot hide anything above them.
+  The declaration is therefore also the size that is drawn, so a client that has not taken the
+  size it was configured for is drawn smaller than its slot -- a configure is a request, and a
+  compositor asks again on the commit that disagrees instead of trusting it to have been
+  honoured (`coppice`'s `retry-toplevel-size`, D241).
 - **A sub-surface is a sibling root node, gathered around its parent's**: a
   `wl_subsurface` gives a second surface a place relative to its parent, and the framework
   keeps the two as separate root nodes because `surface-scene-node` is a buffer node

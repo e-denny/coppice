@@ -2056,7 +2056,11 @@ Returns the framework's answer."
     (let ((frame (window-frame surface compositor)))
       (when frame
         (resync-frame-decoration frame)
-        (resync-window-position surface frame compositor)))))
+        (resync-window-position surface frame compositor)
+        ;; The commit is the client's answer to the last configure, and it is the only
+        ;; moment the two sizes can be compared.  A client that has not taken the size
+        ;; is asked once more (RETRY-TOPLEVEL-SIZE says why, and what bounds it).
+        (retry-toplevel-size surface frame)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Configuring outputs, rules and region trees
