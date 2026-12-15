@@ -32,6 +32,10 @@ Both default to 0 and must not be negative.  Returns the layout."
 (defmethod layout-insertion ((layout floating))
   :float)
 
+(defmethod layout-floats-p ((layout floating))
+  "A floating layout gives every frame its own rectangle instead of dividing the region."
+  t)
+
 (defmethod layout-frame-rects ((layout floating) group x y width height)
   "Give each frame of GROUP its own rectangle inside the region.
 

@@ -314,30 +314,50 @@ and its client-side decoration live, so a person aiming at the edge is less exac
 A window smaller than this has no title area left to grab and nothing to read, so a drag
 stops here rather than at a sliver.")
 
+(defun frame-stack-index (compositor frame)
+  "Where FRAME's shown client sits in COMPOSITOR's scene, or NIL when it is not on screen.
+
+The index is the position in the scene root's child list, so a later (higher) number is a
+window drawn over an earlier one.  A frame with no shown client, a client whose node is
+hidden, and a frame that has not been drawn yet have no index: they cannot be hit by a
+press, because there are no pixels there to hit (D249)."
+  (let* ((scene (cf:compositor-scene compositor))
+         (children (and scene (scene:node-children (scene:scene-root scene))))
+         (client (frame-shown-client frame))
+         (node (and client (cf:surface-scene-node client))))
+    (when (and children node (scene:node-visible-p node))
+      (position node children))))
+
 (defun floating-frame-at (compositor x y)
   "The floating frame under (X, Y), as a plist, or NIL.
 
 Only the selected group of each region is on screen, so only those groups are searched.
 The rectangles are the ones WORKSPACE-FRAME-RECTS reports, so the press lands where the
-window is drawn.  A later floating frame is stacked over an earlier one, so the search
-runs from the top of the list down."
-  (dolist (output (compositor-outputs compositor))
-    (dolist (region (region-leaves (first (output-regions output))))
-      (let ((group (region-selection region)))
-        (when group
-          (dolist (entry (reverse (workspace-frame-rects group
-                                                          (region-x region)
-                                                          (region-y region)
-                                                          (region-width region)
-                                                          (region-height region))))
-            (destructuring-bind (frame frame-x frame-y frame-width frame-height) entry
-              (when (and (member frame (workspace-floating-frames group) :test #'eq)
-                         (<= frame-x x (+ frame-x frame-width))
-                         (<= frame-y y (+ frame-y frame-height)))
-                (return-from floating-frame-at
-                  (list :frame frame :group group :region region
-                        :rect (list frame-x frame-y frame-width frame-height))))))))))
-  nil)
+window is drawn.  A frame floats when it is in the group's FLOATING list or when the
+group's layout floats -- the :floating layout has frames of its own too, even though they
+remain leaves of the tree.  The frame drawn highest in the scene wins when two overlap; a
+maximized frame is left alone, because its rectangle is not where its pixels are."
+  (let ((best nil) (best-index -1))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (region (region-leaves (first (output-regions output))))
+        (let ((group (region-selection region)))
+          (when group
+            (dolist (entry (workspace-frame-rects group
+                                                  (region-x region)
+                                                  (region-y region)
+                                                  (region-width region)
+                                                  (region-height region)))
+              (destructuring-bind (frame frame-x frame-y frame-width frame-height) entry
+                (when (and (workspace-floating-frame-p group frame)
+                           (not (frame-maximized-p frame))
+                           (<= frame-x x (+ frame-x frame-width))
+                           (<= frame-y y (+ frame-y frame-height)))
+                  (let ((index (frame-stack-index compositor frame)))
+                    (when (and index (> index best-index))
+                      (setf best (list :frame frame :group group :region region
+                                       :rect (list frame-x frame-y frame-width frame-height))
+                            best-index index))))))))))
+    best))
 
 (defun floating-edges (rect x y)
   "The edges or corner of RECT the pointer at (X, Y) is close enough to resize from.
@@ -429,13 +449,16 @@ stops that side at the limit and lets the other axis keep following."
     (setf (frame-rect (floating-grab-frame grab)) moved)
     (apply-layout (floating-grab-compositor grab))))
 
-(defun begin-floating-grab (compositor floating x y)
+(defun begin-floating-grab (compositor floating x y &key mode (edges nil edges-supplied-p))
   "Start moving or resizing the window FLOATING describes, with the pointer at (X, Y).
 
 A press within +FLOATING-RESIZE-TOLERANCE+ of an edge or corner resizes from it, and a
-press anywhere else inside the window moves it.  Returns the grab."
+press anywhere else inside the window moves it.  MODE and EDGES are for a press on a
+frame's own chrome: the title bar moves the window even at a point the tolerance would
+call an edge, and a corner of the bar still resizes from its corner.  Returns the grab."
   (let* ((rect (getf floating :rect))
-         (edges (floating-edges rect x y)))
+         (edges (if edges-supplied-p edges (floating-edges rect x y)))
+         (mode (or mode (if edges :resize :move))))
     (cf:start-grab
      compositor
      (make-instance 'floating-grab
@@ -443,7 +466,7 @@ press anywhere else inside the window moves it.  Returns the grab."
                     :group (getf floating :group)
                     :region (getf floating :region)
                     :compositor compositor
-                    :mode (if edges :resize :move)
+                    :mode mode
                     :edges edges
                     :start-x x
                     :start-y y
@@ -461,10 +484,93 @@ agree about which group is showing to say where it lives."
       (dolist (group (coerce (region-groups region) 'list))
         (let ((frame (workspace-frame-of group client)))
           (when (and frame
-                     (member frame (workspace-floating-frames group) :test #'eq))
+                     (workspace-floating-frame-p group frame)
+                     (not (frame-maximized-p frame)))
             (return-from floating-frame-of-client
               (values frame group region)))))))
   nil)
+
+(defun frame-chrome-hit (compositor x y)
+  "The topmost frame under (X, Y) and what a bare press on its chrome would do, or NIL.
+
+Returns a plist (:frame FRAME :group GROUP :region REGION :rect RECT :mode MODE :edges
+EDGES), or NIL when the point is on a client's pixels rather than on chrome the compositor
+drew.  The bar of a frame is chrome: on a floating frame it moves the window, on a tiled
+one it focuses it.  A floating frame's border and edge tolerance also resize it -- a
+corner resizes even where it meets the bar.  Only the topmost frame under the point is
+asked, so a bar behind another window is never pressed through it; a frame whose bar was
+configured away and whose border is zero has no bare-press chrome at all, which keeps a
+window with client-side decoration entirely the client's."
+  (let ((best-frame nil) (best-group nil) (best-region nil) (best-rect nil)
+        (best-index -1))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (region (region-leaves (first (output-regions output))))
+        (let ((group (region-selection region)))
+          (when group
+            (dolist (entry (workspace-frame-rects group
+                                                  (region-x region)
+                                                  (region-y region)
+                                                  (region-width region)
+                                                  (region-height region)))
+              (destructuring-bind (frame frame-x frame-y frame-width frame-height) entry
+                (let ((index (frame-stack-index compositor frame)))
+                  (when (and index (frame-shown-client frame) (> index best-index)
+                             (<= frame-x x (+ frame-x frame-width))
+                             (<= frame-y y (+ frame-y frame-height)))
+                    (setf best-frame frame
+                          best-group group
+                          best-region region
+                          best-rect (list frame-x frame-y frame-width frame-height)
+                          best-index index)))))))))
+    (when best-frame
+      (destructuring-bind (frame-x frame-y frame-width frame-height) best-rect
+        (let* ((decoration (frame-drawing-decoration best-frame))
+               (bar (frame-bar-rect decoration frame-x frame-y
+                                    frame-width frame-height))
+               (on-bar (and bar
+                            (destructuring-bind (bar-x bar-y bar-width bar-height) bar
+                              (and (<= bar-x x (+ bar-x bar-width))
+                                   (< x (+ bar-x bar-width))
+                                   (<= bar-y y (+ bar-y bar-height))
+                                   (< y (+ bar-y bar-height))))))
+               (floating (and (workspace-floating-frame-p best-group best-frame)
+                              (not (frame-maximized-p best-frame))))
+               (edges (and floating (floating-edges best-rect x y)))
+               (chrome (or (decoration-bar-drawn-p decoration)
+                           (plusp (decoration-border-width decoration))))
+               (corner (and edges
+                            (or (member :left edges) (member :right edges))
+                            (or (member :top edges) (member :bottom edges))))
+               (mode (cond ((and floating chrome corner) :resize)
+                           (on-bar (if floating :move :focus))
+                           ((and floating chrome edges) :resize)
+                           (t nil))))
+          (when mode
+            (list :frame best-frame :group best-group :region best-region
+                  :rect best-rect :mode mode :edges edges)))))))
+
+(defun press-frame-chrome (compositor chrome x y)
+  "Focus the frame CHROME names and start the drag its chrome promises; return true.
+
+A press on any frame's bar gives its shown client the keyboard and raises it with its
+popups.  A bar on a floating frame -- one in the group's floating list or one the
+:floating layout keeps at its own rectangle -- also starts a move grab, so dragging the
+bar carries the window; a corner or edge of such a frame starts a resize grab instead.
+A tiled frame's bar only focuses it, because the arrangement owns where it sits (D158)."
+  (let ((frame (getf chrome :frame))
+        (group (getf chrome :group))
+        (client (frame-shown-client (getf chrome :frame))))
+    (when (and group client)
+      (focus-client group client compositor))
+    (when (member (getf chrome :mode) '(:move :resize))
+      (begin-floating-grab compositor
+                           (list :frame frame :group group
+                                 :region (getf chrome :region)
+                                 :rect (getf chrome :rect))
+                           x y
+                           :mode (getf chrome :mode)
+                           :edges (getf chrome :edges))))
+  t)
 
 (defun coppice-compositor-of-grab (grab)
   "The coppice compositor owning GRAB, or NIL when another system's compositor does.
@@ -744,6 +850,19 @@ the group is what says which other windows it can line up with."
                                 (first (cf:compositor-focus-stack compositor)))
     (when frame (values frame region group))))
 
+(defun floating-frame-current-rect (group frame region)
+  "The rectangle GROUP's layout currently draws FRAME with, as (X Y WIDTH HEIGHT).
+
+A frame that has only just joined a :floating layout may have no FRAME-RECT yet and is
+still cascaded on screen; this asks WORKSPACE-FRAME-RECTS, which the drawing also reads,
+so a key that nudges the window starts from the pixels the person is looking at."
+  (let ((entry (find frame
+                     (workspace-frame-rects group
+                                            (region-x region) (region-y region)
+                                            (region-width region) (region-height region))
+                     :key #'first :test #'eq)))
+    (when entry (rest entry))))
+
 (defun move-floating (direction &key (step +floating-nudge-step+) (snap t) grid
                                   (compositor *compositor*))
   "Move the focused floating window STEP pixels in DIRECTION and return its rectangle.
@@ -763,19 +882,20 @@ holds it.
 Returns the rectangle the window now has, or NIL when the focused client is not a
 floating window, so a binding that moves one is harmless while a tile has the focus."
   (multiple-value-bind (frame region group) (focused-floating-frame compositor)
-    (when (and frame (frame-rect frame))
-      (let* ((before (frame-rect frame))
-             (dx (ecase direction (:left (- step)) (:right step) ((:up :down) 0)))
-             (dy (ecase direction (:up (- step)) (:down step) ((:left :right) 0)))
-             (moved (move-floating-rect before dx dy region))
-             (rect (if snap
-                       (snap-moved-rect moved before (direction-edge direction) region
-                                        (floating-neighbours group frame region)
-                                        :grid grid)
-                       moved)))
-        (setf (frame-rect frame) rect)
-        (apply-layout compositor)
-        rect))))
+    (let ((before (and frame (or (frame-rect frame)
+                                 (floating-frame-current-rect group frame region)))))
+      (when before
+        (let* ((dx (ecase direction (:left (- step)) (:right step) ((:up :down) 0)))
+               (dy (ecase direction (:up (- step)) (:down step) ((:left :right) 0)))
+               (moved (move-floating-rect before dx dy region))
+               (rect (if snap
+                         (snap-moved-rect moved before (direction-edge direction) region
+                                          (floating-neighbours group frame region)
+                                          :grid grid)
+                         moved)))
+          (setf (frame-rect frame) rect)
+          (apply-layout compositor)
+          rect)))))
 
 (defun resize-floating (direction &key (step +floating-nudge-step+) (snap t) grid
                                      (compositor *compositor*))
@@ -791,20 +911,21 @@ another window, in line with one, or on the grid GRID names.
 Returns the rectangle the window now has, or NIL when the focused client is not a
 floating window."
   (multiple-value-bind (frame region group) (focused-floating-frame compositor)
-    (when (and frame (frame-rect frame))
-      (let* ((before (frame-rect frame))
-             (dx (ecase direction (:left (- step)) (:right step) ((:up :down) 0)))
-             (dy (ecase direction (:up (- step)) (:down step) ((:left :right) 0)))
-             (resized (resize-floating-rect before (list (direction-edge direction))
-                                            dx dy region))
-             (rect (if snap
-                       (snap-resized-rect resized before (direction-edge direction) region
-                                          (floating-neighbours group frame region)
-                                          :grid grid)
-                       resized)))
-        (setf (frame-rect frame) rect)
-        (apply-layout compositor)
-        rect))))
+    (let ((before (and frame (or (frame-rect frame)
+                                 (floating-frame-current-rect group frame region)))))
+      (when before
+        (let* ((dx (ecase direction (:left (- step)) (:right step) ((:up :down) 0)))
+               (dy (ecase direction (:up (- step)) (:down step) ((:left :right) 0)))
+               (resized (resize-floating-rect before (list (direction-edge direction))
+                                              dx dy region))
+               (rect (if snap
+                         (snap-resized-rect resized before (direction-edge direction) region
+                                            (floating-neighbours group frame region)
+                                            :grid grid)
+                         resized)))
+          (setf (frame-rect frame) rect)
+          (apply-layout compositor)
+          rect)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; What the pointer looks like
@@ -831,15 +952,23 @@ belongs to the client."
 (defun update-cursor-shape (compositor)
   "Show the shape the gesture under the pointer would use, and return it.
 
-The gesture needs the modifier (D150, D158), so a shape is shown only while it is held: a
-resize arrow without the modifier would promise a press that the client receives.  Nothing
-happens when nothing is under the pointer, which is the arrow."
-  (set-cursor-shape (if (drag-modifier-p compositor)
-                        (cursor-shape-at compositor
-                                         (cf:compositor-cursor-x compositor)
-                                         (cf:compositor-cursor-y compositor))
-                        :arrow)
-                    compositor))
+With the drag modifier held the shape is the one CURSOR-SHAPE-AT finds -- a floating
+window's body or edges, or a boundary line.  Without it only the chrome the compositor
+drew can promise a press: a floating frame's bar is the move arrow and its border or edge
+its resize arrow, while the client's own pixels stay the client's, so the arrow is the
+honest shape there (D159).  Nothing under the pointer is the arrow."
+  (let* ((x (cf:compositor-cursor-x compositor))
+         (y (cf:compositor-cursor-y compositor)))
+    (set-cursor-shape
+     (if (drag-modifier-p compositor)
+         (cursor-shape-at compositor x y)
+         (let ((chrome (frame-chrome-hit compositor x y)))
+           (cond ((null chrome) :arrow)
+                 ((eq (getf chrome :mode) :resize)
+                  (cursor-shape-for-edges (getf chrome :edges)))
+                 ((eq (getf chrome :mode) :move) :move)
+                 (t :arrow))))
+     compositor)))
 
 (defmethod cf:on-pointer-motion ((compositor coppice-compositor))
   "A motion over a boundary or a floating edge shows what the press would do.
@@ -878,18 +1007,22 @@ the arrow, or the shape the pointer would have without a drag, comes back."
   (update-cursor-shape (floating-grab-compositor grab)))
 
 (defmethod cf:on-pointer-button ((compositor coppice-compositor) button state)
-  "A press on a tab chooses it; otherwise Super and the left button drag a window or a boundary.
+  "A press on a tab or a frame's chrome chooses it; a drag moves or resizes a floating window.
 
 A press on a tab is the bar's: it selects the client whose tab it landed on, whether or
 not a modifier is held, because the bar is chrome rather than a client's pixels.  A press
-on a floating window moves it, or resizes it from the edge or corner it landed
-on; a floating window is drawn over the tiles, so it hears the press before a boundary
-line behind it does.  A press on a boundary line resizes the two sides as before.  The
+on a frame's title bar focuses its window and raises it, and on a floating window starts a
+drag that moves it -- that gesture needs no modifier because the bar is the compositor's
+own chrome.  A press on a floating frame's border or edge resizes it without a modifier
+too.  With the drag modifier held, the whole floating frame -- one in the group's floating
+list or one the :floating layout keeps at its own rectangle -- moves, or resizes within
+eight pixels of an edge, and a boundary line behind it resizes the two sides; the floating
+window is drawn over the tiles, so it hears the press before a line behind it does.  The
 press that starts a drag is consumed, and so is the release: the grab owns the pointer
-until then, which is why a client never sees a press it should not act on.  A press that
-is on neither, or without the modifier, takes the framework's path -- focus what is
-under the pointer and let the client hear the click.  A drag-and-drop in flight owns the
-pointer, so the press belongs to the drag that is carrying something."
+until then, which is why a client never sees a press it should not act on.  A press on a
+client's pixels without the modifier takes the framework's path -- focus what is under the
+pointer and let the client hear the click.  A drag-and-drop in flight owns the pointer,
+so the press belongs to the drag that is carrying something."
   ;; A press on a tab is chrome's, before any gesture: it chooses the tab the pointer
   ;; names, the same operation a key does, and the client never sees the click.
   (when (and (eq button :left) (eq state :pressed)
@@ -902,18 +1035,24 @@ pointer, so the press belongs to the drag that is carrying something."
         (return-from cf:on-pointer-button t))))
   (prog1
       (if (and (eq button :left) (eq state :pressed)
-               (not (srv:data-drag-active-p (cf:compositor-seat compositor)))
-               (drag-modifier-p compositor))
+               (not (srv:data-drag-active-p (cf:compositor-seat compositor))))
           (let* ((x (cf:compositor-cursor-x compositor))
                  (y (cf:compositor-cursor-y compositor))
-                 (floating (floating-frame-at compositor x y)))
+                 (modified (drag-modifier-p compositor))
+                 (floating (floating-frame-at compositor x y))
+                 (chrome (and (not modified) (frame-chrome-hit compositor x y))))
             (cond
-              (floating (begin-floating-grab compositor floating x y) t)
-              (t
+              ((and modified floating)
+               (begin-floating-grab compositor floating x y)
+               t)
+              ((and modified (not floating))
                (let ((boundary (boundary-at compositor x y)))
                  (if boundary
                      (progn (begin-boundary-grab compositor boundary x y) t)
-                     (call-next-method))))))
+                     (call-next-method))))
+              (chrome
+               (press-frame-chrome compositor chrome x y))
+              (t (call-next-method))))
           (call-next-method))
     ;; A press can change the keyboard focus without going through any command: the
     ;; framework's click-to-focus runs inside CALL-NEXT-METHOD, and a command is not on

@@ -102,6 +102,19 @@ only a policy that divides by the frame tree can say where its draggable lines a
   (declare (ignore group x y width height))
   nil)
 
+(defgeneric layout-floats-p (layout)
+  (:documentation
+   "True when LAYOUT leaves each frame at its own rectangle rather than dividing space.
+
+A tiling layout computes a rectangle per frame and keeps none, so a frame's own RECT
+is ignored; the floating layout gives every frame its own RECT and cascades one that has
+none.  A drag or a nudge that asks whether a window is free asks this through the group,
+because a frame in the tree of a floating layout is as free as one of a group's floating
+frames (D156, D158, D249)."))
+
+(defmethod layout-floats-p ((layout layout))
+  nil)
+
 ;;; ---------------------------------------------------------------------------
 ;;; Geometry helpers, for policies to build on
 ;;; ---------------------------------------------------------------------------

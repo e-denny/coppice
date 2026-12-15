@@ -638,7 +638,9 @@ Layouts
       left button, and is resized from an edge or corner; a client's own `xdg_toplevel.move`
       or `.resize` ends as the same rectangle (D158).  Which modifier it is, is the file's:
       `SET-DRAG-MODIFIER` moves the whole gesture, so a session nested inside
-      a compositor that takes Super keeps it (D210)
+      a compositor that takes Super keeps it (D210).  The frames of a `:floating` layout
+      move, resize and nudge the same way, and a frame's title bar focuses and raises its
+      window and drags a floating one without a modifier (D250)
 - [x] a client's own move or resize request on a *tiled* window is refused rather than run
       as a free grab: the arrangement owns a tile's rectangle, and a grab let the window
       slide out from under its frame's border until the release snapped it back (D211)

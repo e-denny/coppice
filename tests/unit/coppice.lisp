@@ -2303,6 +2303,114 @@ WIDTH and HEIGHT are the size the client asks for."
           "the click focused the window, as before")
       (cf:inject-pointer-button compositor :left :released))))
 
+(deftest a-window-in-a-floating-layout-is-dragged-with-super-and-the-left-button
+  ;; The :floating layout leaves frames in the group's tree but draws each at its own
+  ;; rectangle.  Dragging one has to treat those frames as free too, not only the frames
+  ;; in WORKSPACE-FLOATING-FRAMES, or switching a workspace to floating gives windows
+  ;; that look loose and cannot be moved (D249's walk).
+  (with-coppice (compositor :width 1000 :height 600 :workspace-count 1)
+    (let ((group (coppice:current-workspace compositor)))
+      (fake-window compositor)
+      (multiple-value-bind (second) (fake-window compositor)
+        (declare (ignore second))
+        (coppice:set-layout :floating :group group :compositor compositor)
+        (let* ((frame (coppice:window-frame (first (coppice:workspace-windows group))
+                                            compositor))
+               (rect (rest (find frame (coppice:workspace-frame-rects group 0 0 1000 600)
+                                 :key #'first :test #'eq))))
+          (cf:inject-key compositor "Super_L" :pressed)
+          (cf:inject-pointer-motion compositor
+                                    (+ (first rect) (floor (third rect) 2))
+                                    (+ (second rect) (floor (fourth rect) 2)))
+          (ok (eq t (cf:inject-pointer-button compositor :left :pressed))
+              "a press inside a floating-layout window starts a drag")
+          (cf:inject-pointer-motion compositor
+                                    (+ (first rect) (floor (third rect) 2) 50)
+                                    (+ (second rect) (floor (fourth rect) 2)))
+          (ok (equal (list (+ (first rect) 50) (second rect)
+                           (third rect) (fourth rect))
+                     (coppice:frame-rect frame))
+              "and the window follows the pointer")
+          (cf:inject-pointer-button compositor :left :released)
+          (cf:inject-key compositor "Super_L" :released)
+          (ok (null (cf:compositor-grab compositor)) "the release ends the drag"))))))
+
+(deftest a-floating-layout-window-is-nudged-from-where-it-is-drawn
+  ;; A frame that joined a :floating layout with no remembered rectangle is cascaded on
+  ;; screen.  A key nudge has to start from that drawn rectangle instead of doing nothing
+  ;; because FRAME-RECT is still NIL.
+  (with-coppice (compositor :width 1000 :height 600 :workspace-count 1)
+    (let ((group (coppice:current-workspace compositor)))
+      (coppice:set-layout :floating :group group :compositor compositor)
+      (fake-window compositor)
+      (let* ((frame (first (coppice:container-frames (coppice:workspace-frames group))))
+             (drawn (rest (find frame (coppice:workspace-frame-rects group 0 0 1000 600)
+                                :key #'first :test #'eq))))
+        (ok (null (coppice:frame-rect frame)) "the frame starts with no rectangle of its own")
+        (ok (equal (list (+ (first drawn) 10) (second drawn)
+                         (third drawn) (fourth drawn))
+                   (coppice:move-floating :right :step 10 :snap nil
+                                          :compositor compositor))
+            "the nudge moves it from the rectangle the layout draws")))))
+
+(deftest a-floating-window-is-dragged-by-its-title-bar-without-the-modifier
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar :always :bar-height 26)
+(add-window-rule :app-id \"dialog\" :float t)")
+    (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
+      (declare (ignore surface))
+      ;; The frame is (300 225 200 150); its bar is (302 227 196 26).
+      (cf:inject-pointer-motion compositor 400 240)
+      (ok (eq t (cf:inject-pointer-button compositor :left :pressed))
+          "a bare press on the title bar is the compositor's")
+      (ok (not (null (cf:compositor-grab compositor))) "and starts a move grab")
+      (cf:inject-pointer-motion compositor 450 265)
+      (ok (equal '(350 250 200 150) (coppice:frame-rect frame))
+          "the window follows the pointer from its bar")
+      (cf:inject-pointer-button compositor :left :released)
+      (ok (null (cf:compositor-grab compositor)) "the release ends the drag"))))
+
+(deftest a-floating-window-resizes-from-its-border-without-the-modifier
+  (with-coppice (compositor :width 800 :height 600)
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar :always :bar-height 26)
+(add-window-rule :app-id \"dialog\" :float t)")
+    (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
+      (declare (ignore surface))
+      ;; The frame is (300 225 200 150); its left border is at x = 300, below the bar.
+      (cf:inject-pointer-motion compositor 300 300)
+      (cf:inject-pointer-button compositor :left :pressed)
+      (cf:inject-pointer-motion compositor 350 300)
+      (ok (equal '(350 225 150 150) (coppice:frame-rect frame))
+          "the left border moves while the right edge stays put")
+      (cf:inject-pointer-button compositor :left :released))))
+
+(deftest clicking-a-title-bar-focuses-and-raises-the-window
+  ;; The bar is chrome the compositor drew, but its nodes are not hit-testable, so the
+  ;; framework's press path found no surface there and the click did nothing.  A bar
+  ;; press has to choose its frame the way a tab does.
+  (with-coppice (compositor :width 1000 :height 600)
+    (apply-rule-config compositor "(set-decoration :border-width 2 :bar :always :bar-height 26)")
+    (let* ((group (coppice:current-workspace compositor))
+           (first (fake-window compositor :title "first")))
+      (multiple-value-bind (second) (fake-window compositor :title "second")
+        (declare (ignore second))
+        (coppice:apply-layout compositor)
+        (let* ((frame (coppice:window-frame first compositor))
+               (rect (rest (find frame (coppice:workspace-frame-rects group 0 0 1000 600)
+                                 :key #'first :test #'eq)))
+               (x (+ (first rect) (floor (third rect) 2)))
+               (y (+ (second rect) 2 (floor 26 2))))
+          (ok (eq second (coppice:workspace-focused group))
+              "the second window starts with the keyboard")
+          (cf:inject-pointer-motion compositor x y)
+          (ok (eq t (cf:inject-pointer-button compositor :left :pressed))
+              "a press on the title bar is the compositor's")
+          (cf:inject-pointer-button compositor :left :released)
+          (ok (eq first (coppice:workspace-focused group))
+              "the frame whose bar was pressed takes the model's focus")
+          (ok (eq first (first (cf:compositor-focus-stack compositor)))
+              "and the seat's keyboard focus"))))))
+
 (deftest a-client-move-request-of-a-floating-window-becomes-its-rectangle
   (with-coppice (compositor :width 800 :height 600)
     (apply-rule-config compositor "(add-window-rule :app-id \"dialog\" :float t)")

@@ -108,6 +108,19 @@ names."
   "The frames the layout arranges: the leaves of WORKSPACE's tree, in layout order."
   (container-frames (workspace-frames workspace)))
 
+(defun workspace-floating-frame-p (workspace frame)
+  "True when FRAME is one WORKSPACE's layout does not tile.
+
+A frame in WORKSPACE-FLOATING-FRAMES was made outside the arrangement for a client that
+asked to float.  A frame of a group whose layout floats -- the :floating layout -- is also
+its own even though it stays a leaf of the tree, because that layout keeps each frame at
+its FRAME-RECT rather than dividing the space.  A drag that moves a window and a nudge
+that moves it by key both ask this question, so the two gestures agree about which
+windows are free."
+  (and frame workspace
+       (or (member frame (workspace-floating-frames workspace) :test #'eq)
+           (layout-floats-p (workspace-effective-layout workspace)))))
+
 (defun workspace-floating-shown (workspace)
   "The displayed client of each floating frame of WORKSPACE, in the order they arrived."
   (mapcar #'frame-shown-client (workspace-floating-frames workspace)))

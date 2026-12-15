@@ -598,13 +598,17 @@ lets a client name.
 
 **`SET-DRAG-MODIFIER` names the modifier a press drags with.**  The gesture is a
 modifier and the left button: inside a floating window it moves it, on its edge or corner it
-resizes it, and within a few pixels of a region split's line it resizes the two sides.  The
+resizes it, and within a few pixels of a region split's line it resizes the two sides.  A
+frame's own chrome needs no modifier: the title bar focuses the window and, when the window
+floats, dragging the bar moves it; a floating window's border or edge resizes it.  The
 modifier is Super unless the file says otherwise, because the built-in key map uses Alt
 and a pointer gesture should not share a modifier with the keys that walk windows and
 groups.  A session nested inside a compositor that takes Super -- or on a keyboard with no
-Super key -- names another one instead of losing the gesture.  The same modifier draws the
-resize arrow while it is held over a line or an edge, so what the pointer says and what the
-press does cannot disagree.
+Super key -- names another one instead of losing the gesture, and can still move and resize
+a floating window from its title bar and border.  The same modifier draws the resize arrow
+while it is held over a line or an edge, and without it the pointer shows the move or resize
+shape only over the chrome a bare press would use, so what the pointer says and what the
+press does cannot disagree (D250).
 
 ```lisp
 (set-drag-modifier :alt)   ; :super (the default), :alt or :ctrl
@@ -814,20 +818,26 @@ spec says.
 
 **A floating frame is outside the tiled tree.**  A group's frames are the tree a layout
 divides plus any floating frames, which the layout never sees: a floating frame keeps its own
-rectangle and sits over the tiles.  A floating window opens in the middle of its group's
+rectangle and sits over the tiles.  A group running the `:floating` layout is the same
+gesture from the other direction -- its frames stay leaves of the tree, but the layout gives
+each its own rectangle, so they are free to move and resize exactly like floating frames
+(D249, D250).  A floating window opens in the middle of its group's
 region, at the size its client asked for -- the buffer it committed, bounded by its
 `min`/`max` size hints -- and each one after that steps a little further down and right, so
 two dialogs are not one on top of the other.  A rule that names a window `:float t` gives
 an open, already-tiled window a floating frame of its own when the rule also says
-`:reapply t`.  Super and the left button inside it
-moves it; within eight pixels of an edge or a corner it resizes from there, with the opposite
-edges held still, the rectangle clamped inside the region and no side below 64 pixels.  The
-window keeps the keyboard, but the slot the next tiled launch fills stays where the user was
-working, so a monocle keeps showing its tile with the dialog above it.  A client that moves
-itself from a title bar it drew (`xdg_toplevel.move`) or asks to be resized ends as the same
-rectangle, so the drag is not undone by the next layout pass.  Closing the floating window
-takes its frame with it, because the frame was made for that client and has no slot to keep
-(D156, D158, D234).
+`:reapply t`.  Super and the left button inside a floating window moves it; within eight
+pixels of an edge or a corner it resizes from there, with the opposite
+edges held still, the rectangle clamped inside the region and no side below 64 pixels.  A
+press on a frame's title bar focuses and raises its window, and on a floating window starts
+the same move without a modifier; a press on a floating window's border or within its edge
+tolerance resizes it without one too, because the bar and border are the compositor's own
+chrome rather than the client's pixels.  The window keeps the keyboard, but the slot the
+next tiled launch fills stays where the user was working, so a monocle keeps showing its
+tile with the dialog above it.  A client that moves itself from a title bar it drew
+(`xdg_toplevel.move`) or asks to be resized ends as the same rectangle, so the drag is not
+undone by the next layout pass.  Closing the floating window takes its frame with it, because
+the frame was made for that client and has no slot to keep (D156, D158, D234, D250).
 
 **Dragging a boundary.**  Super and the left button within five pixels of a line starts a
 drag: motion writes the line's ratio and the screen follows, and the release leaves the
@@ -839,12 +849,15 @@ stack exists, and the line between the focused column and its neighbour in scrol
 right edge when it is the first column, its left edge otherwise).  A policy with nothing to
 divide answers nothing, so a press on its boundary stays the client's.  The modifier is
 required because a split has no gap -- a line is the edge of a client's rectangle -- so a
-bare press there belongs to the client.  The same gesture on a **floating window** moves it,
-or resizes it when the press is on an edge or a corner; a floating window is drawn over the
+bare press there belongs to the client.  The same gesture on a **floating window** -- a
+floating frame, or a frame the `:floating` layout keeps at its own rectangle -- moves it, or
+resizes it when the press is on an edge or a corner; a floating window is drawn over the
 tiles, so it hears the press before a line behind it.  The pointer says so while Super is
 held: a double arrow on a line's axis, the diagonal at a floating window's corner, a
-four-way arrow on its body, and an arrow everywhere else -- a shape only while the gesture
-would happen, because without the modifier the press is the client's (D159).  A region split's ratio is not saved: a region tree
+four-way arrow on its body, and an arrow everywhere else.  Without Super the pointer still
+shows that shape over chrome a bare press can take -- a floating window's bar or border --
+and stays the arrow over the client's own pixels, because a shape only appears where the
+gesture would happen (D159, D250).  A region split's ratio is not saved: a region tree
 is configuration, so a restart rebuilds the division from the file (D150-D152).
 
 The keyboard does the same two things, with the drag's own arithmetic.  `move-floating` and
@@ -1053,6 +1066,7 @@ generic functions:
 | `LAYOUT-INSERTION` | where a new client's frame goes | `:column` |
 | `LAYOUT-DISPLAY` | which clients of the group are on screen | `:frame` |
 | `LAYOUT-BOUNDARIES` | the lines of the arrangement a pointer may drag | none (D151) |
+| `LAYOUT-FLOATS-P` | whether every frame keeps its own rectangle and can be dragged | `nil` (D250) |
 
 `LAYOUT-INSERTION` is `:column` (append a frame), `:split` (divide the focused frame, as
 dwindle does), `:float` (give it its own rectangle) or `:scroll` (a new column at the
@@ -1081,7 +1095,9 @@ way the focus moves -- a key, a click, follow-the-mouse, an activation, a window
 the keyboard when it maps -- so the windows move with the strip and not only the chrome
 (D247).  Replacing a group's layout records the rectangles in force as each frame's own
 first, so converting a group from a tiling layout to `:floating` leaves its windows where
-they are -- the key frees them to be moved rather than rearranging them (D249).  The group
+they are -- the key frees them to be moved rather than rearranging them (D249), and the
+layout answers `LAYOUT-FLOATS-P` so a drag, a key nudge and the pointer shape treat those
+frames as floating too (D250).  The group
 is handed to the geometry function, not
 just its frame tree, so a policy can read the focused client and the group's own
 settings -- `(workspace-layout-setting group :column-width)`, which is where per-group
