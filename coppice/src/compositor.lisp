@@ -171,6 +171,17 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; selection.  It exists only between OVERVIEW-SHOW and OVERVIEW-HIDE, and the keyboard
    ;; and pointer are its while it does (OVERVIEW.lisp).
    (overview :initform nil :accessor compositor-overview)
+   ;; Motion: how long a workspace crossfade and an overview open/close take, in
+   ;; seconds (zero is instant, the built-in default), the easing curve both use, the
+   ;; animations in flight, and the reactor timer that ticks them.  TRANSITION-GROUPS
+   ;; are groups fading out whose windows and chrome are kept visible until the
+   ;; crossfade finishes (ANIMATION.lisp).
+   (workspace-duration :initform 0d0 :accessor compositor-workspace-duration)
+   (overview-duration :initform 0d0 :accessor compositor-overview-duration)
+   (animation-easing :initform :ease-out-cubic :accessor compositor-animation-easing)
+   (animations :initform nil :accessor compositor-animations)
+   (animation-timer :initform nil :accessor compositor-animation-timer)
+   (transition-groups :initform nil :accessor compositor-transition-groups)
    ;; The program that locks the session, as a list of words, or NIL for a compositor that
    ;; never locks (LOCK.lisp).  The launcher is the seam a test replaces with a recorder:
    ;; the real one starts a child, which a unit-test image must not do.
@@ -1233,9 +1244,11 @@ COMPOSITOR defaults to *COMPOSITOR*.  Returns COMPOSITOR."
                                                  :active (and client (eq client focused))
                                                  :visible (or (null maximized)
                                                               (eq frame maximized)))))))
-                  (dolist (frame (append (container-frames (workspace-frames group))
-                                         (workspace-floating-frames group)))
-                    (hide-frame-decoration frame)))))))
+                  (unless (member group (compositor-transition-groups compositor)
+                                  :test #'eq)
+                    (dolist (frame (append (container-frames (workspace-frames group))
+                                           (workspace-floating-frames group)))
+                      (hide-frame-decoration frame))))))))
       (cf:request-frame compositor)))
   compositor)
 
@@ -1573,19 +1586,31 @@ rather than two; the state file is written when the session keeps one.  Naming t
 already shown does nothing and is not an error.  Returns GROUP."
   (let ((old (region-selection region)))
     (unless (eq old group)
-      (when old (show-workspace old nil))
-      (region-select region group)
-      (show-workspace group t)
-      (apply-layout compositor)
-      (let ((focus (or (workspace-focused group)
-                       (first (remove nil (workspace-shown-windows group))))))
-        (cf:focus-surface compositor (and (live-window-p focus) focus))
-        ;; The chrome is resolved from the focus stack, and the layout above ran before
-        ;; the keyboard moved: without this the group coming back is drawn entirely
-        ;; inactive while its remembered window really has the keys (D226).
-        (sync-decorations compositor))
-      (when (compositor-state-file compositor)
-        (ignore-errors (save-state compositor))))
+      ;; A switch that interrupts a crossfade finishes the old one first, so the
+      ;; outgoing group is hidden and its nodes are at full opacity before the new
+      ;; transition starts.
+      (cancel-animation compositor :workspace)
+      (let ((animate-p (and old (plusp (compositor-workspace-duration compositor)))))
+        ;; A crossfade keeps the outgoing group's nodes visible until the transition
+        ;; ends; an instant switch hides them first, as it always did.
+        (when (and old (not animate-p)) (show-workspace old nil))
+        (when (and old animate-p)
+          (setf (compositor-transition-groups compositor)
+                (adjoin old (compositor-transition-groups compositor) :test #'eq)))
+        (region-select region group)
+        (show-workspace group t)
+        (apply-layout compositor)
+        (let ((focus (or (workspace-focused group)
+                         (first (remove nil (workspace-shown-windows group))))))
+          (cf:focus-surface compositor (and (live-window-p focus) focus))
+          ;; The chrome is resolved from the focus stack, and the layout above ran before
+          ;; the keyboard moved: without this the group coming back is drawn entirely
+          ;; inactive while its remembered window really has the keys (D226).
+          (sync-decorations compositor))
+        (when animate-p
+          (animate-workspace-transition compositor region old group))
+        (when (compositor-state-file compositor)
+          (ignore-errors (save-state compositor)))))
     group))
 
 (defun split-region (&key region output (direction :row) (ratio 1/2) grouping layout groups

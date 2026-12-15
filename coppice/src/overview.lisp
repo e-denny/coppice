@@ -365,6 +365,9 @@ moved far enough to be a drag.  GHOST is the footprint a drag carries under the 
   (compositor nil :read-only t)
   (layout nil :read-only t)
   (index 0)
+  ;; The overlay nodes each tile owns, in the grid's order, so an open/close
+  ;; animation can slide the tiles without moving the background and the rings.
+  (tile-nodes nil)
   (highlight nil)
   (drop nil)
   (ghost nil)
@@ -376,7 +379,9 @@ moved far enough to be a drag.  GHOST is the footprint a drag carries under the 
       (documentation 'overview-view-layout 'function)
       "The grid the view drew: its tiles, each holding the entries it stands for."
       (documentation 'overview-view-ghost 'function)
-      "The footprint node a drag carries under the pointer, hidden when nothing is dragged.")
+      "The footprint node a drag carries under the pointer, hidden when nothing is dragged."
+      (documentation 'overview-view-tile-nodes 'function)
+      "The overlay nodes each tile owns, in the grid's order.")
 
 (defun overview-view-selected (view)
   "The entry the overview's ring is on, or NIL when there is nothing to choose."
@@ -494,39 +499,50 @@ rectangles, the pictures and the two rings -- because rebuilding the list on a k
 would change the draw list's order, and a changed order is a full repaint by definition."
   (let* ((compositor (overview-view-compositor view))
          (scene (cf:compositor-scene compositor))
-         (layout (overview-view-layout view)))
-    (scene:scene-clear-overlay scene)
-    (overview-add-rect scene (list 0 0 (getf layout :width) (getf layout :height))
-                       +overview-background-colour+)
-    (dolist (tile (getf layout :tiles))
-      (let ((rect (getf tile :rect)))
-        (overview-add-rect scene rect +overview-tile-colour+)
-        (overview-add-label scene (getf tile :label)
-                            (+ (first rect) 4) (+ (second rect) 3)
-                            (- (third rect) 8) +overview-label-colour+)))
-    ;; The rings go under the pictures: a ring drawn over a picture would hide the top of
-    ;; the window, and a picture inset by the frame border leaves an unfilled ring showing.
-    (setf (overview-view-highlight view)
-          (overview-add-rect scene (list 0 0 1 1) +overview-highlight-colour+)
-          (overview-view-drop view)
-          (overview-add-rect scene (list 0 0 1 1) +overview-drop-colour+))
-    (setf (scene:node-visible-p (overview-view-highlight view)) nil
-          (scene:node-visible-p (overview-view-drop view)) nil)
-    (dolist (tile (getf layout :tiles))
-      (dolist (frame (getf tile :frames))
-        (let ((rect (getf frame :rect)))
-          (overview-add-rect scene rect +overview-frame-colour+)
-          (overview-add-picture scene compositor frame (getf frame :content))
-          (overview-add-tabs scene frame)
-          (overview-add-frame-title scene frame)
-          (let ((close (getf frame :close)))
-            (when close
-              (overview-add-rect scene close +overview-close-colour+))))))
-    ;; The ghost goes over the pictures: it is the thing in the hand, and a footprint under
-    ;; a picture would be the one node a drag could not show.
-    (setf (overview-view-ghost view)
-          (overview-add-rect scene (list 0 0 1 1) +overview-ghost-colour+))
-    (setf (scene:node-visible-p (overview-view-ghost view)) nil)
+         (layout (overview-view-layout view))
+         (tile-lists (make-hash-table :test #'eq)))
+    (labels ((children () (scene:node-children (scene:scene-overlay scene)))
+           (remember (tile start)
+             (setf (gethash tile tile-lists)
+                   (append (gethash tile tile-lists) (copy-list (nthcdr start (children)))))))
+      (scene:scene-clear-overlay scene)
+      (overview-add-rect scene (list 0 0 (getf layout :width) (getf layout :height))
+                         +overview-background-colour+)
+      (dolist (tile (getf layout :tiles))
+        (let ((start (length (children)))
+              (rect (getf tile :rect)))
+          (overview-add-rect scene rect +overview-tile-colour+)
+          (overview-add-label scene (getf tile :label)
+                              (+ (first rect) 4) (+ (second rect) 3)
+                              (- (third rect) 8) +overview-label-colour+)
+          (remember tile start)))
+      ;; The rings go under the pictures: a ring drawn over a picture would hide the top of
+      ;; the window, and a picture inset by the frame border leaves an unfilled ring showing.
+      (setf (overview-view-highlight view)
+            (overview-add-rect scene (list 0 0 1 1) +overview-highlight-colour+)
+            (overview-view-drop view)
+            (overview-add-rect scene (list 0 0 1 1) +overview-drop-colour+))
+      (setf (scene:node-visible-p (overview-view-highlight view)) nil
+            (scene:node-visible-p (overview-view-drop view)) nil)
+      (dolist (tile (getf layout :tiles))
+        (let ((start (length (children))))
+          (dolist (frame (getf tile :frames))
+            (let ((rect (getf frame :rect)))
+              (overview-add-rect scene rect +overview-frame-colour+)
+              (overview-add-picture scene compositor frame (getf frame :content))
+              (overview-add-tabs scene frame)
+              (overview-add-frame-title scene frame)
+              (let ((close (getf frame :close)))
+                (when close
+                  (overview-add-rect scene close +overview-close-colour+)))))
+          (remember tile start)))
+      ;; The ghost goes over the pictures: it is the thing in the hand, and a footprint under
+      ;; a picture would be the one node a drag could not show.
+      (setf (overview-view-ghost view)
+            (overview-add-rect scene (list 0 0 1 1) +overview-ghost-colour+))
+      (setf (scene:node-visible-p (overview-view-ghost view)) nil)
+      (setf (overview-view-tile-nodes view)
+            (loop for tile in (getf layout :tiles) collect (gethash tile tile-lists))))
     (cf:request-frame compositor)
     view))
 
@@ -913,6 +929,81 @@ walk through every window of the current one."
 ;;; Opening and closing
 ;;; ---------------------------------------------------------------------------
 
+(defparameter +overview-animation-offset+ 18
+  "How far, in layout pixels, a tile starts below its place while the overview opens.
+
+The offset is what makes the grid read as arriving rather than appearing: the opacity
+fade alone is a cross-dissolve, and a small slide gives the tiles a direction.")
+
+(defun overview-capture-positions (nodes)
+  "NODES as a list of (NODE X Y), the positions an animation must restore."
+  (loop for node in nodes
+        collect (list node (scene:node-x node) (scene:node-y node))))
+
+(defun overview-tile-node-list (view)
+  "Every node VIEW's tiles own, flattened."
+  (apply #'append (overview-view-tile-nodes view)))
+
+(defun overview-animate-in (compositor view)
+  "Start COMPOSITOR's opening animation for VIEW, if one is configured."
+  (let* ((duration (compositor-overview-duration compositor))
+         (scene (cf:compositor-scene compositor))
+         (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
+         (tiles (overview-capture-positions (overview-tile-node-list view))))
+    (when (and (plusp duration) nodes)
+      (dolist (node nodes)
+        (setf (scene:node-opacity node) 0d0))
+      (dolist (state tiles)
+        (destructuring-bind (node x y) state
+          (scene:set-node-position node x (+ y +overview-animation-offset+))))
+      (start-animation
+       compositor
+       :key :overview
+       :duration duration
+       :easing (compositor-animation-easing compositor)
+       :update (lambda (progress)
+                 (dolist (node nodes)
+                   (setf (scene:node-opacity node) progress))
+                 (dolist (state tiles)
+                   (destructuring-bind (node x y) state
+                     (scene:set-node-position
+                      node x (+ y (* +overview-animation-offset+ (- 1d0 progress)))))))
+       :finish (lambda ()
+                 (dolist (node nodes)
+                   (setf (scene:node-opacity node) 1d0))
+                 (dolist (state tiles)
+                   (destructuring-bind (node x y) state
+                     (scene:set-node-position node x y))))))))
+
+(defun overview-animate-out (compositor view)
+  "Start COMPOSITOR's closing animation for VIEW's overlay, if one is configured."
+  (let* ((duration (compositor-overview-duration compositor))
+         (scene (cf:compositor-scene compositor))
+         (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
+         (tiles (overview-capture-positions (overview-tile-node-list view))))
+    (when (and (plusp duration) nodes)
+      (start-animation
+       compositor
+       :key :overview
+       :duration duration
+       :easing (compositor-animation-easing compositor)
+       :update (lambda (progress)
+                 (dolist (node nodes)
+                   (setf (scene:node-opacity node) (- 1d0 progress)))
+                 (dolist (state tiles)
+                   (destructuring-bind (node x y) state
+                     (scene:set-node-position
+                      node x (+ y (* +overview-animation-offset+ progress))))))
+       :finish (lambda ()
+                 (dolist (node nodes)
+                   (setf (scene:node-opacity node) 1d0))
+                 (dolist (state tiles)
+                   (destructuring-bind (node x y) state
+                     (scene:set-node-position node x y)))
+                 (unless (compositor-overview compositor)
+                   (scene:scene-clear-overlay scene)
+                   (cf:request-frame compositor)))))))
+
 (defun overview-show (&optional (compositor *compositor*))
   "Draw COMPOSITOR's overview over the screen and return the view.
 
@@ -920,8 +1011,11 @@ Every group of every region becomes a tile, so a group that is not selected is v
 reachable.  A press in flight is ended first, because the overlay takes the pointer and a
 grab would keep it.  Showing an overview that is already up rebuilds it, which is what a
 command that shows the current state should do."
-  (when (and compositor (compositor-overview compositor))
-    (overview-hide compositor))
+  (when compositor
+    (cancel-animation compositor :overview)
+    (when (compositor-overview compositor)
+      (setf (compositor-overview compositor) nil)
+      (scene:scene-clear-overlay (cf:compositor-scene compositor))))
   (cf:end-active-grab compositor :reason :requested)
   (let* ((layout (overview-layout compositor))
          (view (make-overview-view compositor layout)))
@@ -929,6 +1023,7 @@ command that shows the current state should do."
     (set-cursor-shape :arrow compositor)
     (overview-draw view)
     (overview-select-index view 0)
+    (overview-animate-in compositor view)
     view))
 
 (defun overview-hide (&optional (compositor *compositor*))
@@ -936,11 +1031,16 @@ command that shows the current state should do."
 
 The overlay's nodes are removed, so nothing of the overview is left in the scene.  The
 windows were never changed -- the overview only draws -- so the screen comes back as it
-was, except for whatever the person chose on the way out."
+was, except for whatever the person chose on the way out.  With an overview duration
+configured the removal waits for the closing fade, while the view is already detached so
+input reaches the desktop again."
   (let ((view (and compositor (compositor-overview compositor))))
     (when view
+      (when compositor (cancel-animation compositor :overview))
       (setf (compositor-overview compositor) nil)
-      (scene:scene-clear-overlay (cf:compositor-scene compositor))
+      (if (and compositor (plusp (compositor-overview-duration compositor)))
+          (overview-animate-out compositor view)
+          (scene:scene-clear-overlay (cf:compositor-scene compositor)))
       (cf:request-frame compositor)
       t)))
 
@@ -954,6 +1054,7 @@ has gone; a press in flight is dropped, because the rectangles it started on bel
 old grid.  Returns the new view, or NIL when no overview was up."
   (let ((view (and compositor (compositor-overview compositor))))
     (when view
+      (cancel-animation compositor :overview)
       (let* ((selected (overview-view-selected view))
              (client (and selected (getf selected :client)))
              (index (overview-view-index view))

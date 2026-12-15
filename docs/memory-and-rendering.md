@@ -248,6 +248,17 @@ the same shape's signed distance per fragment.
 - **`target-octets-copy` is the readback** — for screenshots, thumbnails and tests, never
   on the render path.  The pixman renderer's output is the definition of correct, which
   is why golden-image tests compare against it rather than against a checked-in PNG.
+- **Effects are part of the seam** (D251).  `blur-backdrop` blurs the already-drawn
+  target under a rounded shape and `fill-shadow-rect` draws a shadow around a rounded
+  rectangle; `opacity` scales every drawing call for a node whose subtree is fading.  Both
+  renderers use the same nine-tap separable kernel (`blur-kernel` in `cf.render`): pixman
+  computes it in Lisp and composites through a cached coverage mask, while GLES2 copies
+  the backdrop into an offscreen target, blurs it horizontally and vertically through two
+  framebuffer objects, and composites it back through a rounded-mask shader.  A shadow in
+  GLES2 is the rounded signed distance evaluated per fragment; in pixman it is a cached
+  coverage mask with the same falloff.  Blur damage is expanded to the whole shape plus
+  the kernel's reach, so a change behind a frosted frame repaints fresh source pixels
+  instead of blurring the previous frame's blurred result.
 - **Two implementations, one picture** (D70).  `cf.render.pixman` reads a buffer in place;
   `cf.render.gles2` uploads it as a texture into a framebuffer object and draws a quad
   through the same transform matrix.  The upload is `GL_BGRA`, because that is what a
@@ -376,7 +387,8 @@ Notes that matter for correctness and speed:
   and output-level invalidation. Full repaint on mode change, scale change, or age
   invalidation.
 - Draw order: background → bottom layer → toplevels (back to front) → top layer → overlay
-  layer → cursor → (later) effects passes.
+  layer → cursor, with per-item effects applied in place: a blurred rectangle's backdrop is
+  blurred before its fill and a shadow is drawn as a soft shape under its frame (D251).
 
 Measured expectations on the development machine (Renoir, DDR4-3200):
 

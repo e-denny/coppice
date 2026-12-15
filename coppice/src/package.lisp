@@ -145,6 +145,10 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:set-group-layout
    #:configure-output
    #:set-decoration
+   #:set-animations
+   #:compositor-workspace-duration
+   #:compositor-overview-duration
+   #:compositor-animation-easing
    #:set-gaps
    #:set-idle-policy
    #:set-keyboard
@@ -428,6 +432,11 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:decoration-border-active
    #:decoration-border-inactive
    #:decoration-radius
+   #:decoration-blur
+   #:decoration-shadow-blur
+   #:decoration-shadow-colour
+   #:decoration-shadow-x
+   #:decoration-shadow-y
    #:decoration-background-active
    #:decoration-background-inactive
    #:decoration-bar
@@ -531,6 +540,7 @@ on a VT -- and START/STOP own the lifetime of both.")
                 #:set-group-layout
                 #:configure-output
                 #:set-decoration
+                #:set-animations
                 #:set-gaps
                 #:set-idle-policy
                 #:set-keyboard
@@ -550,6 +560,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:set-group-layout
    #:configure-output
    #:set-decoration
+   #:set-animations
    #:set-gaps
    #:set-idle-policy
    #:set-keyboard

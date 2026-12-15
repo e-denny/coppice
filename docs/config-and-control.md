@@ -221,6 +221,7 @@ There is no schema, no reader and no checker.  Each component has a setter, and 
 | a group's own layout | `(set-group-layout REGION NAME &rest OPTIONS)` |
 | an output's mode and scale (scale may be fractional) | `(configure-output NAME &rest OPTIONS)` |
 | the session's chrome | `(set-decoration &rest OPTIONS)` |
+| motion durations and easing | `(set-animations &rest OPTIONS)` |
 | the session's spacing | `(set-gaps &rest OPTIONS)` |
 | the idle policy | `(set-idle-policy &rest OPTIONS)` |
 | the keyboard | `(set-keyboard &rest OPTIONS)` |
@@ -417,7 +418,7 @@ its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CON
 
 | To | Call | Package |
 |---|---|---|
-| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
+| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
 | react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
 | load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
@@ -1042,8 +1043,8 @@ a client cannot ask for an arrow of its own, a way to name a client or an overvi
 the drag and the overview's commands stay REPL calls, a dragged `master-count` (a count is discrete, not a line), a
 snap while a pointer drag is in flight (a continuous gesture that jumps fights the hand, so
 snapping is what a key press does), a
-tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame, an
-animation or a drag ghost, a tiled grid that paginates, the overview opening when a window
+tab strip in an overview tile (a stacked frame shows only its shown tab), a titled frame or a
+drag ghost, a tiled grid that paginates, the overview opening when a window
 closes behind it, a rule that names a layer surface, and a state file that remembers a region
 tree -- structure belongs to the configuration, so a restart rebuilds it from the file, and
 the windows a vanished output held are remembered in the image rather than in the file,
@@ -1164,8 +1165,9 @@ that are not boundaries: `CONSUME-FRAME` moves the focused frame into the column
 and `EXPEL-FRAME` gives it a column of its own after the one it is in, both binding-shaped
 with an optional `:group` and both no-ops where there is nothing to merge or split (D155).
 
-**What is not there yet.**  No transitions between layouts, and no animations when a
-scrolling column is consumed or expelled.
+**What is not there yet.**  Layout changes between frames are still instant and moving a
+scrolling column is not animated; workspace switches crossfade and the overview animates,
+which is `SET-ANIMATIONS` (D251).
 
 ### 5.8 Decorations: borders, titles and tabs (D163, D164)
 
@@ -1198,8 +1200,13 @@ windows show each window's own chrome and border (D249).
             :border-active "#4a90d9"        ; CSS order: #RRGGBB or #RRGGBBAA
             :border-inactive "#2a2a2a"
             :radius 8
-            :background-active "#1e1e1e"
-            :background-inactive "#181818"
+            :background-active "#1e1e1ee6"  ; translucent, so the blur has a backdrop
+            :background-inactive "#181818e6"
+            :blur 12                        ; backdrop blur radius, layout pixels
+            :shadow-blur 20                 ; 0 turns the shadow off
+            :shadow-colour "#00000080"
+            :shadow-x 0
+            :shadow-y 4
             :bar :auto                      ; :auto, :always, :never
             :bar-height 26
             :bar-font "Inter 10"            ; a Pango description
@@ -1245,9 +1252,39 @@ windows show each window's own chrome and border (D249).
   font remains the fallback when Pango is absent.  A client with no title shows its
   application id, and a frame with no client draws an empty bar, so an empty slot is
   visible before it is filled.
+- **`:blur`** frosts what is already on the screen under the frame's rounded background
+  before the translucent `:background-*` colour is painted over it (D251).  It is a
+  radius in layout pixels and defaults to 0 (off); the frame needs a translucent
+  background for the blur to be visible.  The GLES2 renderer blurs in two offscreen
+  passes and the reference renderer uses the same nine-tap kernel on the CPU, so a
+  blur is defined in pixels rather than per renderer.
+- **`:shadow-blur`, `:shadow-colour`, `:shadow-x`, `:shadow-y`** draw a soft shadow
+  under a frame that has a shown client, following the frame's rectangle and corner
+  radius (D251).  A zero `:shadow-blur` (the default) draws none; an empty frame slot
+  never draws a shadow, because there is no window to lift off the desktop.
 
 What is not in the slice: window buttons and their hit regions, side or bottom bars, dragging
 a tab out of a frame, and rich text in a title.
+
+### 5.8.1 Motion: workspace crossfades and the overview
+
+```lisp
+(set-animations :workspace-duration 0.18   ; seconds; 0 (the default) is instant
+                :overview-duration 0.16
+                :easing :ease-out-cubic)   ; or :linear, :ease-in-cubic,
+                                            ; :ease-in-out-cubic, :ease-out-quad,
+                                            ; or a function from 0..1 to 0..1
+```
+
+A workspace switch crossfades when `:workspace-duration` is positive: the outgoing group's
+windows and chrome stay visible and fade to zero while the incoming group's fade in, and
+the outgoing group is hidden when the motion ends.  The model still switches immediately,
+so input, focus and queries are the new group's from the first frame.  The overview fades
+its sheet in and slides its tiles up by 18 pixels when it opens, and fades and slides out
+when it closes; hiding detaches the overview from input at once and removes its nodes when
+the close finishes.  Both use the same easing curve and the same animation clock; a
+second switch during a crossfade finishes the first before starting the next.  A reload
+resets both durations to zero and the curve to `:ease-out-cubic`.
 
 ### 5.9 Idle: blanking and the session lock (D174)
 

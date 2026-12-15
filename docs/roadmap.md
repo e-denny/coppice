@@ -951,8 +951,12 @@ Session
 
 ## Phase 7 — Parity and polish (open-ended, ordered by pain)
 
-- [ ] scene effects: offscreen passes, blur (GLES), shadows, animated borders
-- [ ] animation framework: curves, per-node transforms, workspace transitions
+- [x] scene effects: offscreen passes and backdrop blur, soft shadows, per-node opacity
+      (D251)
+- [ ] animated borders, rounded client clipping, and other scene effects
+- [x] animation framework: easing curves, workspace crossfade, overview open/close
+      animation (D251)
+- [ ] per-node transforms and layout/scroll animations
 - [ ] HDR: colour management protocol, output metadata, tone mapping
 - [ ] VRR / adaptive sync, tearing control
 - [ ] explicit sync (`linux-drm-syncobj-v1`) — likely the first Rust shim (D4)
@@ -960,7 +964,7 @@ Session
       above), `-listenfd` on-demand activation, `DISPLAY` for children, crash restart
 - [ ] input methods (`text-input`, `input-method`), tablet, gestures, pointer constraints
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
-- [ ] animated transitions and overview animations
+- [x] animated workspace transitions and overview animations (D251)
 - [ ] sandboxed client sockets, per-client logging, crash reporting
 
 ---

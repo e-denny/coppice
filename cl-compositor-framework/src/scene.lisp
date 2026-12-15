@@ -63,6 +63,11 @@
    (x :initform 0 :accessor node-x)
    (y :initform 0 :accessor node-y)
    (visible-p :initform t :accessor node-visible-p)
+   ;; Opacity from 0 to 1, applied to this node and everything under it.  A tree
+   ;; node's opacity multiplies its children's, so fading an overlay is one slot
+   ;; on its root; a workspace transition fades a window's client and its chrome
+   ;; together through the same value.
+   (opacity :initform 1.0 :accessor node-opacity)
    ;; Whether the pointer can land on the node.  A compositor's own chrome -- a
    ;; frame's border, a bar, an accent -- is drawn but is not something to click,
    ;; and a node that is not hit is passed through to whatever it covers.
@@ -112,14 +117,35 @@ around it belongs to the client's decoration and not to the window."))
    ;; radius is a square rectangle; a positive thickness strokes the outline instead
    ;; of filling the shape, which is how a frame's border rounds its corners.
    (radius :initarg :radius :initform 0 :accessor rect-node-radius)
-   (thickness :initarg :thickness :initform 0 :accessor rect-node-thickness))
+   (thickness :initarg :thickness :initform 0 :accessor rect-node-thickness)
+   ;; A backdrop blur radius in layout pixels: before the rectangle is filled, the
+   ;; pixels already drawn under its shape are blurred.  Zero leaves the backdrop
+   ;; sharp, which is the default and costs a renderer with no blur path nothing.
+   (blur :initarg :blur :initform 0 :accessor rect-node-blur))
   (:documentation
    "A solid rectangle in premultiplied 0xAARRGGBB: backgrounds, borders, and
 letterboxing when an output's aspect ratio and a fullscreen client's differ.
 
 RADIUS rounds the corners and THICKNESS turns the node into that shape's outline
 rather than its fill, so a background is a rounded rectangle and a border is the same
-rectangle stroked: four rectangles cannot round a corner."))
+rectangle stroked: four rectangles cannot round a corner.  BLUR, when positive, makes
+the renderer blur whatever is already under the shape before filling it, which is the
+frosted backdrop a translucent frame asks for."))
+
+(defclass shadow-node (scene-node)
+  ((width :initarg :width :initform 0 :accessor node-width)
+   (height :initarg :height :initform 0 :accessor node-height)
+   (colour :initarg :colour :initform #x80000000 :accessor shadow-node-colour)
+   (radius :initarg :radius :initform 0 :accessor shadow-node-radius)
+   (blur :initarg :blur :initform 0 :accessor shadow-node-blur))
+  (:documentation
+   "A soft shadow around a rounded rectangle the size of this node.
+
+WIDTH and HEIGHT are the shape being shadowed, RADIUS its corner radius and BLUR the
+falloff in layout pixels: the node's drawn footprint is the shape plus BLUR on every
+side, so its damage and clip include the soft edge.  COLOUR is premultiplied
+0xAARRGGBB.  A shadow is chrome, not content: a compositor places it beneath the
+frame whose geometry it follows."))
 
 (defclass bitmap-node (scene-node)
   ((octets :initarg :octets :accessor bitmap-node-octets)
@@ -199,11 +225,12 @@ lets a row with no title still have a row."))
 ;;; ---------------------------------------------------------------------------
 ;;; DEFCLASS defines no type predicates (DEFSTRUCT does), and the tree walk
 ;;; below reads better with names than with TYPEP forms in every branch.
-(declaim (inline tree-node-p buffer-node-p rect-node-p bitmap-node-p image-node-p
-                 snapshot-node-p text-node-p))
+(declaim (inline tree-node-p buffer-node-p rect-node-p shadow-node-p bitmap-node-p
+                 image-node-p snapshot-node-p text-node-p))
 (defun tree-node-p (node) (typep node 'tree-node))
 (defun buffer-node-p (node) (typep node 'buffer-node))
 (defun rect-node-p (node) (typep node 'rect-node))
+(defun shadow-node-p (node) (typep node 'shadow-node))
 (defun bitmap-node-p (node) (typep node 'bitmap-node))
 (defun image-node-p (node) (typep node 'image-node))
 (defun snapshot-node-p (node) (typep node 'snapshot-node))
@@ -239,15 +266,26 @@ and its buffer scale, so it changes when the client commits a different buffer.
 Returns the node."
   (make-instance 'buffer-node :surface surface))
 
-(defun make-rect-node (width height color &key (radius 0) (thickness 0))
+(defun make-rect-node (width height color &key (radius 0) (thickness 0)
+                                                    (blur 0))
   "Return a RECT-NODE: a WIDTH x HEIGHT shape in COLOR.
 
 WIDTH and HEIGHT are layout pixels, and COLOR is premultiplied 0xAARRGGBB.  RADIUS
 rounds the corners, in layout pixels, and defaults to 0, the square rectangle.
 THICKNESS, when positive, strokes the shape's outline at that width instead of filling
-it, which is a border.  Returns the node."
+it, which is a border.  BLUR, when positive, blurs the backdrop under the shape before
+filling it, in layout pixels.  Returns the node."
   (make-instance 'rect-node :width width :height height :color color
-                            :radius radius :thickness thickness))
+                            :radius radius :thickness thickness :blur blur))
+
+(defun make-shadow-node (width height color &key (radius 0) (blur 0))
+  "Return a SHADOW-NODE for a WIDTH x HEIGHT rounded shape in COLOR.
+
+WIDTH and HEIGHT are the shadowed shape's layout size, RADIUS its corner radius and
+BLUR the soft falloff in layout pixels; the drawn footprint extends BLUR beyond the
+shape on every side.  COLOR is premultiplied 0xAARRGGBB.  Returns the node."
+  (make-instance 'shadow-node :width width :height height :colour color
+                              :radius radius :blur blur))
 
 (defun make-image-node (octets width height)
   "Return an IMAGE-NODE drawing OCTETS, WIDTH x HEIGHT premultiplied ARGB8888
@@ -767,7 +805,7 @@ a text node's is its font's, and a snapshot's is the box it was taken for;
 setting those would be a second truth about the same pixels.  Signals an error
 for any other kind of node."
   (typecase node
-    ((or rect-node image-node)
+    ((or rect-node image-node shadow-node)
      (setf (node-width node) width
            (node-height node) height)
      node)
@@ -887,6 +925,10 @@ treats it as \"no surface takes this input\" rather than as a window."
   ;; A rectangle's corner radius and border thickness, in device pixels; zero
   ;; radius is a square fill and a positive thickness strokes it.
   (radius 0) (thickness 0)
+  ;; A backdrop blur radius in device pixels, or a shadow's soft falloff.
+  (blur 0)
+  ;; The node's effective opacity for this frame, from 0 to 1.
+  (opacity 1.0)
   ;; Device rectangles this item hides completely, for opaque culling.
   opaque
   ;; Device rectangles where this item's content changed since the last frame.
@@ -918,7 +960,9 @@ bitmap, which colour."
         (draw-item-filter item)
         (draw-item-viewport-clip item)
         (draw-item-radius item)
-        (draw-item-thickness item)))
+        (draw-item-thickness item)
+        (draw-item-blur item)
+        (draw-item-opacity item)))
 
 (declaim (inline scale-coordinate))
 (defun scale-coordinate (value scale)
@@ -1074,7 +1118,7 @@ A zero width or height means they miss, which is a clip that draws nothing."
             (y2 (min (+ ay ah) (+ by bh))))
         (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))
 
-(defun make-buffer-item (node surface x y scale)
+(defun make-buffer-item (node surface x y scale &optional (opacity 1.0))
   "Return a draw item for SURFACE drawn at X, Y, in device pixels.
 
 X and Y are NODE's *accumulated* position in layout coordinates -- its own and every
@@ -1153,13 +1197,15 @@ the destination's coordinates."
            ;; and the downscale is bilinear.
            :filter (scale-filter scale)
            :viewport-clip viewport-clip
-           :opaque (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
-                     (if clip
-                         (loop for rect in rects
-                               for overlap = (rect-overlap rect clip)
-                               when (and (plusp (third overlap)) (plusp (fourth overlap)))
-                                 collect overlap)
-                         rects))
+           :opaque (if (>= opacity 1)
+                       (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
+                         (if clip
+                             (loop for rect in rects
+                                   for overlap = (rect-overlap rect clip)
+                                   when (and (plusp (third overlap)) (plusp (fourth overlap)))
+                                     collect overlap)
+                             rects))
+                       nil)
            :damage (loop for rect in (surface-damage-since-frame surface)
                          collect (surface-local-rect-to-device
                                   rect origin-x origin-y scale
@@ -1279,7 +1325,7 @@ edge is even."
 ;; tree: CF.SNAPSHOT-WINDOW walks it where the nodes and the surfaces meet, and
 ;; builds the copy from the same draw items a frame draws.
 
-(defun make-bitmap-item (node x y scale)
+(defun make-bitmap-item (node x y scale &optional (opacity 1.0))
   "Return a draw item for bitmap NODE.
 
 X and Y are NODE's accumulated parent position in layout coordinates, and SCALE
@@ -1302,9 +1348,11 @@ bilinearly so it keeps its shape instead of growing an uneven edge."
                      :source-width (if (plusp source-width) source-width width)
                      :source-height (if (plusp source-height) source-height height)
                      :filter (scale-filter scale)
+                     :opacity opacity
                      :cursor-p nil)))
 
-(defun collect-draw-items (node base-x base-y scale items &key (include-hidden nil))
+(defun collect-draw-items (node base-x base-y scale items &key (include-hidden nil)
+                                                              (opacity 1.0))
   "Push NODE's subtree's draw items onto ITEMS, back to front; return ITEMS.
 
 BASE-X and BASE-Y are NODE's parent's accumulated position in layout
@@ -1318,13 +1366,16 @@ than as the body of it.  INCLUDE-HIDDEN is for the one caller that is not drawin
 a frame: a window's picture is taken from nodes the screen is not showing, because
 a window on another workspace is exactly what an overlay is for."
   (when (or include-hidden (node-visible-p node))
-    (let ((x (+ base-x (node-x node)))
-          (y (+ base-y (node-y node))))
+    (let* ((x (+ base-x (node-x node)))
+           (y (+ base-y (node-y node)))
+           (effective-opacity
+             (max 0.0 (min 1.0 (* opacity (node-opacity node))))))
       (cond
         ((tree-node-p node)
          (dolist (child (node-children node))
            (setf items (collect-draw-items child x y scale items
-                                           :include-hidden include-hidden))))
+                                           :include-hidden include-hidden
+                                           :opacity effective-opacity))))
         ((buffer-node-p node)
          (let* ((surface (buffer-node-surface node))
                 (buffer (and surface (surface-current-buffer surface))))
@@ -1334,11 +1385,12 @@ a window on another workspace is exactly what an overlay is for."
            (when (and buffer
                       (srv:buffer-usable-p buffer)
                       (surface-mapped-p surface))
-             (push (make-buffer-item node surface x y scale) items))))
+             (push (make-buffer-item node surface x y scale effective-opacity) items))))
         ((rect-node-p node)
          (let* ((colour (rect-node-color node))
                 (radius (scale-radius (rect-node-radius node) scale))
                 (thickness (scale-radius (rect-node-thickness node) scale))
+                (blur (scale-radius (rect-node-blur node) scale))
                 (x0 (scale-coordinate x scale))
                 (y0 (scale-coordinate y scale))
                 (w (scale-length (node-width node) scale))
@@ -1347,14 +1399,34 @@ a window on another workspace is exactly what an overlay is for."
                   :node node
                   :kind :rect
                   :x x0 :y y0 :width w :height h
-                  :colour colour :radius radius :thickness thickness
+                  :colour colour :radius radius :thickness thickness :blur blur
+                  :opacity effective-opacity
                   ;; A rectangle with a translucent colour hides nothing; an
-                  ;; opaque one hides everything under it.  A rounded one and a
-                  ;; stroked one leave their corners and their interior showing, so
-                  ;; they hide only what they actually paint.
+                  ;; opaque one hides everything under it.  A rounded one, a
+                  ;; stroked one, a blurred one and a faded one leave their
+                  ;; corners, their interior or their backdrop showing, so they
+                  ;; hide only what they actually paint opaquely.
                   :opaque (when (and (= 255 (ldb (byte 8 24) colour))
-                                     (zerop radius) (zerop thickness))
+                                     (zerop radius) (zerop thickness) (zerop blur)
+                                     (>= effective-opacity 1))
                             (list (list x0 y0 w h)))
+                  :cursor-p nil)
+                 items)))
+        ((shadow-node-p node)
+         (let* ((blur (scale-radius (shadow-node-blur node) scale))
+                (radius (scale-radius (shadow-node-radius node) scale))
+                (x0 (scale-coordinate x scale))
+                (y0 (scale-coordinate y scale))
+                (w (scale-length (node-width node) scale))
+                (h (scale-length (node-height node) scale)))
+           (push (%make-draw-item
+                  :node node
+                  :kind :shadow
+                  :x (- x0 blur) :y (- y0 blur)
+                  :width (+ w (* 2 blur)) :height (+ h (* 2 blur))
+                  :colour (shadow-node-colour node)
+                  :radius radius :blur blur
+                  :opacity effective-opacity
                   :cursor-p nil)
                  items)))
         ((bitmap-node-p node)
@@ -1362,7 +1434,7 @@ a window on another workspace is exactly what an overlay is for."
          ;; the renderer -- pixels the compositor owns, drawn into a device
          ;; rectangle -- and differ only in whether that rectangle is the
          ;; picture's own size.
-         (push (make-bitmap-item node x y scale) items))
+         (push (make-bitmap-item node x y scale effective-opacity) items))
         ((text-node-p node)
          ;; Rasterised at the output's scale and drawn at the size it came back:
          ;; a shaped raster is already the device size it is shown at, so text is
@@ -1387,6 +1459,7 @@ a window on another workspace is exactly what an overlay is for."
                                       :filter (if (= raster-scale scale)
                                                   :nearest
                                                   (scale-filter scale))
+                                      :opacity effective-opacity
                                       :cursor-p nil)
                      items))))))))
   items)
@@ -1489,6 +1562,39 @@ Damage is computed once per frame, on the compositor's thread, and the
 rectangles are copied out before the next call -- the same discipline the clip
 pool follows.")
 
+(defvar *blur-damage-scratch* nil
+  "Scratch region for EXPAND-DAMAGE-FOR-BLUR, allocated on first use.")
+
+(defun expand-damage-for-blur (items into)
+  "Grow INTO until it covers every blurred shape whose backdrop it touches.
+
+A blurred rectangle draws pixels derived from what is under it, so a change behind it
+invalidates the whole visible shape plus the kernel's reach around it.  The expansion
+is to a fixed point because one blurred rectangle's expanded area can reach another,
+and the extra rectangles are also what redraws the items underneath, so the blur reads
+fresh pixels rather than the previous frame's blurred result.  Returns INTO."
+  (let ((scratch (or *blur-damage-scratch*
+                     (setf *blur-damage-scratch* (render:make-region)))))
+    (loop
+      (let ((before (render:region-area into))
+            (changed nil))
+        (dolist (item items)
+          (when (and (eq (draw-item-kind item) :rect)
+                     (plusp (draw-item-blur item)))
+            (let* ((pad (render:blur-padding (draw-item-blur item)))
+                   (x (- (draw-item-x item) pad))
+                   (y (- (draw-item-y item) pad))
+                   (w (+ (draw-item-width item) (* 2 pad)))
+                   (h (+ (draw-item-height item) (* 2 pad))))
+              (render:region-copy scratch into)
+              (render:region-intersect-rect scratch scratch x y w h)
+              (unless (render:region-empty-p scratch)
+                (render:region-add-box into (list x y w h))
+                (setf changed t)))))
+        (when (or (not changed)
+                  (= before (render:region-area into)))
+          (return into))))))
+
 (defun scene-damage-between (previous current into)
   "Union into INTO the pixels that differ between PREVIOUS and CURRENT; returns
 INTO.
@@ -1551,6 +1657,7 @@ back-to-front order."
               (dolist (old previous)
                 (unless (find (draw-item-node old) current :key #'draw-item-node)
                   (render:region-add-box into (item-rect old))))
+              (expand-damage-for-blur current into)
               into)
          (render:destroy-region covered))))))
 
@@ -1682,48 +1789,72 @@ output is being repainted; :EMPTY means the item is not drawn at all."
 
 TARGET is a render target and ITEM's clip, when it is non-NIL, is set as the
 TARGET's clip; otherwise the clip is cleared.  The item's kind picks the
-operation: a buffer composite, a rectangle fill or a bitmap composite.  Returns
-whatever the renderer call returns."
-  (let ((clip (draw-item-clip item)))
+operation: a buffer composite, a rectangle fill, a soft shadow or a bitmap
+composite.  OPACITY and a rectangle's BLUR are passed to the renderer; a fully
+transparent item draws nothing at all, which matters for a blurred rectangle: a
+fade to zero must not leave the blur behind.  Returns whatever the renderer call
+returns."
+  (let ((clip (draw-item-clip item))
+        (opacity (draw-item-opacity item)))
     (if clip
         (render:target-set-clip target clip)
-        (render:target-clear-clip target)))
-  (ecase (draw-item-kind item)
-    (:buffer
-     (render:composite-buffer target (draw-item-buffer item)
-                              :x (draw-item-x item)
-                              :y (draw-item-y item)
-                              :width (draw-item-width item)
-                              :height (draw-item-height item)
-                              :transform (draw-item-transform item)
-                              :filter (draw-item-filter item)))
-    (:rect
-     (cond
-       ((plusp (draw-item-thickness item))
-        (render:stroke-rounded-rect target
-                                    (draw-item-x item) (draw-item-y item)
-                                    (draw-item-width item) (draw-item-height item)
-                                    (draw-item-radius item)
-                                    (draw-item-thickness item)
-                                    (draw-item-colour item)))
-       ((plusp (draw-item-radius item))
-        (render:fill-rounded-rect target
+        (render:target-clear-clip target))
+    (when (plusp opacity)
+      (ecase (draw-item-kind item)
+        (:buffer
+         (render:composite-buffer target (draw-item-buffer item)
+                                  :x (draw-item-x item)
+                                  :y (draw-item-y item)
+                                  :width (draw-item-width item)
+                                  :height (draw-item-height item)
+                                  :transform (draw-item-transform item)
+                                  :filter (draw-item-filter item)
+                                  :opacity opacity))
+        (:rect
+         (when (plusp (draw-item-blur item))
+           (render:blur-backdrop target
+                                 (draw-item-x item) (draw-item-y item)
+                                 (draw-item-width item) (draw-item-height item)
+                                 (draw-item-radius item)
+                                 (draw-item-blur item)))
+         (cond
+           ((plusp (draw-item-thickness item))
+            (render:stroke-rounded-rect target
+                                        (draw-item-x item) (draw-item-y item)
+                                        (draw-item-width item) (draw-item-height item)
+                                        (draw-item-radius item)
+                                        (draw-item-thickness item)
+                                        (draw-item-colour item)
+                                        :opacity opacity))
+           ((plusp (draw-item-radius item))
+            (render:fill-rounded-rect target
+                                      (draw-item-x item) (draw-item-y item)
+                                      (draw-item-width item) (draw-item-height item)
+                                      (draw-item-radius item)
+                                      (draw-item-colour item)
+                                      :opacity opacity))
+           (t
+            (render:fill-rect target (draw-item-x item) (draw-item-y item)
+                              (draw-item-width item) (draw-item-height item)
+                              (draw-item-colour item)
+                              :opacity opacity))))
+        (:shadow
+         (render:fill-shadow-rect target
                                   (draw-item-x item) (draw-item-y item)
                                   (draw-item-width item) (draw-item-height item)
                                   (draw-item-radius item)
-                                  (draw-item-colour item)))
-       (t
-        (render:fill-rect target (draw-item-x item) (draw-item-y item)
-                          (draw-item-width item) (draw-item-height item)
-                          (draw-item-colour item)))))
-    (:image
-     (render:composite-bitmap target (draw-item-octets item)
-                              (draw-item-source-width item)
-                              (draw-item-source-height item)
-                              :x (draw-item-x item) :y (draw-item-y item)
-                              :dest-width (draw-item-width item)
-                              :dest-height (draw-item-height item)
-                              :filter (draw-item-filter item)))))
+                                  (draw-item-blur item)
+                                  (draw-item-colour item)
+                                  :opacity opacity))
+        (:image
+         (render:composite-bitmap target (draw-item-octets item)
+                                  (draw-item-source-width item)
+                                  (draw-item-source-height item)
+                                  :x (draw-item-x item) :y (draw-item-y item)
+                                  :dest-width (draw-item-width item)
+                                  :dest-height (draw-item-height item)
+                                  :filter (draw-item-filter item)
+                                  :opacity opacity))))))
 
 (defun scene-render-items (scene target &key items damage blank)
   "Draw ITEMS onto TARGET; return the surfaces to release and present.

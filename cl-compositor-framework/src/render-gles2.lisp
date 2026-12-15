@@ -593,20 +593,22 @@ precision mediump float;
 varying vec2 v_texcoord;
 uniform sampler2D texture_sampler;
 uniform int opaque_source;
+uniform float opacity;
 void main() {
     vec4 colour = texture2D(texture_sampler, v_texcoord);
     // An XRGB8888 buffer's fourth byte is undefined, so it is uploaded as RGBA like
     // everything else -- GLES2 has no UNPACK_ROW_LENGTH, and the stride is four bytes
     // whatever the format says -- and its alpha is forced to 1 here instead.
-    gl_FragColor = opaque_source == 1 ? vec4(colour.rgb, 1.0) : colour;
+    gl_FragColor = (opaque_source == 1 ? vec4(colour.rgb, 1.0) : colour) * opacity;
 }
 ")
 
 (defparameter *solid-fragment-shader* "
 precision mediump float;
 uniform vec4 colour;
+uniform float opacity;
 void main() {
-    gl_FragColor = colour;
+    gl_FragColor = colour * opacity;
 }
 ")
 
@@ -621,6 +623,7 @@ uniform vec4 colour;
 uniform vec2 size;
 uniform float radius;
 uniform float thickness;
+uniform float opacity;
 // The signed distance to a rounded rectangle, negative inside.  v_texcoord is the
 // fragment's position in device pixels from the rectangle's top-left corner.
 float rounded_distance(vec2 p, vec2 half_size, float r) {
@@ -635,7 +638,90 @@ void main() {
     float coverage = thickness > 0.0
         ? clamp(0.5 + min(distance_inside, thickness - distance_inside), 0.0, 1.0)
         : clamp(0.5 + distance_inside, 0.0, 1.0);
-    gl_FragColor = colour * coverage;
+    gl_FragColor = colour * coverage * opacity;
+}
+")
+
+(defparameter *textured-rounded-fragment-shader* "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 size;
+uniform float radius;
+uniform float opacity;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+float rounded_distance(vec2 p, vec2 half_size, float r) {
+    vec2 q = abs(p - half_size) - (half_size - vec2(r));
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+void main() {
+    vec2 uv = uv_origin + v_texcoord * uv_scale;
+    vec4 colour = texture2D(texture_sampler, uv);
+    float r = min(max(radius, 0.0), min(size.x, size.y) * 0.5);
+    float distance_inside = -rounded_distance(v_texcoord, size * 0.5, r);
+    float coverage = clamp(0.5 + distance_inside, 0.0, 1.0);
+    gl_FragColor = colour * coverage * opacity;
+}
+")
+
+(defparameter *blur-fragment-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 texel_size;
+uniform vec2 direction;
+uniform float blur_step;
+uniform float opacity;
+void main() {
+    vec2 s = direction * texel_size * blur_step;
+    vec4 c = texture2D(texture_sampler, v_texcoord) * (70.0 / 256.0);
+    c += (texture2D(texture_sampler, v_texcoord + s)
+          + texture2D(texture_sampler, v_texcoord - s)) * (56.0 / 256.0);
+    c += (texture2D(texture_sampler, v_texcoord + 2.0 * s)
+          + texture2D(texture_sampler, v_texcoord - 2.0 * s)) * (28.0 / 256.0);
+    c += (texture2D(texture_sampler, v_texcoord + 3.0 * s)
+          + texture2D(texture_sampler, v_texcoord - 3.0 * s)) * (8.0 / 256.0);
+    c += (texture2D(texture_sampler, v_texcoord + 4.0 * s)
+          + texture2D(texture_sampler, v_texcoord - 4.0 * s)) * (1.0 / 256.0);
+    gl_FragColor = c * opacity;
+}
+")
+
+(defparameter *shadow-fragment-shader* "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_texcoord;
+uniform vec4 colour;
+uniform vec2 size;
+uniform float radius;
+uniform float blur;
+uniform float opacity;
+float rounded_distance(vec2 p, vec2 half_size, float r) {
+    vec2 q = abs(p - half_size) - (half_size - vec2(r));
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+void main() {
+    float inset = max(blur, 0.0);
+    vec2 shape_size = size - vec2(inset * 2.0);
+    if (shape_size.x <= 0.0 || shape_size.y <= 0.0) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+    vec2 p = v_texcoord - vec2(inset);
+    float r = min(max(radius, 0.0), min(shape_size.x, shape_size.y) * 0.5);
+    float d = rounded_distance(p, shape_size * 0.5, r);
+    float coverage = blur > 0.0
+        ? clamp(0.5 - d / (2.0 * blur), 0.0, 1.0)
+        : clamp(0.5 - d, 0.0, 1.0);
+    gl_FragColor = colour * coverage * opacity;
 }
 ")
 
@@ -650,7 +736,16 @@ void main() {
   ;; radius, and the border band's thickness (0 for a filled shape).
   (size -1 :type fixnum)
   (radius -1 :type fixnum)
-  (thickness -1 :type fixnum))
+  (thickness -1 :type fixnum)
+  ;; The effect programs' uniforms: per-node opacity, the directional blur's texel
+  ;; step, and the textured rounded shader's source-coordinate mapping and shape.
+  (opacity -1 :type fixnum)
+  (texel-size -1 :type fixnum)
+  (direction -1 :type fixnum)
+  (blur-step -1 :type fixnum)
+  (uv-origin -1 :type fixnum)
+  (uv-scale -1 :type fixnum)
+  (blur -1 :type fixnum))
 
 (defun compile-shader (type source what)
   "Compile one shader; signal GLES2-ERROR with the driver's own log if it fails.
@@ -694,13 +789,13 @@ broken source leaks nothing."
   "Link the vertex shader with FRAGMENT-SOURCE and look up its variables.
 
 FRAGMENT-SOURCE is GLSL text and WHAT names the program in an error message.  TEXTURED
-chooses the textured program, whose uniforms are TEXTURE_SAMPLER and OPAQUE_SOURCE and
-whose second attribute is TEXCOORD; ROUNDED chooses the rounded-shape program, whose
-second attribute is TEXCOORD (the fragment's position in device pixels) and whose
-uniforms are COLOUR, SIZE, RADIUS and THICKNESS; neither is the solid program, whose
-only uniform is COLOUR.  An unset location stays -1, which the draw code reads as a
-variable the driver dropped.  The value is a PROGRAM struct; a shader that does not
-compile or a program that does not link signals GLES2-ERROR."
+and ROUNDED are accepted for callers that name the kind of program, and every uniform
+the seam's shaders use is looked up on every program anyway: a uniform a shader does not
+declare answers -1, which the draw code reads as a variable the driver dropped.  That is
+what lets the solid, textured, rounded, textured-rounded, shadow and blur shaders share
+one table without a branch that can forget a variable.  The value is a PROGRAM struct; a
+shader that does not compile or a program that does not link signals GLES2-ERROR."
+  (declare (ignore textured rounded))
   (let ((vertex (compile-shader +gl-vertex-shader+ *vertex-shader* what))
         (fragment (compile-shader +gl-fragment-shader+ fragment-source what))
         (program (%gl-create-program)))
@@ -717,23 +812,28 @@ compile or a program that does not link signals GLES2-ERROR."
                                       (program-info-log program)))))
            (let ((result (%make-program :id program
                                         :position (%gl-get-attrib-location program "position"))))
-             (cond
-               (textured
-                (setf (program-texcoord result) (%gl-get-attrib-location program "texcoord")
-                      (program-texture-sampler result)
-                      (%gl-get-uniform-location program "texture_sampler")
-                      (program-opaque-source result)
-                      (%gl-get-uniform-location program "opaque_source")))
-               (rounded
-                (setf (program-texcoord result) (%gl-get-attrib-location program "texcoord")
-                      (program-colour result) (%gl-get-uniform-location program "colour")
-                      (program-size result) (%gl-get-uniform-location program "size")
-                      (program-radius result) (%gl-get-uniform-location program "radius")
-                      (program-thickness result)
-                      (%gl-get-uniform-location program "thickness")))
-               (t
-                (setf (program-colour result)
-                      (%gl-get-uniform-location program "colour"))))
+             ;; Every location is looked up on every program: a uniform a shader does
+             ;; not declare answers -1, which every draw path reads as "not there",
+             ;; and one table serves the solid, textured, rounded, shadow and blur
+             ;; shaders without a branch that can forget a program's variable.
+             (setf (program-texcoord result) (%gl-get-attrib-location program "texcoord")
+                   (program-texture-sampler result)
+                   (%gl-get-uniform-location program "texture_sampler")
+                   (program-opaque-source result)
+                   (%gl-get-uniform-location program "opaque_source")
+                   (program-colour result) (%gl-get-uniform-location program "colour")
+                   (program-size result) (%gl-get-uniform-location program "size")
+                   (program-radius result) (%gl-get-uniform-location program "radius")
+                   (program-thickness result)
+                   (%gl-get-uniform-location program "thickness")
+                   (program-opacity result) (%gl-get-uniform-location program "opacity")
+                   (program-texel-size result)
+                   (%gl-get-uniform-location program "texel_size")
+                   (program-direction result) (%gl-get-uniform-location program "direction")
+                   (program-blur-step result) (%gl-get-uniform-location program "blur_step")
+                   (program-uv-origin result) (%gl-get-uniform-location program "uv_origin")
+                   (program-uv-scale result) (%gl-get-uniform-location program "uv_scale")
+                   (program-blur result) (%gl-get-uniform-location program "blur"))
              result))
       (%gl-delete-shader vertex)
       (%gl-delete-shader fragment))))
@@ -770,6 +870,15 @@ before the machine is.")
    (solid-program :initarg :solid-program :reader renderer-solid-program)
    (texture-program :initarg :texture-program :reader renderer-texture-program)
    (rounded-program :initarg :rounded-program :reader renderer-rounded-program)
+   (textured-rounded-program :initarg :textured-rounded-program
+                             :reader renderer-textured-rounded-program)
+   (blur-program :initarg :blur-program :reader renderer-blur-program)
+   (shadow-program :initarg :shadow-program :reader renderer-shadow-program)
+   ;; Two offscreen targets reused by BLUR-BACKDROP: the copy of the backdrop and
+   ;; the intermediate horizontal pass.  Sized to the largest blur seen and kept
+   ;; between frames so a frosted window does not allocate a framebuffer per draw.
+   (blur-a :initform nil :accessor renderer-blur-a)
+   (blur-b :initform nil :accessor renderer-blur-b)
    (scratch-texture :initform 0 :accessor renderer-scratch-texture)
    ;; (BUFFER . SHM-TEXTURE) for every client shared-memory buffer this context
    ;; has uploaded, so that closing the context can free what is still alive and a
@@ -1310,16 +1419,19 @@ vertex attribute to read it, so no vertex buffer is involved."
         (%gl-enable-vertex-attrib-array (program-texcoord program)))
       (%gl-draw-arrays +gl-triangle-strip+ 0 4))))
 
-(defun draw-solid (renderer target x y width height argb)
+(defun draw-solid (renderer target x y width height argb &optional (opacity 1.0))
   "A premultiplied solid rectangle, blended OVER what is beneath it.
 
 X, Y, WIDTH and HEIGHT are device pixels already clamped to TARGET, and ARGB is a
-premultiplied 0xAARRGGBB colour.  The caller owns the clip; this only enables blending
-and gives it back off."
+premultiplied 0xAARRGGBB colour.  OPACITY, defaulting to one, fades the whole shape
+for a node an animation is animating.  The caller owns the clip; this only enables
+blending and gives it back off."
   (let ((program (renderer-solid-program renderer)))
     (%gl-use-program (program-id program))
     (multiple-value-bind (red green blue alpha) (premultiplied-components argb)
       (%gl-uniform-4f (program-colour program) red green blue alpha))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
     (%gl-enable +gl-blend+)
     (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
     (unwind-protect
@@ -1330,14 +1442,16 @@ and gives it back off."
                     nil)
       (%gl-disable +gl-blend+))))
 
-(defun draw-rounded-rect (renderer target x y width height radius thickness argb)
+(defun draw-rounded-rect (renderer target x y width height radius thickness argb
+                          &optional (opacity 1.0))
   "A premultiplied rounded rectangle or its border band, blended OVER what is beneath.
 
 X, Y, WIDTH and HEIGHT are device pixels, RADIUS the corner radius, THICKNESS 0 for a
-filled shape or the band's width for a border, and ARGB a premultiplied colour.  The
-shape's signed distance is computed per fragment in device pixels, which is what makes
-the edge antialiased at any size and radius; the caller owns the clip, and GL's scissor
-brings a rectangle that hangs off the target back inside it."
+filled shape or the band's width for a border, ARGB a premultiplied colour and OPACITY
+the node's fade.  The shape's signed distance is computed per fragment in device
+pixels, which is what makes the edge antialiased at any size and radius; the caller
+owns the clip, and GL's scissor brings a rectangle that hangs off the target back
+inside it."
   (let ((program (renderer-rounded-program renderer)))
     (%gl-use-program (program-id program))
     (multiple-value-bind (red green blue alpha) (premultiplied-components argb)
@@ -1346,6 +1460,8 @@ brings a rectangle that hangs off the target back inside it."
                     (coerce height 'single-float))
     (%gl-uniform-1f (program-radius program) (coerce radius 'single-float))
     (%gl-uniform-1f (program-thickness program) (coerce thickness 'single-float))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
     (%gl-enable +gl-blend+)
     (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
     (unwind-protect
@@ -1363,14 +1479,15 @@ brings a rectangle that hangs off the target back inside it."
       (%gl-disable +gl-blend+))))
 
 (defun draw-texture (renderer target texture x y width height
-                     buffer-width buffer-height transform filter opaque)
+                     buffer-width buffer-height transform filter opaque
+                     &optional (opacity 1.0))
   "Draw TEXTURE into a device rectangle through the seam's transform matrix.
 
 X, Y, WIDTH and HEIGHT are the destination rectangle in device pixels, BUFFER-WIDTH and
 BUFFER-HEIGHT the texture's own pixels, and TRANSFORM the wl_output.transform the buffer
-is shown with.  FILTER is :NEAREST or anything else for the bilinear filter, and OPAQUE
-forces the sampled alpha to 1 for an XRGB8888 source.  The caller owns the clip and the
-blend mode."
+is shown with.  FILTER is :NEAREST or anything else for the bilinear filter, OPAQUE
+forces the sampled alpha to 1 for an XRGB8888 source and OPACITY fades the result for a
+node an animation is animating.  The caller owns the clip and the blend mode."
   (%gl-bind-texture +gl-texture-2d+ texture)
   (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+
                        (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
@@ -1382,6 +1499,8 @@ blend mode."
       (%gl-uniform-1i (program-texture-sampler program) 0))
     (when (>= (program-opaque-source program) 0)
       (%gl-uniform-1i (program-opaque-source program) (if opaque 1 0)))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
     (draw-quad program
                (quad-positions x y width height
                                (target-width target) (target-height target)
@@ -1768,7 +1887,8 @@ modifier this driver cannot import has not done anything wrong."
       t)))
 
 (defmethod composite-buffer ((target gles2-target) (buffer dmabuf-buffer)
-                             &key (x 0) (y 0) width height (transform 0) (filter :nearest))
+                             &key (x 0) (y 0) width height (transform 0) (filter :nearest)
+                               (opacity 1.0))
   "Draw a client's linux-dmabuf buffer, through the texture its import made.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0
@@ -1789,7 +1909,7 @@ differs from the wl_shm upload, where the byte order is this file's to get wrong
              (display-width (or width buffer-width))
              (display-height (or height buffer-height))
              (opaque (buffer-opaque-p buffer)))
-        (if opaque
+        (if (and opaque (>= opacity 1))
             (%gl-disable +gl-blend+)
             (progn (%gl-enable +gl-blend+)
                    (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)))
@@ -1800,7 +1920,7 @@ differs from the wl_shm upload, where the byte order is this file's to get wrong
                                              (gles2-dmabuf-import-texture import)
                                              x y display-width display-height
                                              buffer-width buffer-height transform filter
-                                             opaque)))
+                                             opaque opacity)))
           (%gl-disable +gl-blend+)))
       t)))
 
@@ -1856,6 +1976,8 @@ agree; the check keeps a future mixed pair from being wrong in silence."
                 ;; Not opaque: a copy keeps the alpha it found.
                 (when (>= (program-opaque-source program) 0)
                   (%gl-uniform-1i (program-opaque-source program) 0))
+                (when (>= (program-opacity program) 0)
+                  (%gl-uniform-1f (program-opacity program) 1.0))
                 (draw-quad program
                            (quad-positions 0 0 (target-width target) (target-height target)
                                            (target-width target) (target-height target)
@@ -1887,7 +2009,7 @@ written at all.  Returns TARGET."
        (%gl-clear +gl-color-buffer-bit+))))
   target)
 
-(defmethod fill-rect ((target gles2-target) x y width height argb)
+(defmethod fill-rect ((target gles2-target) x y width height argb &key (opacity 1.0))
   "Fill a device rectangle, clamped to the target exactly as the pixman renderer clamps.
 
 X, Y, WIDTH and HEIGHT are device pixels, out of range or partly so, and ARGB is a
@@ -1905,42 +2027,47 @@ the contract is the seam's and two renderers must answer it the same way."
       (call-with-clip target
                       (lambda ()
                         (draw-solid (target-renderer target) target
-                                    x1 y1 (- x2 x1) (- y2 y1) argb)))))
+                                    x1 y1 (- x2 x1) (- y2 y1) argb opacity)))))
   target)
 
-(defmethod fill-rounded-rect ((target gles2-target) x y width height radius argb)
+(defmethod fill-rounded-rect ((target gles2-target) x y width height radius argb
+                              &key (opacity 1.0))
   "Fill the X, Y, WIDTH x HEIGHT rectangle of TARGET with corners of RADIUS.
 
 RADIUS 0 takes FILL-RECT's path, so a frame without rounding is the same pixels it
 always was.  Otherwise the shape is drawn by the rounded shader, whose SDF is
 antialiased per fragment, and GL's scissor keeps a rectangle that hangs off the target
-inside it.  Returns TARGET."
+inside it.  OPACITY fades the shape.  Returns TARGET."
   (if (<= radius 0)
-      (fill-rect target x y width height argb)
+      (fill-rect target x y width height argb :opacity opacity)
       (when (and (plusp width) (plusp height))
         (bind-target target)
         (call-with-clip target
                         (lambda ()
                           (draw-rounded-rect (target-renderer target) target
-                                             x y width height radius 0 argb)))))
+                                             x y width height radius 0 argb
+                                             opacity)))))
   target)
 
 (defmethod stroke-rounded-rect ((target gles2-target) x y width height radius thickness
-                                argb)
+                                argb &key (opacity 1.0))
   "Stroke the X, Y, WIDTH x HEIGHT rectangle of TARGET inside a band of THICKNESS.
 
 The band follows the rounded outline and lies inside it -- a frame's border as one
-shape, so its corners are round.  A thickness of zero draws nothing.  Returns TARGET."
+shape, so its corners are round.  A thickness of zero draws nothing.  OPACITY fades
+the border.  Returns TARGET."
   (when (and (plusp width) (plusp height) (plusp thickness))
     (bind-target target)
     (call-with-clip target
                     (lambda ()
                       (draw-rounded-rect (target-renderer target) target
-                                         x y width height radius thickness argb))))
+                                         x y width height radius thickness argb
+                                         opacity))))
   target)
 
 (defmethod composite-buffer ((target gles2-target) buffer
-                             &key (x 0) (y 0) width height (transform 0) (filter :nearest))
+                             &key (x 0) (y 0) width height (transform 0) (filter :nearest)
+                               (opacity 1.0))
   "Draw a client's wl_shm buffer from its own texture, in the rectangle the scene asks for.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0 (the
@@ -1963,7 +2090,7 @@ draw uploads only what the client said it changed since the last one."
       ;; XRGB8888 has an undefined fourth byte, so the shader forces its alpha to
       ;; 1 (the shader does it because GLES2 cannot upload a 3-byte pixel from a
       ;; 4-byte stride).
-      (if opaque
+      (if (and opaque (>= opacity 1))
           (%gl-disable +gl-blend+)
           (progn (%gl-enable +gl-blend+)
                  (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)))
@@ -1973,7 +2100,8 @@ draw uploads only what the client said it changed since the last one."
                              (draw-texture renderer target
                                            texture
                                            x y display-width display-height
-                                           buffer-width buffer-height transform filter opaque)))
+                                           buffer-width buffer-height transform filter
+                                           opaque opacity)))
         (%gl-disable +gl-blend+))))
   t)
 
@@ -1997,7 +2125,8 @@ context."
         t))))
 
 (defmethod composite-bitmap ((target gles2-target) octets width height
-                             &key (x 0) (y 0) dest-width dest-height (filter :nearest))
+                             &key (x 0) (y 0) dest-width dest-height (filter :nearest)
+                               (opacity 1.0))
   "Draw premultiplied ARGB8888 OCTETS over the target, scaled when asked.
 
 OCTETS is an (UNSIGNED-BYTE 8) vector of WIDTH x HEIGHT pixels, each a little-endian
@@ -2020,9 +2149,259 @@ scratch texture, which is right because a bitmap is drawn once.  Returns T."
                              (draw-texture renderer target
                                            (renderer-scratch-texture renderer)
                                            x y draw-width draw-height
-                                           width height 0 filter nil)))
+                                           width height 0 filter nil opacity)))
         (%gl-disable +gl-blend+))))
   t)
+
+;;; ---------------------------------------------------------------------------
+;;; Effects: offscreen blur and soft shadows
+;;; ---------------------------------------------------------------------------
+;;
+;; A backdrop blur is the one effect that needs an offscreen pass: a framebuffer
+;; cannot sample its own colour texture while drawing into it, so the backdrop is
+;; copied into a scratch target, blurred horizontally into a second one, blurred
+;; vertically back into the first, and composited into the destination through the
+;; rounded shape's mask.  The kernel is the seam's nine-tap one, with integer texel
+;; offsets, so the pixman renderer's CPU arithmetic and this shader agree about which
+;; samples a blur averages.  A shadow needs no offscreen target: its falloff is the
+;; signed distance to the inset rounded shape, computed per fragment.
+
+(defun target-device-texcoords (target left top width height)
+  "Eight floats mapping a device rectangle of TARGET to its texture coordinates.
+
+LEFT, TOP, WIDTH and HEIGHT are in target device pixels, top-down.  The result is in
+QUAD-POSITIONS' vertex order, so it can be handed to DRAW-QUAD with a quad whose
+positions were built for the same rectangle in another target.  TARGET-FLIP-Y decides
+whether the frame's top row is texture coordinate one or zero."
+  (let* ((tw (coerce (target-width target) 'single-float))
+         (th (coerce (target-height target) 'single-float))
+         (u0 (/ left tw))
+         (u1 (/ (+ left width) tw))
+         (flip (target-flip-y target))
+         (vtop (if flip (/ (- th top) th) (/ top th)))
+         (vbottom (if flip (/ (- th (+ top height)) th)
+                     (/ (+ top height) th))))
+    (vector u0 vtop u1 vtop u0 vbottom u1 vbottom)))
+
+(defun ensure-blur-targets (renderer width height)
+  "Two scratch targets for RENDERER, each at least WIDTH x HEIGHT; two values.
+
+The targets are reused until a larger blur needs them, and then rebuilt at the new
+size; both belong to RENDERER and are freed by CLOSE-GLES2-RENDERER."
+  (let ((a (renderer-blur-a renderer)))
+    (if (and a
+             (>= (target-width a) width)
+             (>= (target-height a) height))
+        (values a (renderer-blur-b renderer))
+        (progn
+          (when a (destroy-target a))
+          (when (renderer-blur-b renderer)
+            (destroy-target (renderer-blur-b renderer)))
+          (let ((na (make-render-target renderer width height))
+                (nb (make-render-target renderer width height)))
+            (setf (renderer-blur-a renderer) na
+                  (renderer-blur-b renderer) nb)
+            (values na nb))))))
+
+(defun copy-target-rect-to-target (renderer dest source left top width height dx dy)
+  "Copy a rectangle of SOURCE into DEST at DX, DY, with no blend.
+
+LEFT, TOP, WIDTH and HEIGHT are in SOURCE's device coordinates; the caller has already
+made DEST current.  This is not COPY-TARGET-REGION: that copies between targets that
+agree about row order, while a blur may run from a scanout target whose memory is
+top-down into an owned target whose row zero is the frame's bottom."
+  (let ((program (renderer-texture-program renderer)))
+    (bind-target dest)
+    (%gl-disable +gl-blend+)
+    (%gl-use-program (program-id program))
+    (%gl-bind-texture +gl-texture-2d+ (target-texture source))
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+ +gl-nearest+)
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+ +gl-nearest+)
+    (when (>= (program-texture-sampler program) 0)
+      (%gl-uniform-1i (program-texture-sampler program) 0))
+    (when (>= (program-opaque-source program) 0)
+      (%gl-uniform-1i (program-opaque-source program) 0))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) 1.0))
+    (draw-quad program
+               (quad-positions dx dy width height
+                               (target-width dest) (target-height dest)
+                               :flip-y (target-flip-y dest))
+               (target-device-texcoords source left top width height))
+    dest))
+
+(defun draw-blur-pass (renderer dest source dx dy width height sx sy step dirx diry)
+  "Run one separable blur direction from SOURCE into DEST.
+
+DX, DY, WIDTH and HEIGHT place the destination in DEST's device space, SX and SY the
+corresponding source rectangle, STEP the spacing between the nine taps and DIRX, DIRY
+either horizontally or vertically one.  Both targets are the same size and row order,
+so the source rectangle and destination rectangle usually share coordinates."
+  (let ((program (renderer-blur-program renderer)))
+    (bind-target dest)
+    (%gl-disable +gl-blend+)
+    (%gl-use-program (program-id program))
+    (%gl-bind-texture +gl-texture-2d+ (target-texture source))
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+ +gl-nearest+)
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+ +gl-nearest+)
+    (when (>= (program-texture-sampler program) 0)
+      (%gl-uniform-1i (program-texture-sampler program) 0))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) 1.0))
+    (when (>= (program-texel-size program) 0)
+      (%gl-uniform-2f (program-texel-size program)
+                      (/ 1.0 (coerce (target-width source) 'single-float))
+                      (/ 1.0 (coerce (target-height source) 'single-float))))
+    (when (>= (program-direction program) 0)
+      (%gl-uniform-2f (program-direction program)
+                      (coerce dirx 'single-float) (coerce diry 'single-float)))
+    (when (>= (program-blur-step program) 0)
+      (%gl-uniform-1f (program-blur-step program) (coerce step 'single-float)))
+    (draw-quad program
+               (quad-positions dx dy width height
+                               (target-width dest) (target-height dest)
+                               :flip-y (target-flip-y dest))
+               (target-device-texcoords source sx sy width height))
+    dest))
+
+(defun draw-blurred-backdrop (renderer target source left top width height
+                              dx dy radius)
+  "Composite SOURCE's rectangle into TARGET through a rounded mask.
+
+LEFT, TOP, WIDTH and HEIGHT are in SOURCE's device space, DX, DY the destination's
+top-left in TARGET, and RADIUS the rounded corner radius (zero for a square).  The
+mask multiplies the sampled texture's premultiplied colour, and the destination is
+blended OVER so the antialiased edge keeps the pixels outside the shape."
+  (let ((program (renderer-textured-rounded-program renderer))
+        (tw (coerce (target-width source) 'single-float))
+        (th (coerce (target-height source) 'single-float))
+        (flip (target-flip-y source)))
+    (bind-target target)
+    (%gl-enable +gl-blend+)
+    (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
+    (%gl-use-program (program-id program))
+    (%gl-bind-texture +gl-texture-2d+ (target-texture source))
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+ +gl-nearest+)
+    (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+ +gl-nearest+)
+    (when (>= (program-texture-sampler program) 0)
+      (%gl-uniform-1i (program-texture-sampler program) 0))
+    (when (>= (program-opacity program) 0)
+      (%gl-uniform-1f (program-opacity program) 1.0))
+    (when (>= (program-size program) 0)
+      (%gl-uniform-2f (program-size program)
+                      (coerce width 'single-float) (coerce height 'single-float)))
+    (when (>= (program-radius program) 0)
+      (%gl-uniform-1f (program-radius program) (coerce (or radius 0) 'single-float)))
+    (when (>= (program-uv-origin program) 0)
+      (%gl-uniform-2f (program-uv-origin program)
+                      (/ left tw)
+                      (if flip (/ (- th top) th) (/ top th))))
+    (when (>= (program-uv-scale program) 0)
+      (%gl-uniform-2f (program-uv-scale program)
+                      (/ 1.0 tw)
+                      (if flip (- (/ 1.0 th)) (/ 1.0 th))))
+    (unwind-protect
+         (call-with-clip
+          target
+          (lambda ()
+            (draw-quad program
+                       (quad-positions dx dy width height
+                                       (target-width target) (target-height target)
+                                       :flip-y (target-flip-y target))
+                       (vector 0.0 0.0
+                               (coerce width 'single-float) 0.0
+                               0.0 (coerce height 'single-float)
+                               (coerce width 'single-float)
+                               (coerce height 'single-float)))))
+      (%gl-disable +gl-blend+))
+    target))
+
+(defmethod blur-backdrop ((target gles2-target) x y width height radius blur)
+  "Blur TARGET's pixels under the rounded shape X, Y, WIDTH, HEIGHT with BLUR.
+
+The backdrop is copied into an offscreen target, blurred horizontally and vertically
+with the seam's nine-tap kernel, and blended back through the rounded mask, so only
+the shape's pixels change and the caller's clip still bounds them.  Returns true when
+it drew."
+  (let ((step (blur-step blur)))
+    (when (and (plusp step) (plusp width) (plusp height))
+      (let* ((renderer (target-renderer target))
+             (pad (* 4 step))
+             (tw (target-width target))
+             (th (target-height target))
+             (left (max 0 (- x pad)))
+             (top (max 0 (- y pad)))
+             (right (min tw (+ x width pad)))
+             (bottom (min th (+ y height pad)))
+             (cw (- right left))
+             (ch (- bottom top)))
+        (when (and (plusp cw) (plusp ch))
+          (let* ((ix (- x left))
+                 (iy (- y top))
+                 (out-x (max 0 ix))
+                 (out-y (max 0 iy))
+                 (out-x2 (min cw (+ ix width)))
+                 (out-y2 (min ch (+ iy height)))
+                 (h-x out-x)
+                 (h-y (max 0 (- iy pad)))
+                 (h-x2 out-x2)
+                 (h-y2 (min ch (+ iy height pad))))
+            (when (and (< out-x out-x2) (< out-y out-y2)
+                       (< h-x h-x2) (< h-y h-y2))
+              (multiple-value-bind (a b) (ensure-blur-targets renderer cw ch)
+                (copy-target-rect-to-target renderer a target left top cw ch 0 0)
+                (draw-blur-pass renderer b a h-x h-y (- h-x2 h-x) (- h-y2 h-y)
+                                h-x h-y step 1.0 0.0)
+                (draw-blur-pass renderer a b out-x out-y (- out-x2 out-x)
+                                (- out-y2 out-y) out-x out-y step 0.0 1.0)
+                (draw-blurred-backdrop renderer target a out-x out-y
+                                       (- out-x2 out-x) (- out-y2 out-y)
+                                       (+ left out-x) (+ top out-y)
+                                       (or radius 0))
+                t))))))))
+
+(defmethod fill-shadow-rect ((target gles2-target) x y width height radius blur argb
+                             &key (opacity 1.0))
+  "Draw a soft shadow around the rounded rectangle inset by BLUR in TARGET.
+
+X, Y, WIDTH and HEIGHT are the footprint including the falloff, RADIUS the shape's
+corner radius, BLUR the falloff in device pixels, and ARGB the premultiplied shadow
+colour.  The shader computes the rounded signed distance and maps it to coverage, so
+the shadow is soft at any size without an offscreen target.  Returns TARGET."
+  (when (and (plusp width) (plusp height)
+             (plusp (ldb (byte 8 24) (scale-colour-opacity argb opacity))))
+    (let* ((renderer (target-renderer target))
+           (program (renderer-shadow-program renderer)))
+      (bind-target target)
+      (%gl-use-program (program-id program))
+      (multiple-value-bind (red green blue alpha) (premultiplied-components argb)
+        (%gl-uniform-4f (program-colour program) red green blue alpha))
+      (when (>= (program-size program) 0)
+        (%gl-uniform-2f (program-size program)
+                        (coerce width 'single-float) (coerce height 'single-float)))
+      (when (>= (program-radius program) 0)
+        (%gl-uniform-1f (program-radius program) (coerce (or radius 0) 'single-float)))
+      (when (>= (program-blur program) 0)
+        (%gl-uniform-1f (program-blur program) (coerce (or blur 0) 'single-float)))
+      (when (>= (program-opacity program) 0)
+        (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
+      (%gl-enable +gl-blend+)
+      (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
+      (unwind-protect
+           (call-with-clip
+            target
+            (lambda ()
+              (draw-quad program
+                         (quad-positions x y width height
+                                         (target-width target) (target-height target)
+                                         :flip-y (target-flip-y target))
+                         (vector 0.0 0.0
+                                 (coerce width 'single-float) 0.0
+                                 0.0 (coerce height 'single-float)
+                                 (coerce width 'single-float)
+                                 (coerce height 'single-float)))))
+        (%gl-disable +gl-blend+))))
+  target)
 
 ;;; ---------------------------------------------------------------------------
 ;;; The renderer
@@ -2158,7 +2537,14 @@ take a client's byte order is refused here rather than drawing wrong colours lat
                                   :texture-program (make-program *texture-fragment-shader*
                                                                  "texture" :textured t)
                                   :rounded-program (make-program *rounded-fragment-shader*
-                                                                 "rounded" :rounded t)))
+                                                                 "rounded" :rounded t)
+                                  :textured-rounded-program
+                                  (make-program *textured-rounded-fragment-shader*
+                                                "textured-rounded" :textured nil)
+                                  :blur-program (make-program *blur-fragment-shader*
+                                                              "blur" :textured nil)
+                                  :shadow-program (make-program *shadow-fragment-shader*
+                                                                "shadow" :textured nil)))
              (unless (renderer-bgra-p renderer)
                (error 'gles2-error
                       :detail "this driver has neither GL_EXT_texture_format_BGRA8888 nor GLES3, so a client's pixels cannot be uploaded in their own byte order"))
@@ -2198,9 +2584,17 @@ and a second call is a no-op, which is the promise a compositor restart needs."
       (setf (renderer-shm-caches renderer) nil)
       (%egl-make-current display (cffi:null-pointer) (cffi:null-pointer)
                          (cffi:null-pointer))
+      (dolist (target (remove nil (list (renderer-blur-a renderer)
+                                        (renderer-blur-b renderer))))
+        (destroy-target target))
+      (setf (renderer-blur-a renderer) nil
+            (renderer-blur-b renderer) nil)
       (dolist (program (remove nil (list (renderer-solid-program renderer)
                                          (renderer-texture-program renderer)
-                                         (renderer-rounded-program renderer))))
+                                         (renderer-rounded-program renderer)
+                                         (renderer-textured-rounded-program renderer)
+                                         (renderer-blur-program renderer)
+                                         (renderer-shadow-program renderer))))
         (%gl-delete-program (program-id program)))
       (let ((scratch (renderer-scratch-texture renderer)))
         (unless (zerop scratch)

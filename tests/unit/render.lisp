@@ -992,19 +992,21 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
   (push (list :fill-target argb) (recording-target-calls target))
   target)
 
-(defmethod render:fill-rect ((target recording-target) x y width height argb)
+(defmethod render:fill-rect ((target recording-target) x y width height argb
+                             &key opacity)
+  (declare (ignore opacity))
   (push (list :fill-rect x y width height argb) (recording-target-calls target))
   target)
 
 (defmethod render:composite-buffer ((target recording-target) buffer
-                                    &key x y width height transform filter)
-  (declare (ignore buffer transform filter))
+                                    &key x y width height transform filter opacity)
+  (declare (ignore buffer transform filter opacity))
   (push (list :composite-buffer x y width height) (recording-target-calls target))
   target)
 
 (defmethod render:composite-bitmap ((target recording-target) octets width height
-                                    &key x y dest-width dest-height filter)
-  (declare (ignore octets filter))
+                                    &key x y dest-width dest-height filter opacity)
+  (declare (ignore octets filter opacity))
   (push (list :composite-bitmap width height x y dest-width dest-height)
         (recording-target-calls target))
   target)
@@ -1169,6 +1171,98 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
              (render:surface-rect-to-buffer-rect (list 0 0 most-positive-fixnum most-positive-fixnum)
                                                  64 48 64 48 0))
       "a client that names more pixels than it has names the ones it has"))
+
+;;; ---------------------------------------------------------------------------
+;;; Effects: a blur kernel, a soft shadow and a node's opacity
+;;; ---------------------------------------------------------------------------
+
+(deftest the-blur-kernel-is-nine-symmetric-taps-that-sum-to-one
+  (multiple-value-bind (offsets weights) (render:blur-kernel 8)
+    (ok (= 9 (length offsets)) "nine taps")
+    (ok (equal '(-8 -6 -4 -2 0 2 4 6 8) offsets)
+        "symmetric, four steps either side of the centre at a radius-8 step of two")
+    (ok (= 1 (reduce #'+ weights)) "the weights sum to one")
+    (ok (= 8 (render:blur-padding 8))
+        "and the kernel reaches its radius beyond the shape"))
+  (ok (null (render:blur-kernel 0))
+      "a radius of zero is no blur at all"))
+
+(deftest a-blurred-backdrop-softens-an-edge-inside-the-shape
+  (let ((target (render:make-target 40 16)))
+    (unwind-protect
+         (progn
+           (render:fill-target target #xFF000000)
+           (render:fill-rect target 0 0 24 16 #xFFFFFFFF)
+           (ok (render:blur-backdrop target 8 0 24 16 0 8)
+               "the blur drew")
+           (ok (= #xFFFFFFFF (render:target-pixel target 2 8))
+               "outside the shape the sharp edge is untouched")
+           (ok (= #xFF000000 (render:target-pixel target 36 8))
+               "and the other side of it is still black")
+           (let ((transition (render:target-pixel target 24 8)))
+             (ok (not (= transition #xFFFFFFFF))
+                 "the edge pixel is no longer white")
+             (ok (not (= transition #xFF000000))
+                 "nor black: it has a value between the two"))
+           (ok (= #xFFFFFFFF (render:target-pixel target 8 8))
+               "a pixel inside the shape but away from the edge keeps its source"))
+      (render:destroy-target target))))
+
+(deftest a-blurred-backdrop-leaves-the-corners-outside-a-rounded-shape-alone
+  (let ((target (render:make-target 24 24)))
+    (unwind-protect
+         (progn
+           (render:fill-target target #xFFFFFFFF)
+           (render:fill-rect target 8 0 4 24 #xFF000000)
+           (ok (render:blur-backdrop target 4 4 16 16 6 4)
+               "a rounded blur drew")
+           (ok (= #xFFFFFFFF (render:target-pixel target 4 4))
+               "the corner outside the rounded shape is not blurred")
+           (ok (not (= #xFF000000 (render:target-pixel target 10 12)))
+               "the black strip inside the shape is softened"))
+      (render:destroy-target target))))
+
+(deftest a-shadow-is-soft-outside-the-shape-and-fades-to-nothing
+  (let ((target (render:make-target 64 64)))
+    (unwind-protect
+         (progn
+           (render:fill-target target #xFF000000)
+           (render:fill-shadow-rect target 8 8 48 48 4 8 #xFFFFFFFF)
+           (let* ((inside (render:target-pixel target 32 32))
+                  (near (ldb (byte 8 16) (render:target-pixel target 44 32)))
+                  (farther (ldb (byte 8 16) (render:target-pixel target 47 32)))
+                  (outside (render:target-pixel target 58 32)))
+             (ok (= #xFFFFFFFF inside) "inside the shape the shadow is opaque")
+             (ok (plusp near) "just outside it there is still some shadow")
+             (ok (< farther near) "and it fades with distance")
+             (ok (= #xFF000000 outside) "past the falloff there is no shadow"))
+           (ok (let ((before (render:target-pixel target 44 32)))
+                 (render:fill-shadow-rect target 8 8 48 48 4 8 #xFFFFFFFF :opacity 0.5)
+                 (not (= before (render:target-pixel target 44 32))))
+               "the shadow honours opacity"))
+      (render:destroy-target target))))
+
+(deftest a-node-s-opacity-fades-what-it-and-its-children-draw
+  (let* ((scene (scene:make-scene 20 20))
+         (target (render:make-target 20 20))
+         (group (make-instance 'scene:tree-node))
+         (child (scene:make-rect-node 10 10 #xFFFFFFFF)))
+    (unwind-protect
+         (progn
+           (setf (scene:node-parent child) group
+                 (scene:node-children group) (list child)
+                 (scene:node-parent group) (scene:scene-root scene)
+                 (scene:node-children (scene:scene-root scene)) (list group)
+                 (scene:scene-cursor-visible-p scene) nil
+                 (scene:node-opacity group) 0.5)
+           (render:fill-target target #xFF000000)
+           (scene:scene-render scene target)
+           (let ((pixel (render:target-pixel target 3 3)))
+             (ok (not (= pixel #xFFFFFFFF)) "the white rectangle is translucent")
+             (ok (not (= pixel #xFF000000)) "and the black background shows through")
+             (ok (<= 120 (ldb (byte 8 16) pixel) 136)
+                 "at about half intensity")))
+      (render:destroy-target target))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The GPU renderer's geometry, without a GPU

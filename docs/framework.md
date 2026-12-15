@@ -489,12 +489,13 @@ scene
 ```
 
 Node types: `tree` (a group; the root and the overlay are two), `buffer` (a mapped surface, sized
-by its buffer), `rect` (solid premultiplied colour, with a corner radius and an optional stroked
-outline so a background is a rounded shape and a border is that shape's band), `bitmap`
+by its buffer), `rect` (solid premultiplied colour, with a corner radius, an optional stroked
+outline and an optional backdrop blur so a background is a rounded shape and a border is that
+shape's band), `shadow` (a soft shadow around a rounded shape, D251), `bitmap`
 (pixels we own: `image`, today the
 cursor, and `snapshot`, a window's picture taken once, D52), and `text` (a string drawn by
-`cf.text` or the 5x7 font, D51), with `offscreen` arriving with phase 7's effects. Every
-node has a position in its parent's space, a visibility flag and a parent.
+`cf.text` or the 5x7 font, D51). Every node has a position in its parent's space, a
+visibility flag, an opacity from 0 to 1 inherited by its subtree, and a parent.
 
 - **Several outputs, one tree** (D181).  A node's position is in its parent's space and a root
   child's is in the compositor's *layout space* -- the union of the outputs' rectangles, which
@@ -714,8 +715,10 @@ node has a position in its parent's space, a visibility flag and a parent.
   be a second truth about the same pixels (D10).
 
 `cl-tinywl` uses every node type: a buffer, the rectangles of the switcher's panel, outline and
-bar, one snapshot per row, one title per row, and the cursor's image. `coppice` adds
-per-workspace subtrees and animated transforms (phase 7).
+bar, one snapshot per row, one title per row, and the cursor's image. `coppice` uses opacity
+for workspace crossfades and the overview's open and close motion, and draws its frame
+shadows and blurred backdrops through the scene (D251); per-workspace subtrees and scale
+transforms are still ahead.
 
 ## 5. Seat, focus and grabs
 

@@ -90,6 +90,15 @@ TAB-MAX-WIDTH and TAB-GAP are the widths a tab strip uses, and BAR-POSITION is :
   (border-active #xFF4A90D9)
   (border-inactive #xFF2A2A2A)
   (radius 0)
+  ;; Backdrop blur radius in layout pixels, for a frosted frame background.  Zero
+  ;; leaves the backdrop sharp, which is the built-in default.
+  (blur 0)
+  ;; A soft shadow under the frame: its blur radius (zero hides it), colour, and
+  ;; offset from the frame rectangle.  The shadow follows the frame's corner radius.
+  (shadow-blur 0)
+  (shadow-colour #x80000000)
+  (shadow-x 0)
+  (shadow-y 4)
   (background-active #xFF1E1E1E)
   (background-inactive #xFF181818)
   (bar :auto)
@@ -112,6 +121,16 @@ TAB-MAX-WIDTH and TAB-GAP are the widths a tab strip uses, and BAR-POSITION is :
       "The border colour of a frame without the keyboard."
       (documentation 'decoration-radius 'function)
       "Corner rounding of the border and background, in layout pixels; 0 is a plain rectangle."
+      (documentation 'decoration-blur 'function)
+      "Backdrop blur radius for the frame background, in layout pixels; 0 leaves it sharp."
+      (documentation 'decoration-shadow-blur 'function)
+      "Soft shadow falloff in layout pixels; 0 draws no shadow."
+      (documentation 'decoration-shadow-colour 'function)
+      "The shadow colour, premultiplied 0xAARRGGBB."
+      (documentation 'decoration-shadow-x 'function)
+      "Horizontal offset of the frame's shadow, in layout pixels."
+      (documentation 'decoration-shadow-y 'function)
+      "Vertical offset of the frame's shadow, in layout pixels."
       (documentation 'decoration-background-active 'function)
       "The background of the frame holding the keyboard, premultiplied 0xAARRGGBB."
       (documentation 'decoration-background-inactive 'function)
@@ -151,6 +170,11 @@ into a base without a second vocabulary.  Returns the list."
         :border-active (decoration-border-active decoration)
         :border-inactive (decoration-border-inactive decoration)
         :radius (decoration-radius decoration)
+        :blur (decoration-blur decoration)
+        :shadow-blur (decoration-shadow-blur decoration)
+        :shadow-colour (decoration-shadow-colour decoration)
+        :shadow-x (decoration-shadow-x decoration)
+        :shadow-y (decoration-shadow-y decoration)
         :background-active (decoration-background-active decoration)
         :background-inactive (decoration-background-inactive decoration)
         :bar (decoration-bar decoration)
@@ -344,6 +368,7 @@ tested against, so a tab cannot look one width and be clicked at another."
 (defstruct (frame-decoration-nodes (:constructor %make-frame-decoration-nodes))
   "The scene nodes one frame draws its decoration with.
 
+SHADOW is the soft shadow behind the frame, hidden when the decoration draws none;
 BACKGROUND is the rounded rectangle behind the frame's contents; BORDER is the same
 rectangle stroked, the frame's visible edge; TITLE is the text node a one-client bar
 draws; TABS is an alist from client to that client's text node, used when the frame holds
@@ -353,6 +378,7 @@ VISIBLE and DECORATION are the values the last drawing used, which is what lets 
 redraw a bar without being told the frame's geometry again.  SCENE is the scene the nodes
 belong to."
   (scene nil)
+  (shadow nil)
   (background nil)
   (border nil)
   (title nil)
@@ -376,15 +402,18 @@ node record."
   (let ((nodes
           (%make-frame-decoration-nodes
            :scene scene
+           :shadow (scene:make-shadow-node 1 1 0)
            :background (scene:make-rect-node 1 1 0)
            :border (scene:make-rect-node 1 1 0 :thickness 1)
            :title (scene:make-text-node "")
            :highlight (scene:make-rect-node 1 1 0))))
-    (dolist (node (list (frame-decoration-nodes-background nodes)
+    (dolist (node (list (frame-decoration-nodes-shadow nodes)
+                        (frame-decoration-nodes-background nodes)
                         (frame-decoration-nodes-border nodes)
                         (frame-decoration-nodes-title nodes)
                         (frame-decoration-nodes-highlight nodes)))
       (setf (scene:node-hit-test-p node) nil))
+    (setf (scene:node-visible-p (frame-decoration-nodes-shadow nodes)) nil)
     nodes))
 
 (defun decoration-nodes (frame scene)
@@ -406,6 +435,7 @@ underneath would be covered there by the client's own pixels -- square corners o
 rounded frame.  Above the client, the ring rounds the corner and the frame's outline is
 what the person sees.  Returns NODES."
   (let* ((scene (frame-decoration-nodes-scene nodes))
+         (shadow (frame-decoration-nodes-shadow nodes))
          (background (frame-decoration-nodes-background nodes))
          (border (frame-decoration-nodes-border nodes))
          (title (frame-decoration-nodes-title nodes))
@@ -415,31 +445,34 @@ what the person sees.  Returns NODES."
       (anchor
        ;; Beneath a node is inserted immediately before it, so the order of insertion is
        ;; the order of drawing; the border is placed separately, above the client.
-       (dolist (node (append (list background title) tabs (list highlight)))
+       (dolist (node (append (list shadow background title) tabs (list highlight)))
          (scene:scene-place-node-below scene node :below anchor))
        (scene:scene-place-node-above scene border :above anchor))
       (t
        ;; No client to hang the chrome on: the whole block sits at the bottom of the
        ;; stack, and each insertion there goes beneath the last, so it is placed in
        ;; reverse.
-       (dolist (node (reverse (append (list background border title) tabs
+       (dolist (node (reverse (append (list shadow background border title) tabs
                                       (list highlight))))
          (scene:scene-place-node-below scene node))))
     (setf (frame-decoration-nodes-anchor nodes) anchor))
   nodes)
 
 (defun set-decoration-rect (node x y width height colour visible &key (radius 0)
-                                                                      (thickness 0))
+                                                                      (thickness 0)
+                                                                      (blur 0))
   "Draw NODE as a shape at X, Y, WIDTH, HEIGHT in COLOUR, or hide it.
 
-RADIUS rounds the corners and THICKNESS strokes the outline rather than filling it, so
-the same function draws a frame's background and its border.  WIDTH and HEIGHT are at
-least one pixel, because a node with no size has nothing to draw.  Returns NODE."
+RADIUS rounds the corners, THICKNESS strokes the outline rather than filling it, and
+BLUR frosts the backdrop under the shape before it is filled.  The same function draws
+a frame's background and its border.  WIDTH and HEIGHT are at least one pixel, because
+a node with no size has nothing to draw.  Returns NODE."
   (scene:set-node-position node x y)
   (scene:set-node-size node (max 1 width) (max 1 height))
   (setf (scene:rect-node-color node) colour
         (scene:rect-node-radius node) radius
         (scene:rect-node-thickness node) thickness
+        (scene:rect-node-blur node) blur
         (scene:node-visible-p node) (and visible t))
   node)
 
@@ -542,8 +575,23 @@ FRAME."
     ;; client now is; when nothing moved the order is the same and the scene's diff sees
     ;; no change.
     (place-decoration-nodes nodes anchor)
+    (let ((shadow-node (frame-decoration-nodes-shadow nodes))
+          (shadow-blur (max 0 (decoration-shadow-blur decoration)))
+          (shadow-colour (decoration-shadow-colour decoration)))
+      (when shadow-node
+        (scene:set-node-position shadow-node
+                                 (+ x (decoration-shadow-x decoration))
+                                 (+ y (decoration-shadow-y decoration)))
+        (scene:set-node-size shadow-node (max 1 width) (max 1 height))
+        (setf (scene:shadow-node-radius shadow-node) radius
+              (scene:shadow-node-blur shadow-node) shadow-blur
+              (scene:shadow-node-colour shadow-node) shadow-colour
+              (scene:node-visible-p shadow-node)
+              (and on-screen-p shown (plusp shadow-blur)
+                   (plusp (ldb (byte 8 24) shadow-colour))))))
     (set-decoration-rect background x y width height background-colour on-screen-p
-                         :radius radius)
+                         :radius radius
+                         :blur (if shown (max 0 (decoration-blur decoration)) 0))
     (set-decoration-rect border-node x y width height border-colour
                          (and on-screen-p (plusp border))
                          :radius radius :thickness border)
@@ -641,7 +689,8 @@ tabs also stop being pressable, since FRAME-TAB-AT answers from the same slot.  
 FRAME."
   (let ((nodes (frame-decoration-nodes frame)))
     (when nodes
-      (dolist (node (append (list (frame-decoration-nodes-background nodes)
+      (dolist (node (append (list (frame-decoration-nodes-shadow nodes)
+                                  (frame-decoration-nodes-background nodes)
                                   (frame-decoration-nodes-border nodes)
                                   (frame-decoration-nodes-title nodes)
                                   (frame-decoration-nodes-highlight nodes))
@@ -659,7 +708,8 @@ picture and not for the scene: an invisible node stays in the draw list, so a se
 that closes and reopens windows would collect them.  Idempotent.  Returns FRAME."
   (let ((nodes (frame-decoration-nodes frame)))
     (when nodes
-      (dolist (node (append (list (frame-decoration-nodes-background nodes)
+      (dolist (node (append (list (frame-decoration-nodes-shadow nodes)
+                                  (frame-decoration-nodes-background nodes)
                                   (frame-decoration-nodes-border nodes)
                                   (frame-decoration-nodes-title nodes)
                                   (frame-decoration-nodes-highlight nodes))

@@ -269,10 +269,20 @@ Alt for both.  Ctrl is the layer the nested map has always used for a nudge.")
             :radius 6
             :border-active "#4c7899"
             :border-inactive "#2f343f"
-            :background-active "#1e1e1e"
-            :background-inactive "#181818"
+            :background-active "#1e1e1ee6"   ; a little translucent so the backdrop shows
+            :background-inactive "#181818e6"
+            :blur 12                          ; frost what is behind the frame
+            :shadow-blur 20                   ; soft shadow under a frame with a client
+            :shadow-colour "#00000080"
+            :shadow-x 0
+            :shadow-y 4
             :bar :auto
             :bar-height 26)
+
+;;; Motion: a workspace switch crossfades and the overview fades and slides in and out.
+;;; Both durations are seconds; zero, the built-in default, means instant.
+(set-animations :workspace-duration 0.18 :overview-duration 0.16
+                :easing :ease-out-cubic)
 
 ;;; Where a few known programs belong.  A rule matches the application id or the title,
 ;;; the first match wins, and a rule is about the next window unless it says :reapply t.

@@ -89,7 +89,13 @@ x bits are undefined and OVER would blend them."
 
 (defclass pixman-renderer (renderer)
   ((rounded-masks :initform (make-hash-table :test #'equal)
-                  :accessor renderer-rounded-masks))
+                  :accessor renderer-rounded-masks)
+   ;; Soft shadow masks, keyed by footprint size, radius and blur.  Separate from
+   ;; the hard-edged rounded masks because a shadow's coverage is a falloff rather
+   ;; than a boolean, and only the geometry decides it -- the colour is composited
+   ;; through the mask exactly as a rounded rectangle's is.
+   (shadow-masks :initform (make-hash-table :test #'equal)
+                 :accessor renderer-shadow-masks))
   (:documentation
    "The reference renderer: libpixman over whatever memory it is handed.
 
@@ -677,8 +683,34 @@ should be copied pixel for pixel rather than blurred.  Returns IMAGE."
     (%set-transform image scratch)
     image))
 
+(defun composite-with-opacity-mask (op source target dest-x dest-y width height opacity)
+  "Composite SOURCE over TARGET once through a mask that scales every pixel by OPACITY.
+
+SOURCE and TARGET are pixman images; OP is the pixman operator; DEST-X, DEST-Y, WIDTH
+and HEIGHT place the destination rectangle; OPACITY is a number from 0 to 1.  The mask
+is a one-pixel A8 image repeated everywhere, which pixman blends as a per-pixel alpha:
+a client's window faded by a workspace transition goes through exactly the same image
+composite as one that is not faded, rather than a second blend that could round
+differently across its opaque and translucent pixels."
+  (let* ((alpha (round (* 255 (max 0.0 (min 1.0 opacity)))))
+         (pointer (cffi:foreign-alloc :unsigned-char :count 4 :initial-element 0)))
+    (setf (cffi:mem-aref pointer :unsigned-char 0) alpha)
+    (unwind-protect
+         (let ((mask (%create-bits +format-a8+ 1 1 pointer 4)))
+           (when (cffi:null-pointer-p mask)
+             (return-from composite-with-opacity-mask nil))
+           (unwind-protect
+                (progn
+                  (%set-repeat mask +repeat-normal+)
+                  (%composite32 op source mask target
+                               0 0 0 0 dest-x dest-y width height)
+                  t)
+             (%image-unref mask)))
+      (cffi:foreign-free pointer))))
+
 (defmethod composite-buffer ((target pixman-target) buffer &key (x 0) (y 0) width height
-                                                             (transform 0) (filter :nearest))
+                                                             (transform 0) (filter :nearest)
+                                                             (opacity 1.0))
   "Draw BUFFER into the WIDTH x HEIGHT rectangle at X, Y of TARGET.
 
 X and Y are the destination's top-left corner and default to 0.  WIDTH and
@@ -706,9 +738,13 @@ clip region, so a window hanging off the edge loses the part outside."
                                    display-width display-height transform)
              (unless (eq filter :nearest)
                (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
-           (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
-                         image (cffi:null-pointer) (target-image target)
-                         0 0 0 0 x y display-width display-height)
+           (if (and (realp opacity) (< opacity 1))
+               (composite-with-opacity-mask
+                +op-over+ image (target-image target)
+                x y display-width display-height opacity)
+               (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
+                             image (cffi:null-pointer) (target-image target)
+                             0 0 0 0 x y display-width display-height))
            t)
       (%image-unref image))))
 
@@ -717,15 +753,16 @@ clip region, so a window hanging off the edge loses the part outside."
 ;;; ---------------------------------------------------------------------------
 
 (defmethod composite-buffer ((target pixman-target) (buffer dmabuf-buffer)
-                           &key (x 0) (y 0) width height (transform 0) (filter :nearest))
+                           &key (x 0) (y 0) width height (transform 0) (filter :nearest)
+                             (opacity 1.0))
   "Signal an error: a client dma-buf never reaches the reference renderer.
 
 The protocol half advertises zwp_linux_dmabuf_v1 only when the renderer can
 import, so a pixman session offers no dmabuf global and no client can make such a
 buffer.  This method exists so that the impossible case names itself instead of
 failing inside a pixman call written for shared memory.  X, Y, WIDTH, HEIGHT,
-TRANSFORM and FILTER are ignored."
-  (declare (ignore x y width height transform filter))
+TRANSFORM, FILTER and OPACITY are ignored."
+  (declare (ignore x y width height transform filter opacity))
   (error "cf.render.pixman cannot draw a client dma-buf (~Dx~D, fourcc #x~8,'0X); ~
 this session must not advertise zwp_linux_dmabuf_v1"
          (buffer-pixel-width buffer) (buffer-pixel-height buffer)
@@ -741,7 +778,7 @@ this session must not advertise zwp_linux_dmabuf_v1"
 ;; both go through pixman, so a clip region is honoured without a Lisp pixel loop
 ;; anywhere.
 
-(defmethod fill-rect ((target pixman-target) x y width height argb)
+(defmethod fill-rect ((target pixman-target) x y width height argb &key (opacity 1.0))
   "Fill the X, Y, WIDTH x HEIGHT rectangle of TARGET with premultiplied ARGB.
 
 A rectangle hanging off the edge is drawn as much as fits; a degenerate one
@@ -754,8 +791,9 @@ mapping-4 and killed the process.  The scene draws a window dragged past the lef
 edge through exactly this call.
 
 Returns the value of FILL-BOXES-WITH: true when pixman reports a fill."
-  (when (and (plusp width) (plusp height))
-    (let ((x1 (max 0 x))
+  (let ((argb (scale-colour-opacity argb opacity)))
+    (when (and (plusp width) (plusp height))
+      (let ((x1 (max 0 x))
           (y1 (max 0 y))
           (x2 (min (target-width target) (+ x width)))
           (y2 (min (target-height target) (+ y height))))
@@ -765,39 +803,43 @@ Returns the value of FILL-BOXES-WITH: true when pixman reports a fill."
                 (cffi:foreign-slot-value box '(:struct pixman-box32) 'y1) y1
                 (cffi:foreign-slot-value box '(:struct pixman-box32) 'x2) x2
                 (cffi:foreign-slot-value box '(:struct pixman-box32) 'y2) y2)
-          (fill-boxes-with target box 1 argb))))))
+            (fill-boxes-with target box 1 argb)))))))
 
-(defmethod fill-rounded-rect ((target pixman-target) x y width height radius argb)
+(defmethod fill-rounded-rect ((target pixman-target) x y width height radius argb
+                              &key (opacity 1.0))
   "Fill the X, Y, WIDTH x HEIGHT rectangle of TARGET with corners of RADIUS.
 
 RADIUS 0 is FILL-RECT, the exact square, which is why a frame without rounding keeps
 its pixels.  Otherwise the shape is composited through a cached coverage mask, so a
 repaint of the same frame costs one composite.  Returns true when it drew."
   (if (<= radius 0)
-      (fill-rect target x y width height argb)
-      (when (and (plusp width) (plusp height))
-        (composite-mask-colour target
-                               (rounded-mask (target-renderer target)
-                                             width height radius 0)
-                               width height x y argb))))
+      (fill-rect target x y width height argb :opacity opacity)
+      (let ((argb (scale-colour-opacity argb opacity)))
+        (when (and (plusp width) (plusp height))
+          (composite-mask-colour target
+                                 (rounded-mask (target-renderer target)
+                                               width height radius 0)
+                                 width height x y argb)))))
 
 (defmethod stroke-rounded-rect ((target pixman-target) x y width height radius thickness
-                                argb)
+                                argb &key (opacity 1.0))
   "Stroke the X, Y, WIDTH x HEIGHT rectangle of TARGET inside a band of THICKNESS.
 
 The band is the rounded rectangle's outline, drawn through a cached mask of the ring
 between the shape and the shape inset by THICKNESS -- a frame's border as one shape,
 which is what rounds its corners.  Returns true when it drew, and NIL for a thickness
 of zero."
-  (when (and (plusp width) (plusp height) (plusp thickness))
-    (composite-mask-colour target
-                           (rounded-mask (target-renderer target)
-                                         width height radius thickness)
-                           width height x y argb)))
+  (let ((argb (scale-colour-opacity argb opacity)))
+    (when (and (plusp width) (plusp height) (plusp thickness))
+      (composite-mask-colour target
+                             (rounded-mask (target-renderer target)
+                                           width height radius thickness)
+                             width height x y argb))))
 
 (defmethod composite-bitmap ((target pixman-target) octets width height &key (x 0) (y 0)
                                                                          dest-width dest-height
-                                                                         (filter :nearest))
+                                                                         (filter :nearest)
+                                                                         (opacity 1.0))
   "Draw premultiplied ARGB8888 OCTETS of WIDTH x HEIGHT over TARGET at X, Y.
 
 OCTETS is a Lisp octet vector, pinned for the duration of the call so pixman
@@ -823,10 +865,181 @@ must survive them, which is exactly what the cursor needs."
                  (%set-image-transform image width height draw-width draw-height 0)
                  (unless (eq filter :nearest)
                    (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
-               (%composite32 +op-over+ image (cffi:null-pointer) (target-image target)
-                             0 0 0 0 x y draw-width draw-height)
+               (if (and (realp opacity) (< opacity 1))
+                   (composite-with-opacity-mask +op-over+ image (target-image target)
+                                                x y draw-width draw-height opacity)
+                   (%composite32 +op-over+ image (cffi:null-pointer)
+                                 (target-image target)
+                                 0 0 0 0 x y draw-width draw-height))
                t)
           (%image-unref image))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Effects: soft shadows and a blurred backdrop
+;;; ---------------------------------------------------------------------------
+;;
+;; The reference renderer computes both in Lisp, which is slower than the GPU path
+;; and is what makes the pixels the definition of correct.  A shadow is a cached
+;; coverage mask composited with the shadow colour; a blur reads the target's own
+;; pixels, applies the same nine-tap separable kernel the GLES2 shader applies, and
+;; composites the result back through the rounded shape's mask.  The target's clip is
+;; the image's own, so a damaged or covered region is never written outside its clip.
+
+(defun make-shadow-mask (width height radius blur)
+  "Build the coverage mask FILL-SHADOW-RECT caches: WIDTH x HEIGHT, RADIUS, BLUR.
+
+The shape is the rectangle (BLUR, BLUR, WIDTH-2*BLUR, HEIGHT-2*BLUR) with corner
+RADIUS, and a pixel's coverage is CLAMP(0.5 - D / (2*BLUR), 0, 1) where D is the
+signed distance to that shape; BLUR zero is the hard rounded rectangle's boolean
+coverage.  The same arithmetic the GLES2 shadow shader computes per fragment, done
+once per geometry here and reused while the frame keeps its size."
+  (let* ((stride (mask-stride width))
+         (octets (make-array (* stride height)
+                             :element-type '(unsigned-byte 8) :initial-element 0))
+         (inset (max 0 blur))
+         (shape-width (max 0 (- width (* 2 inset))))
+         (shape-height (max 0 (- height (* 2 inset))))
+         (r (max 0 (min radius (floor (min shape-width shape-height) 2)))))
+    (when (and (plusp shape-width) (plusp shape-height))
+      (let ((half-width (/ shape-width 2.0))
+            (half-height (/ shape-height 2.0))
+            (radius (float r 1.0)))
+        (dotimes (y height)
+          (let ((py (+ (- y inset) 0.5)))
+            (dotimes (x width)
+              (let* ((px (+ (- x inset) 0.5))
+                     (qx (- (abs (- px half-width))
+                            (- half-width radius)))
+                     (qy (- (abs (- py half-height))
+                            (- half-height radius)))
+                     (mx (max qx 0.0))
+                     (my (max qy 0.0))
+                     (distance (+ (sqrt (+ (* mx mx) (* my my)))
+                                  (min (max qx qy) 0.0)
+                                  (- radius)))
+                     (coverage (if (plusp blur)
+                                   (max 0.0 (min 1.0 (- 0.5 (/ distance
+                                                              (* 2.0 blur)))))
+                                   (max 0.0 (min 1.0 (- 0.5 distance))))))
+                (setf (aref octets (+ (* y stride) x))
+                      (round (* 255.0 coverage))))))))
+    octets)))
+
+(defmethod fill-shadow-rect ((target pixman-target) x y width height radius blur argb
+                             &key (opacity 1.0))
+  "Draw a soft shadow into TARGET: the footprint at X, Y, WIDTH x HEIGHT.
+
+The shape is inset by BLUR, its corners RADIUS, and its alpha falls off over BLUR
+pixels outside the outline.  Returns true when it drew."
+  (let ((argb (scale-colour-opacity argb opacity)))
+    (when (and (plusp width) (plusp height) (plusp (ldb (byte 8 24) argb)))
+      (let* ((renderer (target-renderer target))
+             (key (list width height radius blur))
+             (table (renderer-shadow-masks renderer))
+             (mask (gethash key table)))
+        (unless mask
+          (when (>= (hash-table-count table) +rounded-mask-cache-size+)
+            (clrhash table))
+          (setf mask (make-shadow-mask width height radius blur)
+                (gethash key table) mask))
+        (composite-mask-colour target mask width height x y argb)))))
+
+(defun target-word (target x y)
+  "The premultiplied 0xAARRGGBB pixel at device X, Y of pixman TARGET."
+  (cffi:mem-aref (target-pointer target) :uint32
+                 (ash (+ (* y (target-stride target)) (* x 4)) -2)))
+
+(defun blur-channel (word shift)
+  "The 8-bit channel at SHIFT of premultiplied ARGB WORD."
+  (ldb (byte 8 shift) word))
+
+(defun blend-weighted-words (words weights divisor)
+  "The channel-wise weighted average of WORDS with integer WEIGHTS over DIVISOR."
+  (loop with red = 0 with green = 0 with blue = 0 with alpha = 0
+        for word in words for weight in weights
+        do (incf red (* weight (blur-channel word 16)))
+           (incf green (* weight (blur-channel word 8)))
+           (incf blue (* weight (blur-channel word 0)))
+           (incf alpha (* weight (blur-channel word 24)))
+        finally (return (logior (ash (round alpha divisor) 24)
+                                (ash (round red divisor) 16)
+                                (ash (round green divisor) 8)
+                                (round blue divisor)))))
+
+(defmethod blur-backdrop ((target pixman-target) x y width height radius blur)
+  "Blur the pixels already in TARGET under the shape X, Y, WIDTH, HEIGHT.
+
+The shape's rounded corners follow RADIUS and the blur follows BLUR, both in device
+pixels.  The kernel is the seam's nine-tap separable one, so a frosted frame computes
+the same shadow and blur the GPU renderer does.  The result is composited through the
+shape's mask with OVER, which replaces opaque screen pixels exactly and keeps the
+target's clip.  Returns true when it drew."
+  (let ((step (blur-step blur)))
+    (when (and (plusp step) (plusp width) (plusp height))
+      (let* ((pad (* 4 step))
+             (offsets (loop for k from -4 to 4 collect (* k step)))
+             (weights '(1 8 28 56 70 56 28 8 1))
+             (target-width (target-width target))
+             (target-height (target-height target))
+             ;; Horizontal results need one row per output row plus the padding on
+             ;; either side, because the vertical pass reads across it.
+             (horizontal (make-array (* width (+ height (* 2 pad)))
+                                     :element-type '(unsigned-byte 32)
+                                     :initial-element 0))
+             (result (make-array (* 4 width height)
+                                 :element-type '(unsigned-byte 8)
+                                 :initial-element 0))
+             )
+        (flet ((clamp-x (xx) (max 0 (min (1- target-width) xx)))
+               (clamp-y (yy) (max 0 (min (1- target-height) yy))))
+          (loop for row from 0 below (+ height (* 2 pad))
+                for sy = (clamp-y (+ y (- row pad)))
+                do (loop for px from 0 below width
+                         for sx = (clamp-x (+ px x))
+                         do (setf (aref horizontal (+ (* row width) px))
+                                  (blend-weighted-words
+                                   (loop for offset in offsets
+                                         collect (target-word target
+                                                              (clamp-x (+ sx offset)) sy))
+                                   weights 256))))
+          (loop for row from 0 below height
+                do (loop for px from 0 below width
+                         for word = (blend-weighted-words
+                                     (loop for offset in offsets
+                                           collect (aref horizontal
+                                                         (+ (* (+ row offset pad) width)
+                                                            px)))
+                                     weights 256)
+                         for base = (* 4 (+ (* row width) px))
+                         do (setf (aref result base) (blur-channel word 0)
+                                  (aref result (+ base 1)) (blur-channel word 8)
+                                  (aref result (+ base 2)) (blur-channel word 16)
+                                  (aref result (+ base 3)) (blur-channel word 24)))))
+        (cffi:with-pointer-to-vector-data (blurred result)
+          (let ((source (%create-bits +format-a8r8g8b8+ width height blurred
+                                      (* 4 width))))
+            (when (cffi:null-pointer-p source)
+              (return-from blur-backdrop nil))
+            (unwind-protect
+                 (if (and radius (plusp radius))
+                     (cffi:with-pointer-to-vector-data (mask-octets
+                                                        (rounded-mask
+                                                         (target-renderer target)
+                                                         width height radius 0))
+                       (let ((mask (%create-bits +format-a8+ width height mask-octets
+                                                 (mask-stride width))))
+                         (when (cffi:null-pointer-p mask)
+                           (return-from blur-backdrop nil))
+                         (unwind-protect
+                              (%composite32 +op-over+ source mask
+                                            (target-image target)
+                                            0 0 0 0 x y width height)
+                           (%image-unref mask))))
+                     (%composite32 +op-over+ source (cffi:null-pointer)
+                                   (target-image target)
+                                   0 0 0 0 x y width height))
+              (%image-unref source))))
+        t))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Scaling a bitmap the compositor owns: the pointer at display size

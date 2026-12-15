@@ -75,6 +75,12 @@ a difference between two frames of one scene is a renderer's own bug.")
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap
+   #:blur-backdrop
+   #:fill-shadow-rect
+   #:blur-kernel
+   #:blur-padding
+   #:blur-step
+   #:scale-colour-opacity
    #:renderer-begin-pass
    ;; Geometry both renderers must agree about
    #:buffer-display-size
@@ -159,6 +165,12 @@ a difference between two frames of one scene is a renderer's own bug.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:blur-backdrop
+                #:fill-shadow-rect
+                #:blur-kernel
+                #:blur-padding
+                #:blur-step
+                #:scale-colour-opacity
                 #:buffer-pixel-width
                 #:buffer-pixel-height
                 #:dmabuf-buffer
@@ -233,6 +245,12 @@ picture is shown at.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:blur-backdrop
+                #:fill-shadow-rect
+                #:blur-kernel
+                #:blur-padding
+                #:blur-step
+                #:scale-colour-opacity
                 #:renderer-begin-pass
                 #:buffer-pixel-width
                 #:buffer-pixel-height
@@ -642,6 +660,8 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:draw-item-height
    #:draw-item-radius
    #:draw-item-thickness
+   #:draw-item-blur
+   #:draw-item-opacity
    #:draw-item-buffer
    ;; The sampler this item uses (:nearest or :bilinear), chosen for the output scale
    #:draw-item-filter
@@ -660,6 +680,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:set-node-size
    #:node-visible-p
    #:node-hit-test-p
+   #:node-opacity
    #:node-width
    #:node-height
    #:node-raised
@@ -674,6 +695,12 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:rect-node-color
    #:rect-node-radius
    #:rect-node-thickness
+   #:rect-node-blur
+   #:shadow-node
+   #:make-shadow-node
+   #:shadow-node-colour
+   #:shadow-node-radius
+   #:shadow-node-blur
    #:image-node
    #:make-image-node
    #:image-node-octets
@@ -2171,6 +2198,8 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:blur-backdrop
+                #:fill-shadow-rect
                 #:renderer-begin-pass
                 #:make-region
                 #:destroy-region
@@ -2474,6 +2503,8 @@ defines it.")
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap
+   #:blur-backdrop
+   #:fill-shadow-rect
    #:pixman-format-for-shm
    ;; Protocol subclasses
    #:cf-surface

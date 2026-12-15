@@ -817,6 +817,58 @@ disagrees returns NIL instead of drawing the frame upside down.  The copy ignore
 TARGET's clip and takes REGION as its own, because its caller repairs a region rather
 than drawing an item."))
 
+(defparameter +blur-kernel-weights+
+  (vector 1/256 8/256 28/256 56/256 70/256 56/256 28/256 8/256 1/256)
+  "The nine taps of the separable blur both renderers apply, summing to one.
+
+The weights are Pascal's row eight, which is four passes of a three-tap box blur: smooth
+enough to read as a blur at any radius and cheap enough that the GLES2 shader can unroll
+it without a texture-heavy Gaussian.")
+
+(defun blur-step (radius)
+  "The pixel spacing between two taps of a blur whose RADIUS is RADIUS device pixels.
+
+Zero or less is zero, which means no blur.  Otherwise the four steps either side of the
+centre span the radius, rounded to whole pixels so the two renderers sample the same
+texels."
+  (if (<= radius 0)
+      0
+      (max 1 (round radius 4))))
+
+(defun blur-kernel (radius)
+  "Return the offsets and weights of the blur kernel for RADIUS device pixels.
+
+Two values: a list of nine integer offsets in pixels, symmetric about zero, and the
+weight vector in +BLUR-KERNEL-WEIGHTS+ order.  The offsets are STEP times -4..4, and
+STEP is BLUR-STEP.  A radius of zero answers NIL offsets, which a caller reads as "no
+blur"."
+  (let ((step (blur-step radius)))
+    (if (zerop step)
+        (values nil nil)
+        (values (loop for k from -4 to 4 collect (* k step))
+                +blur-kernel-weights+))))
+
+(defun blur-padding (radius)
+  "How many device pixels a blur of RADIUS reaches beyond the shape it samples."
+  (let ((step (blur-step radius)))
+    (* 4 step)))
+
+(defun scale-colour-opacity (argb opacity)
+  "ARGB premultiplied by OPACITY, a number from 0 to 1.
+
+The colour is already premultiplied, so every channel is scaled alike and the result
+stays premultiplied.  An opacity of one leaves the value as it was, which keeps the
+common path allocation-free and exact."
+  (if (or (not (realp opacity)) (>= opacity 1))
+      argb
+      (let ((clamped (max 0.0 (min 1.0 opacity))))
+        (flet ((channel (shift)
+                 (round (* (ldb (byte 8 shift) argb) clamped))))
+          (logior (ash (channel 24) 24)
+                  (ash (channel 16) 16)
+                  (ash (channel 8) 8)
+                  (channel 0))))))
+
 (defgeneric fill-target (target argb)
   (:documentation
    "Fill TARGET with a premultiplied 0xAARRGGBB colour, through its clip.
@@ -824,16 +876,17 @@ than drawing an item."))
 An opaque colour is written exactly rather than blended.  A partial repaint sets the
 clip to its damage and calls this, so only the damaged rectangles change."))
 
-(defgeneric fill-rect (target x y width height argb)
+(defgeneric fill-rect (target x y width height argb &key opacity)
   (:documentation
    "Fill the WIDTH x HEIGHT rectangle at X, Y of TARGET with a premultiplied 0xAARRGGBB
 colour.
 
 A rectangle hanging off the edge is drawn as much as fits, and a degenerate one draws
 nothing.  Both are the seam's contract rather than one renderer's detail: a window
-dragged past the edge goes through exactly this call."))
+dragged past the edge goes through exactly this call.  OPACITY, defaulting to one,
+multiplies the colour and alpha together for a node whose animation fades it."))
 
-(defgeneric fill-rounded-rect (target x y width height radius argb)
+(defgeneric fill-rounded-rect (target x y width height radius argb &key opacity)
   (:documentation
    "Fill the WIDTH x HEIGHT rectangle at X, Y of TARGET with rounded corners of RADIUS.
 
@@ -841,15 +894,16 @@ RADIUS is in device pixels and is clamped to half the rectangle's shorter side, 
 radius larger than the shape is a capsule rather than an error.  A radius of zero is the
 square rectangle FILL-RECT draws, and both renderers take that path, so a frame with no
 corner rounding is pixel-for-pixel what it was before rounding existed.  A rectangle
-hanging off the edge is drawn as much as fits.
+hanging off the edge is drawn as much as fits.  OPACITY is as for FILL-RECT.
 
 The default method draws the square: a renderer that has no rounded primitive answers
 the seam's contract as closely as it can rather than refusing to draw.")
-  (:method (target x y width height radius argb)
+  (:method (target x y width height radius argb &key (opacity 1.0))
     (declare (ignore radius))
-    (fill-rect target x y width height argb)))
+    (fill-rect target x y width height argb :opacity opacity)))
 
-(defgeneric stroke-rounded-rect (target x y width height radius thickness argb)
+(defgeneric stroke-rounded-rect (target x y width height radius thickness argb
+                                &key opacity)
   (:documentation
    "Stroke the WIDTH x HEIGHT rectangle at X, Y of TARGET inside a band of THICKNESS.
 
@@ -857,34 +911,39 @@ The band follows the rounded rectangle's outline, RADIUS device pixels, and lies
 it: the outer boundary is the rounded rectangle itself and the inner boundary is the same
 shape inset by THICKNESS.  A thickness of zero draws nothing and one at least half the
 shorter side fills the shape.  This is the border of a frame, drawn as one shape rather
-than four rectangles, because four rectangles cannot round a corner.
+than four rectangles, because four rectangles cannot round a corner.  OPACITY is as for
+FILL-RECT.
 
 The default method draws four rectangles, which is the same border with square corners;
 a renderer without a rounded primitive keeps a visible border rather than none.")
-  (:method (target x y width height radius thickness argb)
+  (:method (target x y width height radius thickness argb &key (opacity 1.0))
     (when (plusp thickness)
-      (let ((limit (floor (min width height) 2)))
+      (let* ((limit (floor (min width height) 2))
+             (opacity opacity)
+             (argb argb))
         (if (>= thickness limit)
-            (fill-rect target x y width height argb)
+            (fill-rect target x y width height argb :opacity opacity)
             (progn
-              (fill-rect target x y width thickness argb)
-              (fill-rect target x (- (+ y height) thickness) width thickness argb)
+              (fill-rect target x y width thickness argb :opacity opacity)
+              (fill-rect target x (- (+ y height) thickness) width thickness argb
+                         :opacity opacity)
               (fill-rect target x (+ y thickness) thickness
-                         (- height (* 2 thickness)) argb)
+                         (- height (* 2 thickness)) argb :opacity opacity)
               (fill-rect target (- (+ x width) thickness) (+ y thickness) thickness
-                         (- height (* 2 thickness)) argb)))))))
+                         (- height (* 2 thickness)) argb :opacity opacity)))))))
 
-(defgeneric composite-buffer (target buffer &key x y width height transform filter)
+(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity)
   (:documentation
    "Draw a client's wl_shm BUFFER into the WIDTH x HEIGHT rectangle at X, Y.
 
 X and Y default to 0.  WIDTH and HEIGHT default to the buffer's own size, the 1:1
 case, so the ratio between them and the buffer is the client's buffer scale.
-TRANSFORM is a wl_output.transform value and FILTER is :NEAREST or :BILINEAR.
+TRANSFORM is a wl_output.transform value and FILTER is :NEAREST or :BILINEAR.  OPACITY,
+defaulting to one, multiplies the result for a node an animation is fading.
 Returns true when it drew, and NIL for a buffer format the renderer cannot draw."))
 
 (defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height
-                                                     filter)
+                                                     filter opacity)
   (:documentation
    "Draw premultiplied ARGB8888 OCTETS over TARGET at X, Y.
 
@@ -893,8 +952,39 @@ pixels and what lies underneath must survive them; that is what a cursor needs.
 WIDTH and HEIGHT are the bitmap's own size, and DEST-WIDTH and DEST-HEIGHT scale it.
 FILTER is :NEAREST (the default) or :BILINEAR: a whole-number ratio is a pixel copy,
 and a fractional one -- a 16-pixel arrow drawn into 24 on a 3/2 output, or the bitmap
-font rastered at 2x and shown at 1.5x -- needs interpolation to stay even.
+font rastered at 2x and shown at 1.5x -- needs interpolation to stay even.  OPACITY is
+as for FILL-RECT.
 Returns true when it drew."))
+
+(defgeneric blur-backdrop (target x y width height radius blur)
+  (:documentation
+   "Blur what is already drawn under the shape X, Y, WIDTH, HEIGHT of TARGET.
+
+RADIUS is the shape's rounded-corner radius and BLUR the blur radius, both in device
+pixels.  The pixels inside the rounded shape are replaced by a blurred copy of the
+target as it stood before the call, and pixels outside it are left alone.  The caller
+has already set TARGET's clip, so a damaged or covered region is not written outside its
+clip.  A renderer without an offscreen pass does nothing, which leaves the backdrop sharp
+rather than refusing to draw the window on top of it.")
+  (:method (target x y width height radius blur)
+    (declare (ignore target x y width height radius blur))
+    nil))
+
+(defgeneric fill-shadow-rect (target x y width height radius blur argb &key opacity)
+  (:documentation
+   "Draw a soft shadow around the rounded rectangle inset by BLUR in X, Y, WIDTH, HEIGHT.
+
+X, Y, WIDTH and HEIGHT are the outer footprint including the blur; the shape itself is
+that rectangle inset by BLUR on every side, with corner RADIUS, and its alpha falls off
+over BLUR device pixels outside the outline.  ARGB is the premultiplied shadow colour and
+OPACITY scales it as for FILL-RECT.  A blur of zero is the plain rounded rectangle.  The
+default method draws the inner shape without the soft falloff, so a renderer with no
+shadow primitive still shows a shadow rather than nothing.")
+  (:method (target x y width height radius blur argb &key (opacity 1.0))
+    (let ((inset (max 0 blur)))
+      (fill-rounded-rect target (+ x inset) (+ y inset)
+                         (- width (* 2 inset)) (- height (* 2 inset))
+                         radius argb :opacity opacity))))
 
 (defgeneric renderer-begin-pass (renderer)
   (:documentation

@@ -4706,6 +4706,159 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
           "a window no rule names keeps the section's decoration"))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Floating chrome effects and motion
+;;; ---------------------------------------------------------------------------
+
+(deftest a-floating-frame-draws-a-configured-shadow
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 0 :bar :never
+  :background-active \"#00000000\" :background-inactive \"#00000000\"
+  :shadow-blur 12 :shadow-colour \"#ffffffff\" :shadow-x 0 :shadow-y 0)
+(add-window-rule :app-id \"dialog\" :float t
+  :decoration '(:background-active \"#ff0000\" :background-inactive \"#ff0000\"))")
+    (launch-a-floating-window compositor)
+    (coppice:apply-layout compositor)
+    (cf:inject-pointer-motion compositor 750 550)
+    (cf:render-frame compositor)
+    ;; The frame is (300 225 200 150); its shadow's white falloff reaches 12 pixels
+    ;; outside the shape.
+    (let ((near (cf:frame-pixel compositor 297 300))
+          (far (cf:frame-pixel compositor 280 300))
+          (inside (cf:frame-pixel compositor 400 300)))
+      (ok (= #xFF000000 far) "beyond the blur the background is untouched")
+      (ok (not (= #xFF000000 near)) "just outside the frame the shadow is drawn")
+      (ok (not (= #xFFFFFFFF near)) "and it fades rather than being a hard white edge")
+      (ok (= #xFFFF0000 inside) "the frame's own background covers the shadow inside it"))))
+
+(deftest a-floating-frame-blurs-the-backdrop-under-a-configured-blur
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor
+                       "(add-window-rule :app-id \"dialog\" :float t)
+(set-decoration :border-width 0 :bar :never
+  :background-active \"#00000000\" :background-inactive \"#00000000\"
+  :blur 8)")
+    (let ((scene (cf:compositor-scene compositor)))
+      ;; A sharp vertical edge behind the floating frame: white on the left, black on the
+      ;; right, with the frame centred over the boundary.
+      (scene:scene-place-node-below scene (scene:make-rect-node 400 600 #xFFFFFFFF))
+      (scene:scene-place-node-below scene (scene:make-rect-node 400 600 #xFF000000)
+                                    :x 400 :y 0))
+    (launch-a-floating-window compositor)
+    (coppice:apply-layout compositor)
+    (cf:inject-pointer-motion compositor 750 550)
+    (cf:render-frame compositor)
+    (let ((inside (cf:frame-pixel compositor 400 300))
+          (outside (cf:frame-pixel compositor 400 100)))
+      (ok (= #xFF000000 outside) "outside the frame the backdrop edge is still sharp")
+      (ok (not (= #xFFFFFFFF inside)) "inside the frame the white side is blurred")
+      (ok (not (= #xFF000000 inside)) "and so is the black side")
+      (ok (< 40 (ldb (byte 8 16) inside) 220) "leaving a mid-grey transition"))))
+
+(deftest a-workspace-switch-crossfades-when-animations-are-configured
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (multiple-value-bind (first node1) (fake-window compositor :title "one")
+          (multiple-value-bind (second node2) (fake-window compositor :title "two")
+            (declare (ignore first))
+            (let* ((region (coppice:current-region compositor))
+                   (one (coppice:current-workspace compositor))
+                   (two (coppice:region-group region "2")))
+              (coppice:assign-client :client second
+                                     :region region :group two :focus nil
+                                     :compositor compositor)
+              (coppice:switch-workspace one :compositor compositor)
+              (apply-rule-config compositor
+                                 "(set-animations :workspace-duration 0.2 :easing :linear)")
+              (ok (scene:node-visible-p node1) "the first group is shown")
+              (ok (not (scene:node-visible-p node2)) "the second group is hidden")
+              (coppice:switch-workspace two :compositor compositor)
+              (ok (scene:node-visible-p node1)
+                  "the outgoing window stays visible while the crossfade runs")
+              (ok (scene:node-visible-p node2) "and the incoming one is visible")
+              (ok (= 1d0 (scene:node-opacity node1)) "the outgoing starts fully opaque")
+              (ok (= 0d0 (scene:node-opacity node2)) "the incoming starts transparent")
+              (setf now 0.1d0)
+              (coppice::tick-animations compositor :now now)
+              (ok (< (abs (- (scene:node-opacity node1) 0.5d0)) 1d-5)
+                  "half way the outgoing is half faded")
+              (ok (< (abs (- (scene:node-opacity node2) 0.5d0)) 1d-5)
+                  "and the incoming is half shown")
+              (setf now 0.3d0)
+              (coppice::tick-animations compositor :now now)
+              (ok (not (scene:node-visible-p node1))
+                  "when the transition ends the outgoing window is hidden")
+              (ok (scene:node-visible-p node2)
+                  "and the incoming one is shown")
+              (ok (= 1d0 (scene:node-opacity node2))
+                  "at full opacity")
+              (ok (null (coppice::compositor-transition-groups compositor))
+                  "and no outgoing group is left in the transition list"))))))))
+
+(deftest an-overview-opens-and-closes-with-animation
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (fake-window compositor :title "a window")
+        (apply-rule-config compositor
+                           "(set-animations :overview-duration 0.2 :easing :linear)")
+        (let* ((view (coppice:overview-show compositor))
+               (scene (cf:compositor-scene compositor))
+               (overlay (scene:scene-overlay scene))
+               (tile (first (first (coppice::overview-view-tile-nodes view))))
+               (tile-rect (getf (first (getf (coppice::overview-view-layout view) :tiles))
+                                :rect))
+               (base-y (+ (second tile-rect) coppice::+overview-animation-offset+)))
+          (ok (= 0d0 (scene:node-opacity tile))
+              "the overview starts transparent")
+          (ok (= base-y (scene:node-y tile))
+              "and its tiles start below their place")
+          (setf now 0.1d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (< (abs (- (scene:node-opacity tile) 0.5d0)) 1d-5)
+              "half way the fade is half done")
+          (ok (< (abs (- (scene:node-y tile)
+                         (+ (second tile-rect)
+                            (/ coppice::+overview-animation-offset+ 2))))
+                 1d0)
+              "and the tile slide is half done")
+          (setf now 0.3d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (= 1d0 (scene:node-opacity tile)) "the open animation ends opaque")
+          (ok (= (second tile-rect) (scene:node-y tile))
+              "at the tile's real place")
+          (ok (coppice:overview-hide compositor) "hiding starts the close animation")
+          (ok (null (coppice:compositor-overview compositor))
+              "the overview is detached from input at once")
+          (ok (plusp (length (scene:node-children overlay)))
+              "but its pixels remain for the closing fade")
+          (setf now 0.4d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (< (abs (- (scene:node-opacity tile) 0.5d0)) 1d-5)
+              "the close fades the overlay")
+          (setf now 0.6d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (null (scene:node-children overlay))
+              "and clears the overlay when the animation finishes"))))))
+
+(deftest animation-settings-are-configured-and-reset
+  (with-coppice (compositor :width 400 :height 300)
+    (apply-rule-config compositor
+                       "(set-animations :workspace-duration 0.18 :overview-duration 0.16
+                                        :easing :ease-out-cubic)")
+    (ok (< (abs (- (coppice:compositor-workspace-duration compositor) 0.18d0)) 1d-6))
+    (ok (< (abs (- (coppice:compositor-overview-duration compositor) 0.16d0)) 1d-6))
+    (ok (eq :ease-out-cubic (coppice:compositor-animation-easing compositor)))
+    (ok (signals (coppice:set-animations :easing :not-a-curve))
+        "an unknown easing is refused rather than silently ignored")
+    (coppice::begin-configuration compositor)
+    (ok (zerop (coppice:compositor-workspace-duration compositor)))
+    (ok (zerop (coppice:compositor-overview-duration compositor)))
+    (ok (eq :ease-out-cubic (coppice:compositor-animation-easing compositor))
+        "a reload puts animation settings back to instant")))
+
+;;; ---------------------------------------------------------------------------
 ;;; The lock client
 ;;; ---------------------------------------------------------------------------
 
