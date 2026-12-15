@@ -483,7 +483,8 @@ frame whose shown window has not drawn its first buffer is not on screen, whatev
 caller says: chrome around an empty rectangle is a flash, not a frame (D246).  The
 frame's background, border, bar text and tab accent are created on first use and then
 moved, resized, recoloured or hidden, so the nodes outlive a layout change and the
-scene's own diff repaints only what changed.  A frame with several clients draws one tab
+scene's own diff repaints only what changed.  The block is re-placed around the shown
+client on every sync so that a raised client carries its chrome with it.  A frame with several clients draws one tab
 per client, the shown one accented and the rest in the inactive title colour.  Returns
 FRAME."
   (let* ((nodes (decoration-nodes frame scene))
@@ -514,15 +515,13 @@ FRAME."
          (radius (max 0 (decoration-radius decoration)))
          (bar (frame-bar-rect decoration x y width height))
          (tabs (frame-tab-layout frame decoration x y width height))
-         (shown (frame-shown-client frame))
-         (created (or (prune-tab-nodes nodes (mapcar #'first tabs))
-                      (not (eq anchor (frame-decoration-nodes-anchor nodes)))
-                      (null (scene:node-parent background)))))
+         (shown (frame-shown-client frame)))
     (setf (frame-decoration-nodes-scene nodes) scene
           (frame-decoration-nodes-decoration nodes) decoration
           (frame-decoration-nodes-rect nodes) (list x y width height)
           (frame-decoration-nodes-active nodes) active
           (frame-decoration-nodes-visible nodes) visible)
+    (prune-tab-nodes nodes (mapcar #'first tabs))
     ;; The text nodes have to exist before the block is placed, and the block has to be
     ;; placed before anything is positioned: placing it puts its nodes at the anchor,
     ;; which is the origin until the drawing below moves them.  So the placement comes
@@ -532,18 +531,17 @@ FRAME."
     (dolist (tab tabs)
       (destructuring-bind (client tab-x tab-y tab-width tab-height text) tab
         (declare (ignore tab-x tab-y tab-width tab-height text))
-        (multiple-value-bind (node made) (ensure-tab-node nodes client)
-          (declare (ignore node))
-          (when made (setf created t)))))
-    (when created
-      (place-decoration-nodes nodes anchor))
-    ;; A client raised by a click or by its own map moves above the block it was drawn
-    ;; beneath.  The border is the part that must stay above the client -- its rounded
-    ;; corners are the frame's -- so it is put back on every sync.  The children come
-    ;; out in the order they went in when nothing moved, so the scene's diff sees no
-    ;; change.
-    (when anchor
-      (scene:scene-place-node-above scene border-node :above anchor))
+        (ensure-tab-node nodes client)))
+    ;; The block is placed around its client on every sync, not only when the nodes are
+    ;; made: a window that is focused, clicked or mapped has its client node raised to
+    ;; the top of the stack, and its background, title, tab accent and border must
+    ;; travel with it.  Left behind, the chrome stays under the other windows while the
+    ;; client is over them, so overlapping windows show one frame's border around
+    ;; another frame's pixels (D249).  Re-placing puts the background, title, tabs and
+    ;; accent directly beneath the anchor and the border directly above it, wherever the
+    ;; client now is; when nothing moved the order is the same and the scene's diff sees
+    ;; no change.
+    (place-decoration-nodes nodes anchor)
     (set-decoration-rect background x y width height background-colour on-screen-p
                          :radius radius)
     (set-decoration-rect border-node x y width height border-colour

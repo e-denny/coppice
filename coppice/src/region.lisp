@@ -444,6 +444,30 @@ empty group, whether it was created or already there, or NIL when nothing was ne
 ;;; Laying a region out
 ;;; ---------------------------------------------------------------------------
 
+(defmethod (setf workspace-layout) :around (layout workspace)
+  "Keep WORKSPACE's frames where they are when the layout is replaced.
+
+A tiling layout computes each frame's rectangle and keeps none; the floating layout
+gives every frame the rectangle it remembers (FRAME-RECT) and cascades a frame that has
+none.  Without recording the rectangles in force first, converting a group from :master
+to :floating forgot where every window was and cascaded them from the corner, so the
+keypress meant to free the windows moved them all (D249).  Each frame that holds a client
+gets the rectangle the old layout gave it, so the new layout starts from what is on the
+screen; a tiling layout ignores FRAME-RECT and arranges the same frames by its own rule.
+A group with no region has no place on a screen yet and nothing to record."
+  (when (and layout (not (eq layout (workspace-layout workspace))))
+    (let ((region (workspace-region workspace)))
+      (when region
+        (dolist (rect (workspace-frame-rects workspace
+                                             (region-x region) (region-y region)
+                                             (region-width region) (region-height region)))
+          (let ((frame (first rect)))
+            ;; A maximized frame is drawn at the group's area, not at its own rectangle,
+            ;; so recording that would make it unmaximize into the whole region.
+            (when (and (frame-stack frame) (not (frame-maximized-p frame)))
+              (setf (frame-rect frame) (rest rect))))))))
+  (call-next-method))
+
 (defun region-apply-layout (region)
   "Lay REGION's selected group out inside REGION and return the frame rectangles.
 

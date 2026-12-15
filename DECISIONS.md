@@ -15318,3 +15318,178 @@ frame at the placed-but-undrawn moment was bare background (8,294,215 of 8,294,4
 frame at `1011x663`; after, `2560x1440` from the first buffer. What is still owed is the
 walk that started it: open a terminal in the user's session and see whether the flash is
 gone.
+
+## D247 — A focus change lays the scrolling strip out
+
+**What was wrong.** On workspace 4 -- a `:scrolling` group with `:default-extent 1/2` --
+with two `kitty` terminals, clicking the first left the second terminal drawn inside the
+focused frame and an empty frame beside it. A live session said why: the frames' decoration
+rectangles were `(8 38 1272 1394)` and `(1288 38 1272 1394)` while the clients' scene nodes
+were at `(-1270 66 1268 1364)` and `(10 66 1268 1364)` -- each window one column further
+left than its frame, so the focused window was off the left edge and the unfocused one was
+painted in the focused frame's slot. The chrome was right because `sync-decorations` reads
+`workspace-frame-rects` fresh; the clients were stale because a focus change never ran the
+layout. `workspace-frame-rects` shifts a scrolling strip so the focused column starts at
+the region's left edge, so for that layout a window's rectangle is a function of the
+focus -- but only the commands that asked for a layout got one: `select-tab`,
+`assign-client` and `overview-select` call `apply-layout`, while `focus-window`
+(`focus-client`) and the three paths that reach focus without a command -- the framework's
+click-to-focus, follow-the-mouse and an activation, all through `sync-focused-window` --
+only synced the chrome. That was invisible on the layouts whose rectangles do not depend
+on the focus (master/stack, dwindle, floating) and wrong only on the strip, which is why
+two terminals on workspace 4 found it.
+
+**The decision.** A focus change lays the screen out. `focus-client` ends in
+`apply-layout` instead of `sync-decorations`, and `sync-focused-window` calls
+`apply-layout` after it has made the model follow the keyboard -- `sync-focused-window`
+is what the click-to-focus, follow-the-mouse and activation paths already call. The
+fourth path is the framework's own: a window that maps takes the keyboard inside
+`SURFACE-COMMITTED`, before coppice's `on-surface-commit` runs, so that method now brings
+the model and the chrome into step when the seat's keyboard focus is the committing
+surface and the frame's recorded active flag disagrees. The recorded flag is what keeps
+every later commit of a terminal from paying a layout pass; and the newly mapped window's
+frame is drawn with the active colours without any command having run. `apply-layout` ends
+in `sync-decorations`, so the chrome still follows the focus; and for every other layout
+it lays the group out to the rectangles it already had -- `place-window` configures a
+client only when its slot's size changed, and the scene's own diff draws nothing when
+nothing moved -- so the cost is a walk over the frames per focus change, which is what
+`select-tab` and `overview-select` already paid. The layout is recomputed when the focus
+moves rather than being a property only of the commands that change the layout, so the
+scrolling policy needs no special case in the focus paths.
+
+**Consequences.** The strip scrolls for every way the focus moves -- a key
+(`focus-window` with `:next`, `:previous` or a direction), a click, follow-the-mouse, an
+activation, a restore from minimized -- and each window stays inside the frame whose
+border and bar are drawn around it. One side effect of the same pass: switching tabs with
+`focus-window` now also places the newly shown tab's node, which is the layout's
+`workspace-visible-clients` answer and could not happen while a focus change skipped the
+layout.
+
+**Evidence.** `wayland.test.coppice` gains
+`a-focus-change-scrolls-a-scrolling-strip` (`focus-window :previous` moves the client
+nodes from the overflowed strip's positions to the unshifted ones) and
+`a-click-scrolls-a-scrolling-strip` (a press on the second column focuses it and scrolls
+it to the right edge); `a-frame-is-not-drawn-before-its-window-draws` now also asserts the
+frame wears the active colours when the mapped window takes the keyboard. A headless
+session with the user's configuration -- 2560x1440 at scale 3/2, gaps and margin 8, two
+`kitty` clients on a `:scrolling` group with `:default-extent 1/2` -- now draws each buffer
+inside its frame: `(10 36 1268 1394)` and `(1290 36 1268 1394)` under frames at
+`(8 8 1272 1424)` and `(1288 8 1272 1424)`. The walk that started it is the user's: launch
+two terminals on workspace 4 in the session and see both frames hold their own window.
+
+## D248 — A scrolling column opens beside the one before it
+
+**What was wrong.** With one half-width terminal on workspace 4 and a second launched,
+the strip scrolled the second column to the left edge, so the two terminals overlapped
+nothing and the right half of the screen stayed empty. The offset was `sum of the widths
+before the focused column`, which put the focused column at the region's left inset no
+matter how much of the strip would have fitted to its left: a strip of two half-width
+columns was laid out at `-640` and `0` in a 1280-wide region, with the focused window on
+the left and nothing on the right.
+
+**The decision.** The strip is shifted by the focused column's overflow, not by everything
+before it: `offset = max(0, (widths and gaps up to and including the focused column) -
+region-width)`. While the columns fit, the offset is zero, so the strip starts at the
+region's left inset: a first half-width window takes the left half, a second opens beside
+it on the right, and the screen is full. Once they do not fit, the focused column ends at
+the region's right edge: a third half-width column puts the second on the left and takes
+the right, pushing the first off the left edge. `scrolling-strip-offset` is that one
+arithmetic, used by `layout-frame-rects` and `layout-boundaries` so the draggable line and
+the rectangles cannot disagree. Moving the focus follows the same rule -- the focused
+column is the one the strip scrolls to show -- so there is still nothing cached: the
+offset is a sum of widths recomputed from the focus.
+
+The boundary line follows the anchor. The focused column's left edge is the line when it
+has a column before it (the right-anchored case), and its right edge is the line when it
+is the first column; `layout-boundaries` returns `:side :left` or `:right` and the
+focused column's other edge as `:origin`, and `resize-boundary` measures the width the
+drag writes from that edge -- dragging the left edge leftward widens the column, the same
+pixels `adjust-column-width` writes.
+
+**Consequences.** On a scrolling workspace the screen fills from the left: the first
+window is on the left, every new window opens to the right of the previous one, and the
+strip only scrolls once the columns no longer fit. A half-width third column hides the
+first and leaves the second and third side by side. A column whose extent is less than
+half still starts at the left inset while the strip fits, so a strip of three third-width
+columns is shifted only when the fourth arrives. The overview uses the same arithmetic,
+so its picture is still of the strip rather than of the visible part of it.
+
+**Evidence.** `wayland.test.coppice`'s `a-new-scrolling-column-opens-beside-the-one-before-it`
+takes a 900-wide region with `:default-extent 1/2` and checks the three client nodes at
+x = `0`, `450` and `-450` with the focus on the newest;
+the strip's own tests in `wayland.test.windows` now expect the right-anchored offsets
+(`-500/0/500` for three half-width columns in 1000, `-400/300` for 700-wide columns in
+1000). A headless session with the user's configuration and three `kitty` clients reports
+frames at `(0 8 1272 1424)`, `(1280 8 1272 1424)` and `(-1280 8 1272 1424)`, each
+client's node inside its frame and the focused column's frame active. What is still owed
+is the walk: open two then three terminals on workspace 4 in the session and see the
+second fill the right half and the third push it left.
+
+## D249 — A raised window takes its chrome with it, and a layout change keeps the windows still
+
+**What was wrong.** Two things showed up on workspace 1 when the user switched it from
+`:master` to `:floating` with three terminals, after focusing the middle one first.
+
+*The border and the window disagreed.* A frame's decoration is separate scene nodes --
+one background, one title, one tab accent and one border -- kept in the root's child list
+around the client node by `place-decoration-nodes`, which ran only when the nodes were made
+or the anchor changed.  Raising a window (`cf:raise-window-with-popups`, on focus, a click
+or a map) moves only the client node, and `sync-frame-decoration` put back only the border,
+above the client.  So the middle window's client and border were at the top of the stack
+while its background and title stayed below the third window's block: the cascade showed
+the middle frame's border around a slice of the third frame's pixels.  The live session's
+scene order after focusing the middle window was
+
+```
+frame0 bg, title, accent, client, border
+frame2 bg, title, accent, client, border
+frame1 bg, title, accent            <- left behind
+frame1 client, border               <- raised
+```
+
+*Converting to floating moved every window.* The floating layout gives each frame its
+remembered `FRAME-RECT` and cascades a frame that has none, and a tiling layout never
+writes `FRAME-RECT`.  So `set-layout :floating` laid the three windows out at the corner's
+cascade -- `(8 8 1696 949)`, `(16 16 1696 949)`, `(24 24 1696 949)` in a 2560x1440 region
+-- instead of leaving them in the master/stack rectangles they were occupying.  The
+keypress that was meant to free the windows rearranged them.
+
+**The decision.**
+
+1. `sync-frame-decoration` calls `place-decoration-nodes` on every sync, not only when the
+   block is created.  That puts the background, title, tabs and accent directly beneath the
+   shown client and the border directly above it, wherever the client node now sits in the
+   stack.  A block that was not moved comes out in the same order, so the scene's diff sees
+   no change and a commit that only repaints a terminal costs one small list rebuild.
+2. Replacing a group's layout through the `(setf workspace-layout)` accessor records the
+   rectangles currently in force as each client-bearing frame's own `FRAME-RECT` first
+   (`(defmethod (setf workspace-layout) :around ...)` in `region.lisp`).  A layout that
+   computes its rectangles ignores the slot, and a layout that reads them -- the floating
+   one -- starts from what is on the screen.  `set-layout`, `cycle-layout`,
+   `set-workspace-layout`, `set-default-layout` and a rule's `:layout` all go through the
+   accessor, so every way of changing a group's layout keeps the windows still.  A
+   maximized frame is skipped: it is drawn at the group's area, not at its own rectangle,
+   and recording that rect would make it unmaximize into the whole region.  A frame with no
+   client is skipped because it has no window to leave anywhere.
+
+**Consequences.** Overlapping windows now show each window's own border, title bar and
+background around its own pixels, whatever its place in the stack, and a new or focused
+window comes to the top complete with its chrome.  Converting a group to `:floating` leaves
+every window exactly where it was; the layout no longer arranges them, they overlap as they
+are, and moving one with Super and the mouse shows they are floating.  A tiling layout
+entered from floating still arranges the frames by its own rule, because `FRAME-RECT` is
+kept but ignored; switching back to floating later records the tiling rectangles then in
+force, not the old floating ones.
+
+**Evidence.** `wayland.test.coppice` gains
+`a-raised-window-carries-its-decoration-with-it` (focus the middle of three windows and
+check every frame's background, title, accent, client and border are five consecutive
+entries in the scene's child list, with the focused client above the others) and
+`switching-a-group-to-floating-leaves-its-windows-where-they-are` (capture the master
+layout's frame rectangles, switch to `:floating`, and compare).  A headless session with
+the user's configuration and three `kitty` clients reports, after focusing the middle
+window, three contiguous blocks with the focused middle window's block on top; after
+`set-layout :floating` the frames are still at `(8 8 1521 1424)`, `(1537 8 1015 708)` and
+`(1537 724 1015 708)` -- the master layout's rectangles -- with the same scene order.  The
+walk owed is the user's: focus the middle terminal, switch workspace 1 to floating, and
+drag a window across another.

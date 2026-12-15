@@ -835,7 +835,8 @@ line where it is.  Two kinds of line are draggable, and they are the two the mod
 answer for: a **region split** divides the screen and every layout on both sides follows
 it, and a line **inside a group** belongs to that group, so the policy says where its lines
 are (`LAYOUT-BOUNDARIES`): dwindle's frame splits, master/stack's column divider while a
-stack exists, and the focused column's right edge in scrolling.  A policy with nothing to
+stack exists, and the line between the focused column and its neighbour in scrolling (its
+right edge when it is the first column, its left edge otherwise).  A policy with nothing to
 divide answers nothing, so a press on its boundary stays the client's.  The modifier is
 required because a split has no gap -- a line is the edge of a client's rectangle -- so a
 bare press there belongs to the client.  The same gesture on a **floating window** moves it,
@@ -1062,14 +1063,26 @@ one that decides whether a line inside a group can be dragged: it returns the li
 arrangement is divided by, and a policy with nothing to divide returns nothing, because a
 line it would ignore is not a control worth offering.  `:dwindle` returns its frame
 splits, `:master` returns the column divider while a stack exists (`:master-count` and
-`:master-ratio` are the group's own settings), and `:scrolling` returns the focused
-column's right edge, which writes the group's `:column-width` in pixels (D151, D152).  A
+`:master-ratio` are the group's own settings), and `:scrolling` returns the line between
+the focused column and its neighbour, which writes the group's `:column-width` in pixels
+(D151, D152).  A
 scrolling column's width is, most specific first: the group's `:column-width` in pixels, the
 column's own **extent** (a fraction of the region the column carries with it), the layout's
 `:column-width`, the layout's `:default-extent`, and then the share of the region a strip
 uses when a column has said nothing.  `:extent-presets` are the fractions `(cycle-extent)`
 steps a column through and `(set-extent 2/3)` picks one outright, so a strip can hold a
-window worth a third of the screen and another worth all of it.  The group is handed to the geometry function, not
+window worth a third of the screen and another worth all of it.  A strip starts at the
+region's left edge while its columns fit -- the first half-width window takes the left
+half and the second opens beside it on the right -- and is shifted left by the focused
+column's overflow once they do not fit, so a third half-width column puts the second on
+the left, takes the right, and pushes the first off the edge (D248).  Because a scrolling
+strip lays its columns out from the focused one, a focus change runs the layout for every
+way the focus moves -- a key, a click, follow-the-mouse, an activation, a window taking
+the keyboard when it maps -- so the windows move with the strip and not only the chrome
+(D247).  Replacing a group's layout records the rectangles in force as each frame's own
+first, so converting a group from a tiling layout to `:floating` leaves its windows where
+they are -- the key frees them to be moved rather than rearranging them (D249).  The group
+is handed to the geometry function, not
 just its frame tree, so a policy can read the focused client and the group's own
 settings -- `(workspace-layout-setting group :column-width)`, which is where per-group
 state goes, because a region's layout object is shared by its groups.
@@ -1158,6 +1171,11 @@ The inner rectangle is also what a client is told *before* it has drawn: a windo
 frame at the commit that asks for its size, its initial configure carries that size, and the
 frame -- border, bar and background -- is not drawn until the client's first buffer arrives,
 so a window opening is one window appearing rather than a box with nothing in it (D246).
+
+The frame's block travels with its client in the stack.  A window that is focused, clicked or
+mapped has its client node raised, and the background, title, tabs and accent are re-placed
+directly beneath the client and the border directly above it on every sync, so overlapping
+windows show each window's own chrome and border (D249).
 
 ```lisp
 (set-decoration :border-width 2

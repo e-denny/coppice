@@ -237,10 +237,18 @@ groups of the region keep theirs (D148, D152)."
          (setf (workspace-layout-setting target :master-ratio) ratio)
          ratio))
       (:column-width
+       ;; A strip's line is the focused column's right edge when it is the first column
+       ;; and its left edge otherwise, because a strip that has overflowed is anchored to
+       ;; the region's right edge.  :SIDE names which edge the line is and :ORIGIN is the
+       ;; column's other edge, so the width the drag means is the distance between them --
+       ;; dragging the left edge leftward widens the column.
        (let* ((region (workspace-region target))
               (region-width (if region (region-width region) 1280))
+              (distance (if (eq (getf boundary :side) :left)
+                            (- (getf boundary :origin) coordinate)
+                            (- coordinate (getf boundary :origin))))
               (width (max (floor region-width 10)
-                          (min region-width (- coordinate (getf boundary :origin))))))
+                          (min region-width distance))))
          (setf (workspace-layout-setting target :column-width) width)
          width)))))
 

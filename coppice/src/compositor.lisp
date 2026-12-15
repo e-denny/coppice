@@ -1677,14 +1677,16 @@ frame, or NIL."
 (defun focus-client (group client compositor)
   "Make CLIENT GROUP's shown tab and the keyboard's owner, and return it.
 
-Raises the client with its popups and redraws the chrome, because the active frame's
-colours follow the keyboard.  Nothing is laid out: the caller decides whether a layout
-is due."
+Raises the client with its popups and lays the screen out again, because the focus is
+geometry to more than the chrome: the active frame's colours follow the keyboard, and a
+layout whose columns are shifted so the focused one starts at the edge -- the scrolling
+strip -- moves every window when the focus moves to another column (D247).  The layout
+pass ends in SYNC-DECORATIONS, so the chrome follows the same focus the windows did."
   (workspace-focus-window group client)
   (let ((node (scene-node client)))
     (when node (cf:raise-window-with-popups compositor node)))
   (cf:focus-surface compositor client)
-  (sync-decorations compositor)
+  (apply-layout compositor)
   client)
 
 (defun sync-focused-window (&optional (compositor *compositor*))
@@ -1703,7 +1705,15 @@ that has just mapped -- leaves the model alone, as does a compositor whose seat 
 keyboard focus: a session losing the keys is not a window taking them.  The screen the
 client is on becomes the focused output, as it does when a window maps or an overview
 tile is chosen, so a key means the screen the person is working on.  Returns the client
-now focused, or NIL."
+now focused, or NIL.
+
+Laying the group out is part of this, because the focus is geometry to a scrolling
+strip: its columns are shifted by the focused column's overflow, and the chrome is drawn
+from the rectangles that computation gives.  Without the layout the focus change moved a
+frame's border and bar to the new offset and left its window at the old one, so a click
+between two terminals showed the unfocused terminal inside the focused frame and an empty
+frame beside it (D247).  Every other layout is laid out to the rectangles it already had,
+which configures no client and moves no window."
   (let* ((seat (and compositor (cf:compositor-seat compositor)))
          (surface (and seat (srv:seat-keyboard-focus seat)))
          (frame (and surface (window-frame surface compositor))))
@@ -1715,6 +1725,7 @@ now focused, or NIL."
             (when region
               (setf (focused-output compositor)
                     (or (region-output region) (focused-output compositor)))))
+          (apply-layout compositor)
           surface)))))
 
 (defun focus-window (&key (direction :next) (compositor *compositor*))
@@ -2088,16 +2099,39 @@ bar is the thing that says it.  A client's window geometry can arrive with a com
 and the node was placed from the geometry the client had then, so the position is
 reconciled with the frame's content origin as well.  Only the window's own frame is
 drawn again; whether the rest of the screen changed is the scene's diff to decide.
-Returns the framework's answer."
-  (prog1 (call-next-method)
-    (let ((frame (window-frame surface compositor)))
-      (when frame
-        (resync-frame-decoration frame)
-        (resync-window-position surface frame compositor)
-        ;; The commit is the client's answer to the last configure, and it is the only
-        ;; moment the two sizes can be compared.  A client that has not taken the size
-        ;; is asked once more (RETRY-TOPLEVEL-SIZE says why, and what bounds it).
-        (retry-toplevel-size surface frame)))))
+
+A window's first mapped commit is also where the framework gives the newly mapped window
+the keyboard when its role asks for it, and that is a focus change no command makes: the
+group's model and the chrome follow it here, so the frame the keyboard has just entered
+wears the active colours and, in a scrolling strip, the columns are laid out around it
+(D247).  Returns the framework's answer."
+  (let* ((seat (cf:compositor-seat compositor))
+         (keyboard (and seat (srv:seat-keyboard-focus seat)))
+         (front (first (cf:compositor-focus-stack compositor)))
+         (result (call-next-method))
+         (frame (window-frame surface compositor))
+         (group (and frame (frame-workspace frame compositor)))
+         (nodes (and frame (frame-decoration-nodes frame)))
+         (drawn-active (and nodes (frame-decoration-nodes-active nodes))))
+    (when frame
+      (resync-frame-decoration frame)
+      (resync-window-position surface frame compositor)
+      ;; The commit is the client's answer to the last configure, and it is the only
+      ;; moment the two sizes can be compared.  A client that has not taken the size
+      ;; is asked once more (RETRY-TOPLEVEL-SIZE says why, and what bounds it).
+      (retry-toplevel-size surface frame))
+    ;; A window that maps takes the keyboard inside SURFACE-COMMITTED, before this
+    ;; method runs, and that is a focus change no command makes: the group's model and
+    ;; the chrome follow it here -- the newly mapped window's frame wears the active
+    ;; colours and, in a scrolling strip, the columns are laid out around the focus
+    ;; (D247).  A commit that leaves everything in step costs nothing: the chrome's
+    ;; recorded ACTIVE and the focus stack's front already agree.
+    (when (and frame (eq keyboard surface)
+               (or (not (and group (eq (workspace-focused group) surface)))
+                   (not (eq (eq surface front) (and drawn-active t)))))
+      (sync-focused-window compositor)
+      (apply-layout compositor))
+    result))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Configuring outputs, rules and region trees

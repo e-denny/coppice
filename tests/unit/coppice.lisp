@@ -424,7 +424,9 @@ to go out."
         (srv:surface-committed surface nil)
         (ok (scene:node-visible-p background) "the first buffer brings the frame with it")
         (ok (eq surface (srv:seat-keyboard-focus (cf:compositor-seat compositor)))
-            "and the window that was placed before it drew takes the keyboard when it does")))))
+            "and the window that was placed before it drew takes the keyboard when it does")
+        (ok (coppice::frame-decoration-nodes-active nodes)
+            "so its frame wears the active colours without any command running")))))
 
 (deftest closing-a-window-leaves-the-rest-tiled
   (with-coppice (compositor :width 1000 :height 600)
@@ -1634,9 +1636,11 @@ RATIO is the share of the width the first region takes."
       (ok (= 400 (fourth (first (coppice:workspace-frame-rects group 0 0 800 600))))
           "each column takes the default share")
       (cf:inject-key compositor "Super_L" :pressed)
+      ;; The focused column is the second, at the right half; the line between the two
+      ;; columns is its left edge, at 400, and dragging it left widens the column.
       (cf:inject-pointer-motion compositor 400 300)
       (ok (eq t (cf:inject-pointer-button compositor :left :pressed)))
-      (cf:inject-pointer-motion compositor 500 300)
+      (cf:inject-pointer-motion compositor 300 300)
       (ok (= 500 (coppice:workspace-layout-setting group :column-width))
           "the drag wrote the width in pixels")
       (ok (= 500 (fourth (first (coppice:workspace-frame-rects group 0 0 800 600))))
@@ -1671,9 +1675,9 @@ the group and the frame of each column."
         (ok (= 300 (fourth (first rects)))
             "a new column takes the default extent, a third of the region")
         (ok (= 300 (fourth (second rects))) "for every column that names none")
-        (ok (and (= 0 (second (second rects)))
-                 (= -300 (second (first rects))))
-            "and the strip is scrolled so the focused column starts at the edge")))))
+        (ok (and (= 0 (second (first rects)))
+                 (= 300 (second (second rects))))
+            "and both columns fit, so they lay out left to right from the edge")))))
 
 (deftest a-column-s-own-extent-outranks-the-layout-s-default
   (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
@@ -1684,8 +1688,137 @@ the group and the frame of each column."
             "the column that chose two thirds keeps them")
         (ok (= 300 (fourth (second rects)))
             "while its neighbour still takes the default")
-        (ok (= 0 (second (second rects)))
-            "and the focused column still starts at the region's edge")))))
+        (ok (= 600 (second (second rects)))
+            "and the wide column is on the left, with the focused one beside it")))))
+
+(deftest a-new-scrolling-column-opens-beside-the-one-before-it
+  ;; A half-width column's strip fills the screen from the left: the first window takes
+  ;; the left half, the second the right, and a third pushes the second left while the
+  ;; first goes off the left edge (D248).
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (let ((group (coppice:current-workspace compositor)))
+      (setf (coppice:workspace-layout group)
+            (coppice:make-layout :scrolling (list :default-extent 1/2)))
+      (multiple-value-bind (first) (fake-window compositor)
+        (ok (= 0 (first (node-position first)))
+            "the first window takes the left half")
+        (multiple-value-bind (second) (fake-window compositor)
+          (ok (and (= 0 (first (node-position first)))
+                   (= 450 (first (node-position second))))
+              "the second opens in the right half, beside the first")
+          (multiple-value-bind (third) (fake-window compositor)
+            (ok (and (= 0 (first (node-position second)))
+                     (= 450 (first (node-position third))))
+                "a third pushes the second to the left half and takes the right")
+            (ok (= -450 (first (node-position first)))
+                "and the first goes off the left edge")))))))
+
+(deftest a-focus-change-scrolls-a-scrolling-strip
+  ;; The strip's geometry follows the focus, so a focus change has to lay the group out:
+  ;; the chrome is drawn from the layout's rectangles, so without the layout a new focus
+  ;; moved the frames to the new offset and left the clients at the old one -- the
+  ;; unfocused window drawn inside the focused frame, and an empty frame beside it (D247).
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group first-frame second-frame)
+        (two-scrolling-columns compositor :default-extent 2/3)
+      (let ((first (coppice:frame-shown-client first-frame))
+            (second (coppice:frame-shown-client second-frame)))
+        (ok (eq second (coppice:workspace-focused group))
+            "the second column starts focused")
+        (ok (and (= 300 (first (node-position second)))
+                 (= -300 (first (node-position first))))
+            "so the strip is scrolled to put the second column at the right edge")
+        (ok (eq first (coppice:focus-window :direction :previous
+                                            :compositor compositor))
+            "moving the focus left lands on the first column")
+        (ok (and (= 0 (first (node-position first)))
+                 (= 600 (first (node-position second))))
+            "and the windows move with the strip, not only their frames")))))
+
+(deftest a-click-scrolls-a-scrolling-strip
+  ;; A click focuses through the framework's click-to-focus, not a command, so the strip
+  ;; is laid out where every press passes: the clicked column scrolls to the right edge
+  ;; and its neighbour's window goes with it (D247).
+  (with-coppice (compositor :width 900 :height 600 :workspace-count 1)
+    (multiple-value-bind (group first-frame second-frame)
+        (two-scrolling-columns compositor :default-extent 2/3)
+      (let ((first (coppice:frame-shown-client first-frame))
+            (second (coppice:frame-shown-client second-frame)))
+        (coppice:focus-window :direction :previous :compositor compositor)
+        (ok (and (= 0 (first (node-position first)))
+                 (= 600 (first (node-position second))))
+            "the first column is at the edge and the second is beside it")
+        ;; The fake windows carry a 200x150 buffer, so the press lands inside the
+        ;; second column's own pixels (600..800 x 0..150).
+        (cf:inject-pointer-motion compositor 650 50)
+        (cf:inject-pointer-button compositor :left :pressed)
+        (cf:inject-pointer-button compositor :left :released)
+        (ok (eq second (coppice:workspace-focused group))
+            "a click on the second column focuses it")
+        (ok (and (= 300 (first (node-position second)))
+                 (= -300 (first (node-position first))))
+            "and the strip scrolls to put the clicked column at the right edge")))))
+
+(deftest switching-a-group-to-floating-leaves-its-windows-where-they-are
+  ;; Converting a tiling group into a floating one frees the windows; it must not move
+  ;; them.  A tiling layout keeps no FRAME-RECT, so without recording the rectangles in
+  ;; force the floating layout cascades every window from the corner (D249).
+  (with-coppice (compositor :width 1000 :height 600 :workspace-count 1)
+    (let ((group (coppice:current-workspace compositor)))
+      (coppice:set-layout :master :group group :compositor compositor)
+      (fake-window compositor)
+      (fake-window compositor)
+      (fake-window compositor)
+      (let ((before (mapcar #'rest (coppice:workspace-frame-rects group 0 0 1000 600))))
+        (ok (eq :floating (coppice:layout-name
+                           (coppice:set-layout :floating :group group
+                                               :compositor compositor)))
+            "the group now runs the floating layout")
+        (ok (equal before
+                   (mapcar #'rest (coppice:workspace-frame-rects group 0 0 1000 600)))
+            "and each window is still in the rectangle the master layout gave it")))))
+
+(deftest a-raised-window-carries-its-decoration-with-it
+  ;; Focusing a window raises its client node to the top of the stack.  Its background,
+  ;; title and border have to travel with it: left behind, overlapping windows show one
+  ;; frame's chrome around another frame's pixels (D249).
+  (with-coppice (compositor :width 1000 :height 600)
+    (fake-window compositor)
+    (let ((middle (fake-window compositor)))
+      (fake-window compositor)
+      (coppice:apply-layout compositor)
+      (let* ((group (coppice:current-workspace compositor))
+             (focused (coppice:focus-window :direction :previous
+                                            :compositor compositor)))
+        (ok (eq middle focused) "the middle window takes the keyboard")
+        (let* ((scene (cf:compositor-scene compositor))
+               (children (scene:node-children (scene:scene-root scene)))
+               (block-of
+                 (lambda (frame)
+                   (let* ((deco (coppice::frame-decoration-nodes frame))
+                          (client (coppice::frame-shown-client frame)))
+                     (mapcar (lambda (node) (position node children))
+                             (list (coppice::frame-decoration-nodes-background deco)
+                                   (coppice::frame-decoration-nodes-title deco)
+                                   (coppice::frame-decoration-nodes-highlight deco)
+                                   (cf:surface-scene-node client)
+                                   (coppice::frame-decoration-nodes-border deco)))))))
+          (dolist (frame (coppice:container-frames
+                          (coppice:workspace-frames group)))
+            (let ((block (funcall block-of frame)))
+              (ok (and (every #'identity block)
+                       (equal block
+                              (loop for i from (first block) below (+ (first block) 5)
+                                    collect i)))
+                  "every frame's chrome and border surround its client in the stack")))
+          (let ((middle-client (cf:surface-scene-node middle)))
+            (ok (> (position middle-client children)
+                   (apply #'max
+                          (loop for window in (coppice:workspace-windows group)
+                                unless (eq window middle)
+                                  collect (position (cf:surface-scene-node window)
+                                                    children))))
+                "and the focused window's client is above the other clients")))))))
 
 (deftest cycling-the-extent-steps-through-the-presets
   (with-coppice (compositor :width 900 :height 600 :workspace-count 1)

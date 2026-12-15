@@ -5,10 +5,13 @@
 ;;;;
 ;;;; The group's frame tree is read as columns: a :ROW split's children are columns, a
 ;;;; :COLUMN split is one column with its frames stacked vertically, and a lone frame is
-;;;; one column.  Columns are laid left to right and the strip is shifted so the focused
-;;;; column starts at the region's left edge -- so moving the focus to the right scrolls,
-;;;; and the column after it appears in the space that is left.  Nothing is animated and
-;;;; nothing is cached: the offset is a sum of widths, recomputed when the focus moves.
+;;;; one column.  Columns are laid left to right and the strip is shifted left by however
+;;;; far the focused column overflows the region's right edge: while the columns fit, the
+;;;; strip starts at the left edge, so the first window sits on the left and a second
+;;;; appears beside it on the right; once they do not fit, the focused column ends at the
+;;;; right edge and each new column pushes the one before it to the left and the first of
+;;;; them off the strip.  Nothing is animated and nothing is cached: the offset is a sum of
+;;;; widths, recomputed when the focus moves.
 ;;;;
 ;;;; A column's width is the group's own setting first (WORKSPACE-LAYOUT-SETTING),
 ;;;; then the layout's, then the default share of the region.  That ordering is what
@@ -34,14 +37,20 @@ already knows: a third, a half, two thirds, the whole region.")
    (default-extent :initarg :default-extent :initform nil
                    :accessor scrolling-default-extent))
   (:documentation
-   "Columns laid left to right, scrolled so the focused column is at the left edge.
+   "Columns laid left to right, scrolled only as far as the focused column overflows.
+
+While the columns fit, the strip starts at the region's left edge: the first window sits
+on the left and a second appears beside it on the right.  A strip wider than the region
+is shifted left by its overflow, so the focused column ends at the region's right edge and
+the columns before it fill the space to its left -- a third half-width column puts the
+second on the left and the first off the edge.
 
 COLUMN-WIDTH, when set, is every column's width in layout coordinates; when it is NIL a
 column takes its own EXTENT (a fraction of the region's width), else DEFAULT-EXTENT,
 else SHARE of the region (one half by default), except that a group with a single column
-uses the whole width, because one window that is half a screen and scrolled to the edge
-looks like a bug.  The group's own :COLUMN-WIDTH setting overrides all of them
-(ADJUST-COLUMN-WIDTH writes it).
+uses the whole width, because one window that is half a screen with nothing beside it
+reads as a mistake rather than a column.  The group's own :COLUMN-WIDTH setting overrides
+all of them (ADJUST-COLUMN-WIDTH writes it).
 
 EXTENT-PRESETS are the fractions CYCLE-EXTENT steps a column through, and DEFAULT-EXTENT
 is the one a column with no extent of its own starts at.  Those two are the difference
@@ -145,14 +154,30 @@ its size and zero is not one."
                  (t (floor (* region-width (scrolling-share layout)))))))
     (max 1 (min region-width natural))))
 
+(defun scrolling-strip-offset (widths focus gap region-width)
+  "How far left the strip of WIDTHS is shifted to show column FOCUS, GAP between columns.
+
+Zero while the columns up to FOCUS fit in REGION-WIDTH: the strip starts at the left
+edge, so a second half-width column appears to the right of the first and the screen fills
+up instead of the strip scrolling.  A strip that has outgrown the region is shifted by
+exactly the overflow, so the focused column ends at the region's right edge and the
+columns before it take the rest of the screen."
+  (let* ((before (loop for column-width in widths
+                       for index below focus
+                       sum (+ column-width gap)))
+         (focused (or (nth focus widths) 0)))
+    (max 0 (- (+ before focused) region-width))))
+
 (defmethod layout-frame-rects ((layout scrolling) group x y width height)
-  "Lay GROUP's columns out as a strip, shifted so the focused column is at the edge.
+  "Lay GROUP's columns out as a strip, shifted only as far as the focused column overflows.
 
 Each column has its own width -- its extent, or the layout's answer for a column that
 asked for none -- and frames inside it share its height, top to bottom, with the layout's
-gap between them.  The strip starts at the region's left edge, so a column to the right
-of the focused one appears in the remaining space and a column to the left is off the
-edge; the offsets are the same arithmetic the overview uses, so an overview of a
+gap between them.  Columns are laid left to right from the region's left inset while they
+fit, so a window that arrives opens to the right of the one before it; a strip wider than
+the region is shifted left by the overflow of the focused column, so the focused column
+ends at the region's right edge and the columns before it are what the person sees to its
+left.  The offsets are the same arithmetic the overview uses, so an overview of a
 scrolling group is a picture of the strip, not of the visible part of it."
   (multiple-value-bind (x y width height)
       (inset-rect x y width height (layout-margin layout))
@@ -163,9 +188,7 @@ scrolling group is a picture of the strip, not of the visible part of it."
                              (scrolling-column-size layout group column width count))
                            columns))
            (focus (scrolling-focus-column group columns))
-           (offset (loop for column-width in widths
-                         for index below focus
-                         sum (+ column-width gap))))
+           (offset (scrolling-strip-offset widths focus gap width)))
       (loop with column-x = (- x offset)
             for column in columns
             for column-width in widths
@@ -178,25 +201,46 @@ scrolling group is a picture of the strip, not of the visible part of it."
             do (incf column-x (+ column-width gap))))))
 
 (defmethod layout-boundaries ((layout scrolling) group x y width height)
-  "The right edge of the focused column, when another column is divided off by it.
+  "The line between the focused column and its neighbour, when the strip is divided.
 
 A strip with one column is not divided, so it has no line: the region's edge is not a
-boundary between windows.  The focused column starts at the region's left inset -- the
-strip is scrolled so the focus is at the edge -- so its right edge is the first line a
-pointer can mean, and dragging it writes the group's :COLUMN-WIDTH setting in pixels,
-which is the value ADJUST-COLUMN-WIDTH writes too."
+boundary between windows.  The line is the focused column's left edge when the column
+before it is on screen -- the focused column ends at the region's right edge once the
+strip has overflowed -- and its right edge when it is the first column, which is the only
+side that has a neighbour then.  :ORIGIN is the focused column's other edge, so the pixel
+width a drag writes to the group's :COLUMN-WIDTH setting is the distance between the line
+and that edge: dragging the left edge left widens the column, the same value
+ADJUST-COLUMN-WIDTH writes."
   (multiple-value-bind (x y width height)
       (inset-rect x y width height (layout-margin layout))
     (let* ((columns (scrolling-columns (workspace-frames group)))
            (gap (layout-gap layout))
+           (count (length columns))
            (focus (scrolling-focus-column group columns))
-           (column-width (scrolling-column-size layout group (nth focus columns)
-                                                width (length columns))))
-      (when (> (length columns) 1)
-        (list (list :kind :column-width :target group :axis :x
-                    :origin x :extent width
-                    :position (+ x column-width (floor gap 2))
-                    :start y :length height))))))
+           (widths (mapcar (lambda (column)
+                             (scrolling-column-size layout group column width count))
+                           columns))
+           (offset (scrolling-strip-offset widths focus gap width))
+           (column-width (or (nth focus widths) 0))
+           (focus-x (+ x
+                       (loop for column-width in widths
+                             for index below focus
+                             sum (+ column-width gap))
+                       (- offset)))
+           (half-gap (floor gap 2)))
+      (when (> count 1)
+        (if (zerop focus)
+            (list (list :kind :column-width :target group :axis :x
+                        :origin x :extent width
+                        :side :right
+                        :position (+ focus-x column-width half-gap)
+                        :start y :length height))
+            (let ((line (- focus-x half-gap)))
+              (list (list :kind :column-width :target group :axis :x
+                          :origin (+ line column-width) :extent width
+                          :side :left
+                          :position line
+                          :start y :length height))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Consuming and expelling a frame (D155)
@@ -298,7 +342,8 @@ than a tenth of it is unusable, wider than it is pointless.  Returns the new wid
     new))
 
 (define-layout :scrolling (options)
-  "Columns left to right, scrolled so the focused column is at the left edge (niri)."
+  "Columns left to right, scrolled so the focused column ends at the right edge when the
+strip does not fit (niri)."
   (make-scrolling-layout :column-width (getf options :column-width nil)
                          :extent-presets (getf options :extent-presets
                                                 +default-extent-presets+)
