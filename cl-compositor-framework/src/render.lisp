@@ -986,6 +986,85 @@ shadow primitive still shows a shadow rather than nothing.")
                          (- width (* 2 inset)) (- height (* 2 inset))
                          radius argb :opacity opacity))))
 
+(defun mesh-triangles (columns rows)
+  "Return the triangle index triples of a COLUMNS x ROWS grid of points.
+
+Points are row-major, so the point at (col, row) is (+ (* row columns) col).
+Each cell is split into two triangles by its diagonal; the result is a list of
+(A B C) triples into the point sequence.  This is the one triangulation every mesh
+renderer shares, so two renderers cannot disagree about which half of a cell a
+pixel belongs to."
+  (loop for row below (1- rows)
+        append (loop for col below (1- columns)
+                     for a = (+ (* row columns) col)
+                     for b = (1+ a)
+                     for c = (+ a columns)
+                     for d = (1+ c)
+                     collect (list a b c)
+                     collect (list b d c))))
+
+(defun mesh-bounds (points)
+  "Return the device bounding box of POINTS as four values: X, Y, WIDTH, HEIGHT.
+
+POINTS is the mesh's point sequence, each point a list (X Y U V).  A degenerate or
+empty sequence answers zero sizes; callers drop those rather than drawing them."
+  (if (null points)
+      (values 0 0 0 0)
+      (let ((min-x nil) (min-y nil) (max-x nil) (max-y nil))
+        (loop for point across (if (vectorp points) points (coerce points 'vector))
+              for x = (first point)
+              for y = (second point)
+              do (setf min-x (if min-x (min min-x x) x)
+                       max-x (if max-x (max max-x x) x)
+                       min-y (if min-y (min min-y y) y)
+                       max-y (if max-y (max max-y y) y)))
+        (let ((bx (floor min-x)) (by (floor min-y)))
+          (values bx by (max 1 (ceiling (- max-x bx)))
+                  (max 1 (ceiling (- max-y by))))))))
+
+(defgeneric composite-bitmap-mesh (target octets source-width source-height
+                                   columns rows points &key filter opacity)
+  (:documentation
+   "Draw premultiplied ARGB8888 OCTETS warped over the COLUMNS x ROWS mesh POINTS.
+
+POINTS is row-major, one (X Y U V) per point: X and Y are destination device pixels and
+U and V are source texture coordinates from 0 at the bitmap's top-left to 1 at its
+bottom-right.  Each grid cell is two textured triangles, so the bitmap bends with the
+mesh instead of being scaled into a bounding box.  FILTER is :NEAREST or :BILINEAR and
+OPACITY multiplies the result as for COMPOSITE-BITMAP.  The renderer's target clip
+bounds the draw, exactly as it does every other primitive.
+
+The default method draws the unwarped bounding box through COMPOSITE-BITMAP, which is
+the best a renderer with no mesh path can do without refusing the picture.")
+  (:method (target octets source-width source-height columns rows points
+            &key (filter :nearest) (opacity 1.0))
+    (declare (ignore columns rows))
+    (multiple-value-bind (x y width height) (mesh-bounds points)
+      (and (plusp width) (plusp height)
+           (composite-bitmap target octets source-width source-height
+                             :x x :y y :dest-width width :dest-height height
+                             :filter filter :opacity opacity)))))
+
+(defgeneric fill-shadow-mesh (target columns rows points width height radius blur argb
+                             &key opacity)
+  (:documentation
+   "Draw a soft shadow through the COLUMNS x ROWS mesh POINTS.
+
+POINTS is row-major, one (X Y U V) per point: X and Y are destination device pixels
+of the deformed shadow footprint, and U and V are the point's rest position across
+the footprint from 0 to 1.  WIDTH and HEIGHT are the undeformed footprint's device
+size, RADIUS its corner radius and BLUR its falloff, as for FILL-SHADOW-RECT; the
+shadow's signed-distance falloff is evaluated in rest space while the mesh bends
+the footprint, so the soft edge follows the lattice instead of staying rectangular.
+
+The default method draws the unwarped bounding box through FILL-SHADOW-RECT.")
+  (:method (target columns rows points width height radius blur argb
+            &key (opacity 1.0))
+    (declare (ignore columns rows))
+    (multiple-value-bind (x y box-width box-height) (mesh-bounds points)
+      (fill-shadow-rect target x y box-width box-height radius blur argb
+                        :opacity opacity))))
+
 (defgeneric renderer-begin-pass (renderer)
   (:documentation
    "Tell RENDERER that a pass of drawing is about to start on one of its targets.

@@ -2859,6 +2859,17 @@ message about an object it no longer has."
             (setf (srv:seat-pointer-focus seat) nil)
             (srv:set-pointer-focus seat nil 0 0))))))
 
+(defgeneric on-surface-pruned (compositor surface)
+  (:documentation
+   "SURFACE is about to leave COMPOSITOR's scene because it was destroyed or unmapped.
+
+Called from PRUNE-SURFACES before FORGET-SURFACE removes the node, so a compositor that
+wants a closing transition can take the node over first (D252).  The default does
+nothing.")
+  (:method ((compositor headless-compositor) surface)
+    (declare (ignore compositor surface))
+    nil))
+
 (defun prune-surfaces (compositor)
   "Forget surfaces that are gone or no longer on the screen, before drawing.
 
@@ -2874,6 +2885,7 @@ and place it a second time when it maps."
     (when (or (srv:resource-destroyed-p surface)
               (and (not (srv:surface-mapped-p surface))
                    (surface-ever-mapped-p surface)))
+      (on-surface-pruned compositor surface)
       (forget-surface compositor surface))))
 
 (defun compositor-device-width (compositor)

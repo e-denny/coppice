@@ -146,6 +146,19 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:configure-output
    #:set-decoration
    #:set-animations
+   #:define-curve
+   #:animation-settings-summary
+   #:compositor-animation-settings
+   #:animation-event-settings
+   #:animation-event-enabled
+   #:animation-event-duration
+   #:animation-event-curve
+   #:animation-event-style
+   #:animation-event-scale
+   #:animation-event-dim
+   #:animation-event-blur
+   #:animation-event-physics
+   #:animation-event-workspace-curve
    #:compositor-workspace-duration
    #:compositor-overview-duration
    #:compositor-animation-easing
@@ -541,6 +554,7 @@ on a VT -- and START/STOP own the lifetime of both.")
                 #:configure-output
                 #:set-decoration
                 #:set-animations
+                #:define-curve
                 #:set-gaps
                 #:set-idle-policy
                 #:set-keyboard
@@ -561,6 +575,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:configure-output
    #:set-decoration
    #:set-animations
+   #:define-curve
    #:set-gaps
    #:set-idle-policy
    #:set-keyboard

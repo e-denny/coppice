@@ -31,6 +31,8 @@ and a control surface that is just the running Lisp image."
                (:file "src/compositor")
                ;; Motion: easing, the animation clock and workspace transitions.
                (:file "src/animation")
+               ;; Window, focus, scratchpad, dialog and drag-physics motion built on it.
+               (:file "src/motion")
                (:file "src/cursor")
                (:file "src/drag")
                ;; What the pointer asks of the keyboard: follow-the-mouse, with a delay.

@@ -75,8 +75,12 @@ a difference between two frames of one scene is a renderer's own bug.")
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap
+   #:composite-bitmap-mesh
    #:blur-backdrop
    #:fill-shadow-rect
+   #:fill-shadow-mesh
+   #:mesh-triangles
+   #:mesh-bounds
    #:blur-kernel
    #:blur-padding
    #:blur-step
@@ -165,8 +169,12 @@ a difference between two frames of one scene is a renderer's own bug.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:composite-bitmap-mesh
                 #:blur-backdrop
                 #:fill-shadow-rect
+                #:fill-shadow-mesh
+                #:mesh-triangles
+                #:mesh-bounds
                 #:blur-kernel
                 #:blur-padding
                 #:blur-step
@@ -245,8 +253,12 @@ picture is shown at.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:composite-bitmap-mesh
                 #:blur-backdrop
                 #:fill-shadow-rect
+                #:fill-shadow-mesh
+                #:mesh-triangles
+                #:mesh-bounds
                 #:blur-kernel
                 #:blur-padding
                 #:blur-step
@@ -681,6 +693,8 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:node-visible-p
    #:node-hit-test-p
    #:node-opacity
+   #:node-scale-x
+   #:node-scale-y
    #:node-width
    #:node-height
    #:node-raised
@@ -711,6 +725,13 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:bitmap-node-source-height
    #:snapshot-node
    #:make-snapshot-node
+   #:make-mesh
+   #:mesh-p
+   #:mesh-columns
+   #:mesh-rows
+   #:mesh-points
+   #:node-mesh
+   #:node-clip-rect
    #:buffer-drawable-p
    #:text-node
    #:make-text-node
@@ -1614,9 +1635,9 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-placement-y
    #:ensure-scene-node
    #:on-new-toplevel
+   #:on-new-layer-surface
    #:initial-window-size
    #:on-new-popup
-   #:on-new-layer-surface
    #:on-new-lock-surface
    #:on-new-subsurface
    #:hide-session-for-lock
@@ -1672,6 +1693,7 @@ the INJECT-* calls stand in for an input device.")
    #:layer-exclusive-focus-held-p
    #:idle-inhibited-p
    #:on-surface-commit
+   #:on-surface-pruned
    #:raise-window-with-popups
    #:sync-popup-positions
    #:popup-parent-geometry
@@ -2060,6 +2082,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:compositor-placement-y
                 #:ensure-scene-node
                 #:on-new-toplevel
+                #:on-new-layer-surface
                 #:initial-window-size
                 #:on-new-popup
                 #:on-new-lock-surface
@@ -2116,6 +2139,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:layer-exclusive-focus-held-p
                 #:idle-inhibited-p
                 #:on-surface-commit
+                #:on-surface-pruned
                 #:raise-window-with-popups
                 #:sync-popup-positions
                 #:popup-parent-geometry
@@ -2198,8 +2222,12 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
+                #:composite-bitmap-mesh
                 #:blur-backdrop
                 #:fill-shadow-rect
+                #:fill-shadow-mesh
+                #:mesh-triangles
+                #:mesh-bounds
                 #:renderer-begin-pass
                 #:make-region
                 #:destroy-region
@@ -2344,6 +2372,7 @@ defines it.")
    #:compositor-placement-y
    #:ensure-scene-node
    #:on-new-toplevel
+   #:on-new-layer-surface
    #:initial-window-size
    #:on-new-popup
                    #:on-new-lock-surface
@@ -2400,6 +2429,7 @@ defines it.")
    #:layer-exclusive-focus-held-p
    #:idle-inhibited-p
    #:on-surface-commit
+   #:on-surface-pruned
    #:raise-window-with-popups
    #:sync-popup-positions
    #:popup-parent-geometry
@@ -2503,8 +2533,10 @@ defines it.")
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap
+   #:composite-bitmap-mesh
    #:blur-backdrop
    #:fill-shadow-rect
+   #:fill-shadow-mesh
    #:pixman-format-for-shm
    ;; Protocol subclasses
    #:cf-surface

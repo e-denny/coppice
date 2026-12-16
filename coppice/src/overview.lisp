@@ -557,14 +557,54 @@ same frame passes a wider border for the one underneath."
       (scene:set-node-size node (+ width (* 2 border)) (+ height (* 2 border)))
       (setf (scene:node-visible-p node) t))))
 
+(defun overview-ring-rect (rect border)
+  "RECT grown by BORDER on every side, as (X Y WIDTH HEIGHT)."
+  (destructuring-bind (x y width height) rect
+    (list (- x border) (- y border)
+          (+ width (* 2 border)) (+ height (* 2 border)))))
+
 (defun overview-move-highlight (view)
-  "Put VIEW's selection ring round the selected entry's frame, with no rebuild."
+  "Put VIEW's selection ring round the selected entry's frame, with no rebuild.
+
+Navigation slides the ring from where it was drawn to its new place under the
+overview's :WORKSPACE-CURVE when that table is active; with animation off it jumps."
   (let* ((entry (overview-view-selected view))
          (node (overview-view-highlight view))
-         (rect (and entry (getf entry :rect))))
+         (rect (and entry (getf entry :rect)))
+         (compositor (overview-view-compositor view)))
     (if rect
-        (overview-show-ring node rect +overview-highlight-border+)
-        (when node (setf (scene:node-visible-p node) nil)))
+        (let* ((target (overview-ring-rect rect +overview-highlight-border+))
+               (old (and node (scene:node-visible-p node)
+                         (list (scene:node-x node) (scene:node-y node)
+                               (scene:node-width node) (scene:node-height node)))))
+          (multiple-value-bind (active duration curve)
+              (event-animation-workspace-timing compositor :overview)
+            (cancel-animation compositor :overview-highlight)
+            (if (and active node old (not (equal old target)))
+                (progn
+                  (setf (scene:node-visible-p node) t)
+                  (start-animation
+                   compositor
+                   :key :overview-highlight
+                   :duration duration
+                   :curve curve
+                   :update (lambda (progress)
+                             (destructuring-bind (ox oy ow oh) old
+                               (destructuring-bind (tx ty tw th) target
+                                 (scene:set-node-position node
+                                                          (lerp ox tx progress)
+                                                          (lerp oy ty progress))
+                                 (scene:set-node-size node
+                                                      (max 1 (round (lerp ow tw progress)))
+                                                      (max 1 (round (lerp oh th progress)))))))
+                   :finish (lambda ()
+                             (destructuring-bind (tx ty tw th) target
+                               (scene:set-node-position node tx ty)
+                               (scene:set-node-size node tw th)))))
+                (overview-show-ring node rect +overview-highlight-border+))))
+        (progn
+          (when compositor (cancel-animation compositor :overview-highlight))
+          (when node (setf (scene:node-visible-p node) nil))))
     view))
 
 (defun overview-show-drop (view target)
@@ -946,21 +986,22 @@ fade alone is a cross-dissolve, and a small slide gives the tiles a direction.")
 
 (defun overview-animate-in (compositor view)
   "Start COMPOSITOR's opening animation for VIEW, if one is configured."
-  (let* ((duration (compositor-overview-duration compositor))
-         (scene (cf:compositor-scene compositor))
-         (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
-         (tiles (overview-capture-positions (overview-tile-node-list view))))
-    (when (and (plusp duration) nodes)
-      (dolist (node nodes)
-        (setf (scene:node-opacity node) 0d0))
-      (dolist (state tiles)
-        (destructuring-bind (node x y) state
-          (scene:set-node-position node x (+ y +overview-animation-offset+))))
-      (start-animation
-       compositor
-       :key :overview
-       :duration duration
-       :easing (compositor-animation-easing compositor)
+  (multiple-value-bind (active duration curve)
+      (event-animation-timing compositor :overview)
+    (let* ((scene (cf:compositor-scene compositor))
+           (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
+           (tiles (overview-capture-positions (overview-tile-node-list view))))
+      (when (and active nodes)
+        (dolist (node nodes)
+          (setf (scene:node-opacity node) 0d0))
+        (dolist (state tiles)
+          (destructuring-bind (node x y) state
+            (scene:set-node-position node x (+ y +overview-animation-offset+))))
+        (start-animation
+         compositor
+         :key :overview
+         :duration duration
+         :curve curve
        :update (lambda (progress)
                  (dolist (node nodes)
                    (setf (scene:node-opacity node) progress))
@@ -973,20 +1014,21 @@ fade alone is a cross-dissolve, and a small slide gives the tiles a direction.")
                    (setf (scene:node-opacity node) 1d0))
                  (dolist (state tiles)
                    (destructuring-bind (node x y) state
-                     (scene:set-node-position node x y))))))))
+                     (scene:set-node-position node x y)))))))))
 
 (defun overview-animate-out (compositor view)
   "Start COMPOSITOR's closing animation for VIEW's overlay, if one is configured."
-  (let* ((duration (compositor-overview-duration compositor))
-         (scene (cf:compositor-scene compositor))
-         (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
-         (tiles (overview-capture-positions (overview-tile-node-list view))))
-    (when (and (plusp duration) nodes)
-      (start-animation
-       compositor
-       :key :overview
-       :duration duration
-       :easing (compositor-animation-easing compositor)
+  (multiple-value-bind (active duration curve)
+      (event-animation-timing compositor :overview)
+    (let* ((scene (cf:compositor-scene compositor))
+           (nodes (copy-list (scene:node-children (scene:scene-overlay scene))))
+           (tiles (overview-capture-positions (overview-tile-node-list view))))
+      (when (and active nodes)
+        (start-animation
+         compositor
+         :key :overview
+         :duration duration
+         :curve curve
        :update (lambda (progress)
                  (dolist (node nodes)
                    (setf (scene:node-opacity node) (- 1d0 progress)))
@@ -1002,7 +1044,7 @@ fade alone is a cross-dissolve, and a small slide gives the tiles a direction.")
                      (scene:set-node-position node x y)))
                  (unless (compositor-overview compositor)
                    (scene:scene-clear-overlay scene)
-                   (cf:request-frame compositor)))))))
+                   (cf:request-frame compositor))))))))
 
 (defun overview-show (&optional (compositor *compositor*))
   "Draw COMPOSITOR's overview over the screen and return the view.
@@ -1038,7 +1080,8 @@ input reaches the desktop again."
     (when view
       (when compositor (cancel-animation compositor :overview))
       (setf (compositor-overview compositor) nil)
-      (if (and compositor (plusp (compositor-overview-duration compositor)))
+      (if (and compositor
+               (nth-value 0 (event-animation-timing compositor :overview)))
           (overview-animate-out compositor view)
           (scene:scene-clear-overlay (cf:compositor-scene compositor)))
       (cf:request-frame compositor)

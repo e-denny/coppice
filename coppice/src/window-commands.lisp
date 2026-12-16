@@ -112,6 +112,7 @@ centred one, so a cascade's offset never moves it off the middle.  Returns WINDO
   (cf:focus-surface compositor window)
   (apply-layout compositor)
   (sync-decorations compositor)
+  (show-scratchpad-backdrop compositor window region)
   (cf:request-frame compositor)
   window)
 
@@ -124,6 +125,7 @@ in goes with it, so the next showing makes a fresh centred one."
   (let ((node (cf:surface-scene-node window)))
     (workspace-remove-window group window)
     (when node (setf (scene:node-visible-p node) nil))
+    (hide-scratchpad-backdrop compositor)
     (let ((next (workspace-focused group)))
       (cf:focus-surface compositor (and (live-window-p next) next)))
     (apply-layout compositor)

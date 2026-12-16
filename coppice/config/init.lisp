@@ -279,10 +279,35 @@ Alt for both.  Ctrl is the layer the nested map has always used for a nudge.")
             :bar :auto
             :bar-height 26)
 
-;;; Motion: a workspace switch crossfades and the overview fades and slides in and out.
-;;; Both durations are seconds; zero, the built-in default, means instant.
-(set-animations :workspace-duration 0.18 :overview-duration 0.16
-                :easing :ease-out-cubic)
+;;; Motion: every event has its own table, inheriting :duration and :curve from the
+;;; top level.  Curves are a built-in name, a cubic Bézier (four numbers), a spring
+;;; (:spring damping stiffness), or a name DEFINE-CURVE registered.  Built-in
+;;; defaults are instant; this block is the starting point for a desktop.
+(set-animations :enabled t
+                :duration 0.25
+                :curve :ease-out
+                :windows-in '(:enabled t :style :popin :scale 0.5
+                              :curve (:spring 1.0 900.0))
+                :windows-out '(:enabled t :style :popin :scale 0.8
+                               :curve (:spring 1.0 1400.0))
+                :windows-minimize '(:enabled t :scale 0.8
+                                    :curve (:spring 1.0 900.0))
+                :windows-move '(:enabled t :curve (:spring 1.0 800.0))
+                :windows-resize '(:enabled t :curve (:spring 1.0 900.0))
+                :windows-opacity '(:enabled t :curve (:spring 1.0 900.0))
+                :workspaces '(:enabled t :style :slide :curve (:spring 1.0 800.0))
+                :overview '(:enabled t :curve (:spring 1.0 800.0)
+                            :workspace-curve (:spring 1.0 1000.0))
+                :scratchpad '(:enabled t :curve (:spring 1.0 800.0)
+                              :dim 0.8 :blur nil)
+                :dialogs '(:enabled t :dim 0.3)
+                :border '(:enabled t :curve (:spring 1.0 900.0))
+                :dim-unfocused '(:enabled t :dim 0.0)
+                :layers '(:enabled nil)
+                :windows-drag '(:physics t
+                                :stiffness 36.0 :damping 6.5 :coupling 100.0
+                                :pointer-response 2.0 :max-displacement-px 200.0
+                                :settle-after-pause-s 0.25))
 
 ;;; Where a few known programs belong.  A rule matches the application id or the title,
 ;;; the first match wins, and a rule is about the next window unless it says :reapply t.

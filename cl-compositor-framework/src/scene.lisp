@@ -53,6 +53,14 @@
 (defparameter +cursor-width+ 16)
 (defparameter +cursor-height+ 16)
 
+(defstruct (mesh (:constructor make-mesh (columns rows points)))
+  "A COLUMNS x ROWS grid of warp points, row-major, each (X Y U V).
+
+X and Y are device pixels after the scene has transformed the node's local
+points, and U and V are source coordinates: normalized bitmap coordinates for a
+bitmap, or normalized rest-footprint coordinates for a shadow."
+  columns rows points)
+
 
 ;;; ---------------------------------------------------------------------------
 ;;; Nodes
@@ -68,6 +76,18 @@
    ;; on its root; a workspace transition fades a window's client and its chrome
    ;; together through the same value.
    (opacity :initform 1.0 :accessor node-opacity)
+   ;; Per-node scale about its own top-left, in layout space.  A node's scale
+   ;; multiplies its descendants' positions and sizes as well as its own, so a
+   ;; window's frame can grow, shrink or stretch for an animation without any
+   ;; node being rebuilt: the client's buffer is drawn into the scaled rectangle,
+   ;; a title bar scales with its frame, and the same values restore the frame
+   ;; to the layout the moment an animation ends.
+   (scale-x :initform 1.0 :accessor node-scale-x)
+   (scale-y :initform 1.0 :accessor node-scale-y)
+   ;; Output-local layout rectangle this node and its descendants are clipped to,
+   ;; or NIL for no clip.  A workspace reveal sets it on the incoming group's nodes
+   ;; to grow the new screen out of the old one without a shader or a snapshot.
+   (clip-rect :initform nil :accessor node-clip-rect)
    ;; Whether the pointer can land on the node.  A compositor's own chrome -- a
    ;; frame's border, a bar, an accent -- is drawn but is not something to click,
    ;; and a node that is not hit is passed through to whatever it covers.
@@ -137,7 +157,8 @@ frosted backdrop a translucent frame asks for."))
    (height :initarg :height :initform 0 :accessor node-height)
    (colour :initarg :colour :initform #x80000000 :accessor shadow-node-colour)
    (radius :initarg :radius :initform 0 :accessor shadow-node-radius)
-   (blur :initarg :blur :initform 0 :accessor shadow-node-blur))
+   (blur :initarg :blur :initform 0 :accessor shadow-node-blur)
+   (mesh :initarg :mesh :initform nil :accessor node-mesh))
   (:documentation
    "A soft shadow around a rounded rectangle the size of this node.
 
@@ -153,7 +174,8 @@ frame whose geometry it follows."))
    ;; cursor is 16x16 pixels and is drawn 32x32 at scale 2, while a snapshot is
    ;; taken at the size it will be drawn, so the two agree.
    (source-width :initarg :source-width :initform 0 :accessor bitmap-node-source-width)
-   (source-height :initarg :source-height :initform 0 :accessor bitmap-node-source-height))
+   (source-height :initarg :source-height :initform 0 :accessor bitmap-node-source-height)
+   (mesh :initarg :mesh :initform nil :accessor node-mesh))
   (:documentation
    "Pixel memory the compositor owns, not a client's: premultiplied ARGB8888,
 row-major.
@@ -868,15 +890,17 @@ back, so a window on top of another wins even where they overlap, which is the
 whole point of a stacking order.  A node whose HIT-TEST-P is NIL is passed
 through: the compositor drew it, but it is not a thing to click."
   (when (and (node-visible-p node) (node-hit-test-p node))
-    (cond
-      ((tree-node-p node)
-       (let ((lx (- x (node-x node)))
-             (ly (- y (node-y node))))
+    (let* ((sx (if (plusp (node-scale-x node)) (node-scale-x node) 1.0))
+           (sy (if (plusp (node-scale-y node)) (node-scale-y node) 1.0))
+           (lx (/ (- x (node-x node)) sx))
+           (ly (/ (- y (node-y node)) sy)))
+      (cond
+        ((tree-node-p node)
          (dolist (child (reverse (node-children node)))
            (multiple-value-bind (hit hx hy) (node-at child lx ly)
-             (when hit (return-from node-at (values hit hx hy)))))))
-      ((node-accepts-p node (- x (node-x node)) (- y (node-y node)))
-       (values node (- x (node-x node)) (- y (node-y node)))))))
+             (when hit (return-from node-at (values hit hx hy))))))
+        ((node-accepts-p node lx ly)
+         (values node lx ly))))))
 
 (defun scene-hit-test (scene x y)
   "Return the frontmost node under (X, Y) in output space; three values like
@@ -933,6 +957,11 @@ treats it as \"no surface takes this input\" rather than as a window."
   opaque
   ;; Device rectangles where this item's content changed since the last frame.
   damage
+  ;; The node's own clip rectangle in output-layout coordinates resolved to device
+  ;; pixels by APPLY-NODE-CLIPS-TO-ITEMS, or NIL.  A reveal transition moves it.
+  user-clip
+  ;; A MESH struct for a bitmap or shadow bent over a grid, or NIL for the flat path.
+  mesh
   (cursor-p nil)
   ;; The region this item is drawn through; NIL means unclipped.
   clip
@@ -940,6 +969,16 @@ treats it as \"no surface takes this input\" rather than as a window."
   ;; and is clipped to its destination; this is that destination in device
   ;; pixels, or NIL when no crop is in force.
   viewport-clip)
+
+(defun mesh-signature (mesh)
+  "A structure EQUAL can compare for MESH, or NIL when there is no warp."
+  (when mesh
+    (let ((points (mesh-points mesh)))
+      (list (mesh-columns mesh) (mesh-rows mesh)
+            (loop for index below (length points)
+                  collect (let ((point (elt points index)))
+                            (list (first point) (second point)
+                                  (third point) (fourth point))))))))
 
 (defun draw-item-signature (item)
   "What has to stay equal for two frames to draw the same pixels for ITEM.
@@ -962,7 +1001,9 @@ bitmap, which colour."
         (draw-item-radius item)
         (draw-item-thickness item)
         (draw-item-blur item)
-        (draw-item-opacity item)))
+        (draw-item-opacity item)
+        (mesh-signature (draw-item-mesh item))
+        (draw-item-user-clip item)))
 
 (declaim (inline scale-coordinate))
 (defun scale-coordinate (value scale)
@@ -1118,7 +1159,8 @@ A zero width or height means they miss, which is a clip that draws nothing."
             (y2 (min (+ ay ah) (+ by bh))))
         (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))
 
-(defun make-buffer-item (node surface x y scale &optional (opacity 1.0))
+(defun make-buffer-item (node surface x y scale &optional (opacity 1.0)
+                                                   (scale-x 1.0) (scale-y 1.0))
   "Return a draw item for SURFACE drawn at X, Y, in device pixels.
 
 X and Y are NODE's *accumulated* position in layout coordinates -- its own and every
@@ -1153,8 +1195,8 @@ the destination's coordinates."
                (source (srv:surface-viewport-source surface))
                (draw-x origin-x)
                (draw-y origin-y)
-               (draw-width (scale-length layout-width scale))
-               (draw-height (scale-length layout-height scale))
+               (draw-width (max 1 (round (* (scale-length layout-width scale) scale-x))))
+               (draw-height (max 1 (round (* (scale-length layout-height scale) scale-y))))
                (clip (surface-clip-to-device node origin-x origin-y scale
                                             layout-width layout-height))
                (viewport-clip clip))
@@ -1170,8 +1212,8 @@ the destination's coordinates."
                               (- (+ y (surface-current-y surface))
                                  (* source-y y-scale))
                               scale)
-                      draw-width (max 1 (round (* full-width x-scale scale)))
-                      draw-height (max 1 (round (* full-height y-scale scale)))
+                      draw-width (max 1 (round (* full-width x-scale scale scale-x)))
+                      draw-height (max 1 (round (* full-height y-scale scale scale-y)))
                       viewport-clip (if clip
                                         (rect-overlap clip
                                                       (list origin-x origin-y
@@ -1197,7 +1239,7 @@ the destination's coordinates."
            ;; and the downscale is bilinear.
            :filter (scale-filter scale)
            :viewport-clip viewport-clip
-           :opaque (if (>= opacity 1)
+           :opaque (if (and (>= opacity 1) (= scale-x 1.0) (= scale-y 1.0))
                        (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
                          (if clip
                              (loop for rect in rects
@@ -1206,10 +1248,12 @@ the destination's coordinates."
                                      collect overlap)
                              rects))
                        nil)
-           :damage (loop for rect in (surface-damage-since-frame surface)
-                         collect (surface-local-rect-to-device
-                                  rect origin-x origin-y scale
-                                  layout-width layout-height))
+           :damage (if (and (= scale-x 1.0) (= scale-y 1.0))
+                       (loop for rect in (surface-damage-since-frame surface)
+                             collect (surface-local-rect-to-device
+                                      rect origin-x origin-y scale
+                                      layout-width layout-height))
+                       (list (list draw-x draw-y draw-width draw-height)))
            :cursor-p nil))))))
 
 (defun client-cursor-usable-p (surface)
@@ -1325,7 +1369,41 @@ edge is even."
 ;; tree: CF.SNAPSHOT-WINDOW walks it where the nodes and the surfaces meet, and
 ;; builds the copy from the same draw items a frame draws.
 
-(defun make-bitmap-item (node x y scale &optional (opacity 1.0))
+(defun transform-node-mesh (mesh x y scale node-sx node-sy)
+  "Transform MESH's local points by a node's position and scale, into device pixels.
+
+X and Y are the node's accumulated layout position, NODE-SX and NODE-SY the
+accumulated scale, and SCALE the output scale.  Returns a MESH of device points
+with the UVs unchanged."
+  (let ((points (mesh-points mesh)))
+    (make-mesh
+     (mesh-columns mesh) (mesh-rows mesh)
+     (loop for index below (length points)
+           for point = (elt points index)
+           for px = (* scale (+ x (* node-sx (first point))))
+           for py = (* scale (+ y (* node-sy (second point))))
+           collect (list (round px) (round py) (third point) (fourth point))))))
+
+(defun make-bitmap-mesh-item (node x y scale opacity node-sx node-sy)
+  "A draw item for bitmap NODE warped by its mesh, or NIL when its mesh is absent."
+  (let* ((mesh (node-mesh node))
+         (transformed (transform-node-mesh mesh x y scale node-sx node-sy))
+         (source-width (bitmap-node-source-width node))
+         (source-height (bitmap-node-source-height node)))
+    (multiple-value-bind (bx by bw bh) (render:mesh-bounds (mesh-points transformed))
+      (%make-draw-item
+       :node node
+       :kind :image
+       :x bx :y by :width bw :height bh
+       :octets (bitmap-node-octets node)
+       :source-width (if (plusp source-width) source-width (node-width node))
+       :source-height (if (plusp source-height) source-height (node-height node))
+       :filter (scale-filter scale)
+       :opacity opacity
+       :mesh transformed
+       :cursor-p nil))))
+
+(defun make-bitmap-item (node x y scale &optional (opacity 1.0) (scale-x 1.0) (scale-y 1.0))
   "Return a draw item for bitmap NODE.
 
 X and Y are NODE's accumulated parent position in layout coordinates, and SCALE
@@ -1335,8 +1413,8 @@ different numbers: the cursor's are 16x16 pixels into 16x16 layout coordinates
 neither is the other's business.  A picture drawn at a fractional ratio -- the
 built-in 16-pixel arrow on a 3/2 output, 16 pixels into 24 -- is sampled
 bilinearly so it keeps its shape instead of growing an uneven edge."
-  (let ((width (scale-length (node-width node) scale))
-        (height (scale-length (node-height node) scale))
+  (let ((width (max 1 (round (* (scale-length (node-width node) scale) scale-x))))
+        (height (max 1 (round (* (scale-length (node-height node) scale) scale-y))))
         (source-width (bitmap-node-source-width node))
         (source-height (bitmap-node-source-height node)))
     (%make-draw-item :node node
@@ -1351,8 +1429,45 @@ bilinearly so it keeps its shape instead of growing an uneven edge."
                      :opacity opacity
                      :cursor-p nil)))
 
+(defun layout-rect-overlap (a b)
+  "The overlap of layout rectangles A and B, or NIL when they miss."
+  (destructuring-bind (ax ay aw ah) a
+    (destructuring-bind (bx by bw bh) b
+      (let ((x1 (max ax bx)) (y1 (max ay by))
+            (x2 (min (+ ax aw) (+ bx bw))) (y2 (min (+ ay ah) (+ by bh))))
+        (when (and (< x1 x2) (< y1 y2))
+          (list x1 y1 (- x2 x1) (- y2 y1)))))))
+
+(defun effective-node-clip-rect (node)
+  "NODE and its ancestors' clip rectangle in output-layout coordinates, or NIL."
+  (let ((clip nil))
+    (loop for current = node then (node-parent current)
+          while current
+          do (let ((own (node-clip-rect current)))
+               (when own
+                 (setf clip (if clip (layout-rect-overlap clip own) (copy-list own))))))
+    clip))
+
+(defun apply-node-clips-to-items (items scale)
+  "Resolve each ITEM's node clip chain into a device rectangle on the item."
+  (dolist (item items)
+    (let* ((node (draw-item-node item))
+           (clip (and node (effective-node-clip-rect node))))
+      (when clip
+        (destructuring-bind (x y width height) clip
+          (let ((x1 (scale-coordinate x scale))
+                (y1 (scale-coordinate y scale))
+                (x2 (scale-coordinate (+ x width) scale))
+                (y2 (scale-coordinate (+ y height) scale)))
+            (setf (draw-item-user-clip item)
+                  (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))))
+  items)
+
 (defun collect-draw-items (node base-x base-y scale items &key (include-hidden nil)
-                                                              (opacity 1.0))
+                                                              (opacity 1.0)
+                                                              (base-scale-x 1.0)
+                                                              (base-scale-y 1.0)
+                                                              (apply-node-clips t))
   "Push NODE's subtree's draw items onto ITEMS, back to front; return ITEMS.
 
 BASE-X and BASE-Y are NODE's parent's accumulated position in layout
@@ -1366,8 +1481,14 @@ than as the body of it.  INCLUDE-HIDDEN is for the one caller that is not drawin
 a frame: a window's picture is taken from nodes the screen is not showing, because
 a window on another workspace is exactly what an overlay is for."
   (when (or include-hidden (node-visible-p node))
-    (let* ((x (+ base-x (node-x node)))
-           (y (+ base-y (node-y node)))
+    (let* ((own-sx (if (plusp (node-scale-x node)) (node-scale-x node) 1.0))
+           (own-sy (if (plusp (node-scale-y node)) (node-scale-y node) 1.0))
+           (layer-sx base-scale-x)
+           (layer-sy base-scale-y)
+           (node-sx (* layer-sx own-sx))
+           (node-sy (* layer-sy own-sy))
+           (x (+ base-x (* layer-sx (node-x node))))
+           (y (+ base-y (* layer-sy (node-y node))))
            (effective-opacity
              (max 0.0 (min 1.0 (* opacity (node-opacity node))))))
       (cond
@@ -1375,7 +1496,10 @@ a window on another workspace is exactly what an overlay is for."
          (dolist (child (node-children node))
            (setf items (collect-draw-items child x y scale items
                                            :include-hidden include-hidden
-                                           :opacity effective-opacity))))
+                                           :opacity effective-opacity
+                                           :base-scale-x node-sx
+                                           :base-scale-y node-sy
+                                           :apply-node-clips nil))))
         ((buffer-node-p node)
          (let* ((surface (buffer-node-surface node))
                 (buffer (and surface (surface-current-buffer surface))))
@@ -1385,7 +1509,9 @@ a window on another workspace is exactly what an overlay is for."
            (when (and buffer
                       (srv:buffer-usable-p buffer)
                       (surface-mapped-p surface))
-             (push (make-buffer-item node surface x y scale effective-opacity) items))))
+             (push (make-buffer-item node surface x y scale effective-opacity
+                                     node-sx node-sy)
+                   items))))
         ((rect-node-p node)
          (let* ((colour (rect-node-color node))
                 (radius (scale-radius (rect-node-radius node) scale))
@@ -1393,8 +1519,8 @@ a window on another workspace is exactly what an overlay is for."
                 (blur (scale-radius (rect-node-blur node) scale))
                 (x0 (scale-coordinate x scale))
                 (y0 (scale-coordinate y scale))
-                (w (scale-length (node-width node) scale))
-                (h (scale-length (node-height node) scale)))
+                (w (max 1 (round (* (scale-length (node-width node) scale) node-sx))))
+                (h (max 1 (round (* (scale-length (node-height node) scale) node-sy)))))
            (push (%make-draw-item
                   :node node
                   :kind :rect
@@ -1417,24 +1543,45 @@ a window on another workspace is exactly what an overlay is for."
                 (radius (scale-radius (shadow-node-radius node) scale))
                 (x0 (scale-coordinate x scale))
                 (y0 (scale-coordinate y scale))
-                (w (scale-length (node-width node) scale))
-                (h (scale-length (node-height node) scale)))
-           (push (%make-draw-item
-                  :node node
-                  :kind :shadow
-                  :x (- x0 blur) :y (- y0 blur)
-                  :width (+ w (* 2 blur)) :height (+ h (* 2 blur))
-                  :colour (shadow-node-colour node)
-                  :radius radius :blur blur
-                  :opacity effective-opacity
-                  :cursor-p nil)
-                 items)))
+                (w (max 1 (round (* (scale-length (node-width node) scale) node-sx))))
+                (h (max 1 (round (* (scale-length (node-height node) scale) node-sy))))
+                (mesh (node-mesh node)))
+           (if mesh
+               (let* ((transformed (transform-node-mesh mesh x y scale node-sx node-sy))
+                      (footprint-w (+ w (* 2 blur)))
+                      (footprint-h (+ h (* 2 blur))))
+                 (multiple-value-bind (bx by bw bh)
+                     (render:mesh-bounds (mesh-points transformed))
+                   (push (%make-draw-item
+                          :node node
+                          :kind :shadow
+                          :x bx :y by :width bw :height bh
+                          :colour (shadow-node-colour node)
+                          :radius radius :blur blur
+                          :source-width footprint-w :source-height footprint-h
+                          :opacity effective-opacity
+                          :mesh transformed
+                          :cursor-p nil)
+                         items)))
+               (push (%make-draw-item
+                      :node node
+                      :kind :shadow
+                      :x (- x0 blur) :y (- y0 blur)
+                      :width (+ w (* 2 blur)) :height (+ h (* 2 blur))
+                      :colour (shadow-node-colour node)
+                      :radius radius :blur blur
+                      :opacity effective-opacity
+                      :cursor-p nil)
+                     items))))
         ((bitmap-node-p node)
          ;; A cursor image and a window's snapshot are the same kind of thing to
          ;; the renderer -- pixels the compositor owns, drawn into a device
          ;; rectangle -- and differ only in whether that rectangle is the
-         ;; picture's own size.
-         (push (make-bitmap-item node x y scale effective-opacity) items))
+         ;; picture's own size.  A mesh bends the picture over its own grid.
+         (push (if (node-mesh node)
+                   (make-bitmap-mesh-item node x y scale effective-opacity node-sx node-sy)
+                   (make-bitmap-item node x y scale effective-opacity node-sx node-sy))
+               items))
         ((text-node-p node)
          ;; Rasterised at the output's scale and drawn at the size it came back:
          ;; a shaped raster is already the device size it is shown at, so text is
@@ -1446,8 +1593,8 @@ a window on another workspace is exactly what an overlay is for."
          (multiple-value-bind (octets width height raster-scale)
              (text-node-raster node scale)
            (when (and (plusp width) (plusp height))
-             (let* ((drawn-width (max 1 (round (* width (/ scale raster-scale)))))
-                    (drawn-height (max 1 (round (* height (/ scale raster-scale))))))
+             (let* ((drawn-width (max 1 (round (* width (/ scale raster-scale) node-sx))))
+                    (drawn-height (max 1 (round (* height (/ scale raster-scale) node-sy)))))
                (push (%make-draw-item :node node
                                       :kind :image
                                       :x (scale-coordinate x scale)
@@ -1462,6 +1609,8 @@ a window on another workspace is exactly what an overlay is for."
                                       :opacity effective-opacity
                                       :cursor-p nil)
                      items))))))))
+  (when apply-node-clips
+    (apply-node-clips-to-items items scale))
   items)
 
 (defun offset-draw-item (item dx dy)
@@ -1769,6 +1918,10 @@ output is being repainted; :EMPTY means the item is not drawn at all."
                (destructuring-bind (x y width height)
                    (draw-item-viewport-clip item)
                  (render:region-intersect-rect visible visible x y width height)))
+             (when (draw-item-user-clip item)
+               (destructuring-bind (x y width height)
+                   (draw-item-user-clip item)
+                 (render:region-intersect-rect visible visible x y width height)))
              (setf (nth index clips)
                    (cond
                      ;; :empty is "not drawn at all"; NIL is "drawn unclipped".
@@ -1839,22 +1992,43 @@ returns."
                               (draw-item-colour item)
                               :opacity opacity))))
         (:shadow
-         (render:fill-shadow-rect target
-                                  (draw-item-x item) (draw-item-y item)
-                                  (draw-item-width item) (draw-item-height item)
-                                  (draw-item-radius item)
-                                  (draw-item-blur item)
-                                  (draw-item-colour item)
-                                  :opacity opacity))
+         (let ((mesh (draw-item-mesh item)))
+           (if mesh
+               (render:fill-shadow-mesh target
+                                        (mesh-columns mesh) (mesh-rows mesh)
+                                        (mesh-points mesh)
+                                        (draw-item-source-width item)
+                                        (draw-item-source-height item)
+                                        (draw-item-radius item)
+                                        (draw-item-blur item)
+                                        (draw-item-colour item)
+                                        :opacity opacity)
+               (render:fill-shadow-rect target
+                                        (draw-item-x item) (draw-item-y item)
+                                        (draw-item-width item) (draw-item-height item)
+                                        (draw-item-radius item)
+                                        (draw-item-blur item)
+                                        (draw-item-colour item)
+                                        :opacity opacity))))
         (:image
-         (render:composite-bitmap target (draw-item-octets item)
-                                  (draw-item-source-width item)
-                                  (draw-item-source-height item)
-                                  :x (draw-item-x item) :y (draw-item-y item)
-                                  :dest-width (draw-item-width item)
-                                  :dest-height (draw-item-height item)
-                                  :filter (draw-item-filter item)
-                                  :opacity opacity))))))
+         (let ((mesh (draw-item-mesh item)))
+           (if mesh
+               (render:composite-bitmap-mesh target
+                                             (draw-item-octets item)
+                                             (draw-item-source-width item)
+                                             (draw-item-source-height item)
+                                             (mesh-columns mesh) (mesh-rows mesh)
+                                             (mesh-points mesh)
+                                             :filter (draw-item-filter item)
+                                             :opacity opacity)
+               (render:composite-bitmap target (draw-item-octets item)
+                                        (draw-item-source-width item)
+                                        (draw-item-source-height item)
+                                        :x (draw-item-x item) :y (draw-item-y item)
+                                        :dest-width (draw-item-width item)
+                                        :dest-height (draw-item-height item)
+                                        :filter (draw-item-filter item)
+                                        :opacity opacity))))))))
 
 (defun scene-render-items (scene target &key items damage blank)
   "Draw ITEMS onto TARGET; return the surfaces to release and present.

@@ -171,17 +171,18 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; selection.  It exists only between OVERVIEW-SHOW and OVERVIEW-HIDE, and the keyboard
    ;; and pointer are its while it does (OVERVIEW.lisp).
    (overview :initform nil :accessor compositor-overview)
-   ;; Motion: how long a workspace crossfade and an overview open/close take, in
-   ;; seconds (zero is instant, the built-in default), the easing curve both use, the
-   ;; animations in flight, and the reactor timer that ticks them.  TRANSITION-GROUPS
-   ;; are groups fading out whose windows and chrome are kept visible until the
-   ;; crossfade finishes (ANIMATION.lisp).
-   (workspace-duration :initform 0d0 :accessor compositor-workspace-duration)
-   (overview-duration :initform 0d0 :accessor compositor-overview-duration)
-   (animation-easing :initform :ease-out-cubic :accessor compositor-animation-easing)
+   ;; Motion: the session's animation settings (the master switch, the default
+   ;; duration and curve, and one table per event), the animations in flight, and the
+   ;; reactor timer that ticks them.  TRANSITION-GROUPS are groups fading out whose
+   ;; windows and chrome are kept visible until the transition finishes; the dim node
+   ;; is the scratchpad's backdrop and SHADES are dialog shades attached to windows
+   ;; (ANIMATION.lisp).
+   (animation-settings :initform nil :accessor compositor-animation-settings)
    (animations :initform nil :accessor compositor-animations)
    (animation-timer :initform nil :accessor compositor-animation-timer)
    (transition-groups :initform nil :accessor compositor-transition-groups)
+   (scratchpad-dim :initform nil :accessor compositor-scratchpad-dim)
+   (dialog-shades :initform nil :accessor compositor-dialog-shades)
    ;; The program that locks the session, as a list of words, or NIL for a compositor that
    ;; never locks (LOCK.lisp).  The launcher is the seam a test replaces with a recorder:
    ;; the real one starts a child, which a unit-test image must not do.
@@ -1199,10 +1200,15 @@ COMPOSITOR defaults to *COMPOSITOR*.  Windows move at once and clients are asked
 their slots' sizes; the frame is requested so the new geometry is drawn even though
 no client committed anything.  A region's rectangle is its own, so a split screen has
 two of these running with different layouts.  Returns COMPOSITOR."
-  (dolist (output (compositor-outputs compositor))
-    (dolist (region (region-leaves (first (output-regions output))))
-      (region-apply-layout region)))
-  (sync-decorations compositor)
+  (when *animate-layout-changes*
+    (cancel-layout-animations compositor))
+  (let ((before (and *animate-layout-changes* (capture-visible-frame-rects compositor))))
+    (dolist (output (compositor-outputs compositor))
+      (dolist (region (region-leaves (first (output-regions output))))
+        (region-apply-layout region)))
+    (sync-decorations compositor)
+    (when before
+      (animate-layout-changes compositor before)))
   compositor)
 
 (defun sync-decorations (&optional (compositor *compositor*))
@@ -1237,13 +1243,22 @@ COMPOSITOR defaults to *COMPOSITOR*.  Returns COMPOSITOR."
                         (let* ((client (frame-shown-client frame))
                                (decoration (if client
                                                (decoration-for-window client compositor)
-                                               base)))
+                                               base))
+                               (old-nodes (frame-decoration-nodes frame))
+                               (old-active (and old-nodes (frame-decoration-nodes-active old-nodes)))
+                               (old-border-colour
+                                 (and old-nodes
+                                      (scene:rect-node-color
+                                       (frame-decoration-nodes-border old-nodes)))))
                           (setf (frame-decoration frame) decoration)
                           (sync-frame-decoration scene frame x y width height
                                                  :decoration (frame-drawing-decoration frame)
                                                  :active (and client (eq client focused))
                                                  :visible (or (null maximized)
-                                                              (eq frame maximized)))))))
+                                                              (eq frame maximized))
+                                                 :dim (event-dim compositor :dim-unfocused))
+                          (sync-frame-focus-animations compositor frame old-active
+                                                       old-border-colour)))))
                   (unless (member group (compositor-transition-groups compositor)
                                   :test #'eq)
                     (dolist (frame (append (container-frames (workspace-frames group))
@@ -2008,6 +2023,7 @@ removed."
       (unless (= (length alive) (length (compositor-scratchpad compositor)))
         (setf (compositor-scratchpad compositor) alive
               removed t)))
+    (prune-dialog-shades compositor)
     removed))
 
 ;;; ---------------------------------------------------------------------------
@@ -2059,6 +2075,8 @@ group, layout or floating placement (PLACE-NEW-WINDOW).  Returns its scene node.
       (place-new-window compositor surface)
       (let ((shown (scene-node surface)))
         (when shown (setf (scene:node-visible-p shown) t)))
+      (maybe-animate-window-open compositor surface)
+      (attach-dialog-shade compositor surface)
       (cf:request-frame compositor))
     node))
 
@@ -2139,12 +2157,20 @@ wears the active colours and, in a scrolling strip, the columns are laid out aro
          (nodes (and frame (frame-decoration-nodes frame)))
          (drawn-active (and nodes (frame-decoration-nodes-active nodes))))
     (when frame
-      (resync-frame-decoration frame)
-      (resync-window-position surface frame compositor)
+      ;; An in-flight layout animation owns the frame's geometry; re-syncing it to
+      ;; the layout's final rectangle on every client commit would jump the window
+      ;; for one refresh in the middle of the motion.
+      (unless (find-if (lambda (animation)
+                         (equal (slot-value animation 'key)
+                                (list :layout-frame frame)))
+                       (compositor-animations compositor))
+        (resync-frame-decoration frame)
+        (resync-window-position surface frame compositor))
       ;; The commit is the client's answer to the last configure, and it is the only
       ;; moment the two sizes can be compared.  A client that has not taken the size
       ;; is asked once more (RETRY-TOPLEVEL-SIZE says why, and what bounds it).
-      (retry-toplevel-size surface frame))
+      (retry-toplevel-size surface frame)
+      (maybe-animate-window-open compositor surface))
     ;; A window that maps takes the keyboard inside SURFACE-COMMITTED, before this
     ;; method runs, and that is a focus change no command makes: the group's model and
     ;; the chrome follow it here -- the newly mapped window's frame wears the active
@@ -2256,7 +2282,7 @@ order they were added, so a specific rule belongs above a general one.  A rule w
          (layout-options
            (plist-without-keys options
                                '(:app-id :title :output :region :workspace :float
-                                 :size :reapply :decoration :layout)))
+                                 :size :reapply :decoration :layout :opacity)))
          (spec (config-layout-spec (getf options :layout) layout-options))
          (rule (copy-list options))
          (size (getf rule :size))

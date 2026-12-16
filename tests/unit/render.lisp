@@ -1265,6 +1265,69 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
       (render:destroy-target target))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Mesh warps: bitmaps and shadows bent over a grid
+;;; ---------------------------------------------------------------------------
+
+(deftest a-bitmap-mesh-warps-a-bitmap-over-a-grid
+  (let* ((source (let ((octets (make-array 64 :element-type '(unsigned-byte 8)
+                                               :initial-element 0)))
+                   (loop for (index . argb) in '((0 . #xFFFF0000) (1 . #xFF00FF00)
+                                                 (2 . #xFF0000FF) (3 . #xFFFFFFFF))
+                         do (setf (aref octets (* 4 index)) (ldb (byte 8 0) argb)
+                                  (aref octets (+ 1 (* 4 index))) (ldb (byte 8 8) argb)
+                                  (aref octets (+ 2 (* 4 index))) (ldb (byte 8 16) argb)
+                                  (aref octets (+ 3 (* 4 index))) (ldb (byte 8 24) argb)))
+                   octets))
+         (rest-points (vector '(0 0 0 0) '(8 0 1 0) '(0 8 0 1) '(8 8 1 1)))
+         (shear-points (vector '(0 0 0 0) '(8 0 1 0) '(2 8 0 1) '(10 8 1 1)))
+         (rest-target (render:make-target 10 10))
+         (shear-target (render:make-target 10 10)))
+    (unwind-protect
+         (progn
+           (render:fill-target rest-target #xFF000000)
+           (render:fill-target shear-target #xFF000000)
+           (ok (render:composite-bitmap-mesh rest-target source 2 2 2 2 rest-points)
+               "the mesh drew the bitmap")
+           (ok (= #xFFFF0000 (render:target-pixel rest-target 1 1))
+               "the top-left source pixel fills the top-left of its cell")
+           (ok (= #xFF00FF00 (render:target-pixel rest-target 6 1))
+               "the top-right source pixel fills the top-right")
+           (ok (= #xFF0000FF (render:target-pixel rest-target 1 6))
+               "the bottom-left source pixel fills the bottom-left")
+           (ok (= #xFFFFFFFF (render:target-pixel rest-target 6 6))
+               "and the bottom-right is at the bottom-right")
+           (render:composite-bitmap-mesh shear-target source 2 2 2 2 shear-points)
+           (ok (not (= (render:target-pixel rest-target 1 6)
+                       (render:target-pixel shear-target 1 6)))
+               "moving one mesh corner deforms the picture, not its bounding box"))
+      (render:destroy-target rest-target)
+      (render:destroy-target shear-target))))
+
+(deftest a-shadow-mesh-bends-its-footprint-and-falloff
+  (let ((flat (render:make-target 64 64))
+        (moved (render:make-target 64 64))
+        (points (vector '(8 8 0 0) '(40 8 1 0) '(8 40 0 1) '(40 40 1 1))))
+    (unwind-protect
+         (progn
+           (render:fill-target flat #xFF000000)
+           (render:fill-target moved #xFF000000)
+           (render:fill-shadow-rect flat 8 8 48 48 4 8 #xFFFFFFFF)
+           (render:fill-shadow-mesh flat 2 2 points 32 32 4 8 #xFFFFFFFF)
+           (ok (plusp (ldb (byte 8 16) (render:target-pixel flat 24 24)))
+               "at rest the shadow covers its centre")
+           (ok (= #xFF000000 (render:target-pixel flat 60 60))
+               "and fades to nothing outside the footprint")
+           (let ((translated (vector '(28 18 0 0) '(60 18 1 0)
+                                     '(28 50 0 1) '(60 50 1 1))))
+             (render:fill-shadow-mesh moved 2 2 translated 32 32 4 8 #xFFFFFFFF)
+             (ok (plusp (ldb (byte 8 16) (render:target-pixel moved 44 34)))
+                 "the deformed mesh moves the shadow with its lattice")
+             (ok (= #xFF000000 (render:target-pixel moved 24 24))
+                 "leaving the old place background")))
+      (render:destroy-target flat)
+      (render:destroy-target moved))))
+
+;;; ---------------------------------------------------------------------------
 ;;; The GPU renderer's geometry, without a GPU
 ;;; ---------------------------------------------------------------------------
 ;;

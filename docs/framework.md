@@ -495,7 +495,10 @@ shape's band), `shadow` (a soft shadow around a rounded shape, D251), `bitmap`
 (pixels we own: `image`, today the
 cursor, and `snapshot`, a window's picture taken once, D52), and `text` (a string drawn by
 `cf.text` or the 5x7 font, D51). Every node has a position in its parent's space, a
-visibility flag, an opacity from 0 to 1 inherited by its subtree, and a parent.
+visibility flag, an opacity from 0 to 1 inherited by its subtree, a per-axis scale
+(about its own top-left, inherited by its subtree, D252), an output-local clip rectangle
+(or NIL, D253), and a parent.  A bitmap or shadow node may also carry a mesh grid, which
+draws its picture or shadow through a deformed quad mesh instead of a bounding rectangle.
 
 - **Several outputs, one tree** (D181).  A node's position is in its parent's space and a root
   child's is in the compositor's *layout space* -- the union of the outputs' rectangles, which
@@ -716,9 +719,19 @@ visibility flag, an opacity from 0 to 1 inherited by its subtree, and a parent.
 
 `cl-tinywl` uses every node type: a buffer, the rectangles of the switcher's panel, outline and
 bar, one snapshot per row, one title per row, and the cursor's image. `coppice` uses opacity
-for workspace crossfades and the overview's open and close motion, and draws its frame
-shadows and blurred backdrops through the scene (D251); per-workspace subtrees and scale
-transforms are still ahead.
+and node scale for workspace, overview, window open/close, move/resize, minimize, focus,
+scratchpad, dialog and layer transitions, and draws its frame shadows, blurred backdrops,
+unfocused shades and scratchpad dim through the scene (D251, D252).  A node's scale is applied
+while the draw list is built -- destination rectangles, bitmaps, text and children -- so no
+renderer primitive has to know about it; hit testing divides back through the same scale.
+A node's clip rectangle is likewise resolved into a device rectangle on its draw items and
+intersected with the renderer's item clip (D253).  Mesh nodes carry a `cf.scene:mesh` grid,
+which `collect-draw-items` transforms into the draw item the renderer warps with its mesh
+primitive; the workspace reveal uses the node clip to wipe an incoming group in, and drag
+physics uses meshes for the content snapshot and the frame shadow (D253).  Layout
+move/resize animations keep the client node at native scale and clip it to the animating
+content rectangle while the chrome scales, so a resized terminal's text stays undistorted
+until the client commits its new buffer (D253).
 
 ## 5. Seat, focus and grabs
 

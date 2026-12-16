@@ -953,10 +953,14 @@ Session
 
 - [x] scene effects: offscreen passes and backdrop blur, soft shadows, per-node opacity
       (D251)
-- [ ] animated borders, rounded client clipping, and other scene effects
-- [x] animation framework: easing curves, workspace crossfade, overview open/close
-      animation (D251)
-- [ ] per-node transforms and layout/scroll animations
+- [x] animated borders, unfocused dimming, dialog shades and scratchpad backdrops
+      (D252)
+- [ ] rounded client clipping and other scene effects
+- [x] animation framework: curves (Bézier, spring, named), per-event tables,
+      workspace, overview, window, minimize, focus and layer transitions (D251, D252)
+- [x] per-node scale transforms and layout move/resize animations (D252, D253)
+- [x] workspace `:reveal` wipe, renderer mesh warp and shadow lattice deformation (D253)
+- [x] drag physics: elastic sheet over window content with clamped tuning (D252, D253)
 - [ ] HDR: colour management protocol, output metadata, tone mapping
 - [ ] VRR / adaptive sync, tearing control
 - [ ] explicit sync (`linux-drm-syncobj-v1`) — likely the first Rust shim (D4)
@@ -964,7 +968,7 @@ Session
       above), `-listenfd` on-demand activation, `DISPLAY` for children, crash restart
 - [ ] input methods (`text-input`, `input-method`), tablet, gestures, pointer constraints
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
-- [x] animated workspace transitions and overview animations (D251)
+- [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)
 - [ ] sandboxed client sockets, per-client logging, crash reporting
 
 ---

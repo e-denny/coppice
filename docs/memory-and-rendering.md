@@ -259,6 +259,26 @@ the same shape's signed distance per fragment.
   coverage mask with the same falloff.  Blur damage is expanded to the whole shape plus
   the kernel's reach, so a change behind a frosted frame repaints fresh source pixels
   instead of blurring the previous frame's blurred result.
+- **A node's scale is resolved before the renderer** (D252).  `collect-draw-items`
+  multiplies a node's scale through its descendants and into the destination rectangle,
+  bitmap size and text size, and drops an opaque region for a scaled buffer because a
+  resampled surface does not hide exactly its old rectangle; the draw-item signature
+  carries the scaled width and height, so an animating frame repaints without any new
+  renderer primitive.
+- **A mesh is a grid primitive, not a renderer special case** (D253).  `cf.render` gains
+  `composite-bitmap-mesh` and `fill-shadow-mesh`: a row-major grid of `(x y u v)` points
+  triangulated by the shared `mesh-triangles` table, with a bitmap or shadow warped over it.
+  The pixman renderer rasterises the same triangles on the CPU with barycentric
+  interpolation seen from the destination image, the shared `mesh-triangles` table, and a
+  top-left fill rule; GLES2 draws the triangles through the texture and shadow shaders with
+  the mesh points in client arrays.  A shadow mesh interpolates rest-space footprint
+  coordinates, so its signed-distance falloff bends with the lattice.  `cf.scene` stores a
+  mesh on bitmap and shadow nodes, transforms it into draw items, and carries it in the
+  draw-item signature.  Drag physics now draws one snapshot node over the whole content and
+  samples the same lattice field for the shadow, removing the snapshot when the sheet
+  settles.  A node's clip rectangle (`node-clip-rect`) is resolved per item and intersected
+  in `scene-clip-regions`, which is how a workspace reveal wipes the new group in without a
+  shader or a snapshot.
 - **Two implementations, one picture** (D70).  `cf.render.pixman` reads a buffer in place;
   `cf.render.gles2` uploads it as a texture into a framebuffer object and draws a quad
   through the same transform matrix.  The upload is `GL_BGRA`, because that is what a

@@ -281,7 +281,8 @@ settings -- both the group's own arrangement, not the region's."))
                        (:x x)
                        (:y y))))
     (resize-boundary boundary (+ coordinate (boundary-grab-offset grab)))
-    (apply-layout (boundary-grab-compositor grab))))
+    (let ((*animate-layout-changes* nil))
+      (apply-layout (boundary-grab-compositor grab)))))
 
 (defun begin-boundary-grab (compositor boundary x y)
   "Start dragging BOUNDARY, with the pointer at (X, Y), and return the grab."
@@ -390,7 +391,9 @@ width."
    (start-y :initarg :start-y :reader floating-grab-start-y)
    ;; The rectangle the drag started from, so the movement is applied to it each time
    ;; rather than accumulated: a lost motion event cannot leave the window drifting.
-   (origin-rect :initarg :origin-rect :reader floating-grab-origin-rect))
+   (origin-rect :initarg :origin-rect :reader floating-grab-origin-rect)
+   ;; The elastic-sheet state when drag physics is on, or NIL for a rigid drag.
+   (physics :initform nil :accessor floating-grab-physics))
   (:documentation
    "A drag of one floating window: its position when the press was inside it, its size
 when the press was on an edge.
@@ -447,7 +450,11 @@ stops that side at the limit and lets the other axis keep following."
                     (resize-floating-rect rect (floating-grab-edges grab)
                                           dx dy region))))
     (setf (frame-rect (floating-grab-frame grab)) moved)
-    (apply-layout (floating-grab-compositor grab))))
+    (let ((*animate-layout-changes* nil))
+      (apply-layout (floating-grab-compositor grab)))
+    (let ((physics (floating-grab-physics grab)))
+      (when (and physics (eq (floating-grab-mode grab) :move))
+        (physics-pointer-move physics x y moved)))))
 
 (defun begin-floating-grab (compositor floating x y &key mode (edges nil edges-supplied-p))
   "Start moving or resizing the window FLOATING describes, with the pointer at (X, Y).
@@ -458,19 +465,25 @@ frame's own chrome: the title bar moves the window even at a point the tolerance
 call an edge, and a corner of the bar still resizes from its corner.  Returns the grab."
   (let* ((rect (getf floating :rect))
          (edges (if edges-supplied-p edges (floating-edges rect x y)))
-         (mode (or mode (if edges :resize :move))))
-    (cf:start-grab
-     compositor
-     (make-instance 'floating-grab
-                    :frame (getf floating :frame)
-                    :group (getf floating :group)
-                    :region (getf floating :region)
-                    :compositor compositor
-                    :mode mode
-                    :edges edges
-                    :start-x x
-                    :start-y y
-                    :origin-rect rect))))
+         (mode (or mode (if edges :resize :move)))
+         (grab (make-instance 'floating-grab
+                              :frame (getf floating :frame)
+                              :group (getf floating :group)
+                              :region (getf floating :region)
+                              :compositor compositor
+                              :mode mode
+                              :edges edges
+                              :start-x x
+                              :start-y y
+                              :origin-rect rect)))
+    (when (eq mode :move)
+      (setf (floating-grab-physics grab)
+            (drag-physics-state compositor
+                                (getf floating :frame)
+                                (getf floating :group)
+                                (getf floating :region)
+                                rect x y)))
+    (cf:start-grab compositor grab)))
 
 (defun floating-frame-of-client (compositor client)
   "The floating frame holding CLIENT, and the group and region it belongs to.
@@ -1002,8 +1015,9 @@ the arrow, or the shape the pointer would have without a drag, comes back."
   (update-cursor-shape (boundary-grab-compositor grab)))
 
 (defmethod cf.grab:grab-ended :after ((grab floating-grab) reason)
-  "A floating drag's release asks the pointer what it is over, like a boundary's."
+  "A floating drag's release settles a physics sheet and asks the pointer what it is over."
   (declare (ignore reason))
+  (physics-release (floating-grab-physics grab))
   (update-cursor-shape (floating-grab-compositor grab)))
 
 (defmethod cf:on-pointer-button ((compositor coppice-compositor) button state)

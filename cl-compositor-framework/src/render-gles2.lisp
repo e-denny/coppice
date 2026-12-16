@@ -181,6 +181,7 @@ written here or the driver's own log."))
 
 (defconstant +gl-no-error+ 0)
 (defconstant +gl-triangle-strip+ #x0005)
+(defconstant +gl-triangles+ #x0004)
 (defconstant +gl-blend+ #x0BE2)
 (defconstant +gl-scissor-test+ #x0C11)
 (defconstant +gl-depth-test+ #x0B71)
@@ -1507,6 +1508,50 @@ node an animation is animating.  The caller owns the clip and the blend mode."
                                :flip-y (target-flip-y target))
                (quad-texcoords width height buffer-width buffer-height transform))))
 
+(defun draw-mesh-triangles (program target columns rows points texcoord-function)
+  "Draw the triangles of the COLUMNS x ROWS mesh POINTS with PROGRAM.
+
+POINTS are (X Y U V) in device pixels plus whatever TEXCOORD-FUNCTION maps to a
+texture coordinate; TEXCOORD-FUNCTION is called with the point's U and V and
+returns two values.  POSITIONS is converted from device pixels to clip space
+with the target's own row order, exactly as QUAD-POSITIONS does for a quad.
+The client memory is valid for the one draw call, which is all GLES2 needs."
+  (let* ((triangles (cf.render:mesh-triangles columns rows))
+         (count (* 3 (length triangles)))
+         (point-vector (coerce points 'vector))
+         (target-width (target-width target))
+         (target-height (target-height target))
+         (flip-y (target-flip-y target)))
+    (when (plusp count)
+      (cffi:with-foreign-objects ((positions :float (* 2 count))
+                                  (texcoords :float (* 2 count)))
+        (loop for vertex from 0
+              for index in (loop for triangle in triangles append triangle)
+              for point = (aref point-vector index)
+              for x = (first point)
+              for y = (second point)
+              for px = (- (* 2.0 (/ x target-width)) 1.0)
+              for py = (- 1.0 (* 2.0 (/ y target-height)))
+              for clip-y = (if flip-y py (- py))
+              do (setf (cffi:mem-aref positions :float (* 2 vertex)) px
+                       (cffi:mem-aref positions :float (1+ (* 2 vertex))) clip-y)
+                 (multiple-value-bind (u v)
+                     (funcall texcoord-function (third point) (fourth point))
+                   (setf (cffi:mem-aref texcoords :float (* 2 vertex))
+                         (coerce u 'single-float)
+                         (cffi:mem-aref texcoords :float (1+ (* 2 vertex)))
+                         (coerce v 'single-float))))
+        (when (>= (program-position program) 0)
+          (%gl-vertex-attrib-pointer (program-position program)
+                                     2 +gl-float+ +gl-false+ 0 positions)
+          (%gl-enable-vertex-attrib-array (program-position program)))
+        (when (>= (program-texcoord program) 0)
+          (%gl-vertex-attrib-pointer (program-texcoord program)
+                                     2 +gl-float+ +gl-false+ 0 texcoords)
+          (%gl-enable-vertex-attrib-array (program-texcoord program)))
+        (%gl-draw-arrays +gl-triangles+ 0 count))))
+  target)
+
 (defun upload-scratch (renderer pointer width height)
   "Upload POINTER into the renderer's scratch texture, replacing what it held.
 
@@ -2152,6 +2197,84 @@ scratch texture, which is right because a bitmap is drawn once.  Returns T."
                                            width height 0 filter nil opacity)))
         (%gl-disable +gl-blend+))))
   t)
+
+(defmethod composite-bitmap-mesh ((target gles2-target) octets source-width
+                                  source-height columns rows points
+                                  &key (filter :nearest) (opacity 1.0))
+  "Draw OCTETS warped over the mesh by the texture program.
+
+The bitmap is uploaded to the scratch texture exactly as COMPOSITE-BITMAP does,
+then the grid's triangles sample it at the point UVs; FILTER and OPACITY are the
+same uniforms COMPOSITE-BITMAP sets."
+  (when (and (plusp source-width) (plusp source-height)
+             (>= columns 2) (>= rows 2))
+    (bind-target target)
+    (let* ((renderer (target-renderer target))
+           (program (renderer-texture-program renderer)))
+      (cffi:with-pointer-to-vector-data (pointer octets)
+        (upload-scratch renderer pointer source-width source-height))
+      (%gl-bind-texture +gl-texture-2d+ (renderer-scratch-texture renderer))
+      (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+
+                           (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
+      (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+
+                           (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
+      (%gl-use-program (program-id program))
+      (when (>= (program-texture-sampler program) 0)
+        (%gl-uniform-1i (program-texture-sampler program) 0))
+      (when (>= (program-opaque-source program) 0)
+        (%gl-uniform-1i (program-opaque-source program) 0))
+      (when (>= (program-opacity program) 0)
+        (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
+      (%gl-enable +gl-blend+)
+      (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
+      (unwind-protect
+           (call-with-clip
+            target
+            (lambda ()
+              (draw-mesh-triangles
+               program target columns rows points
+               (lambda (u v) (values u v)))))
+        (%gl-disable +gl-blend+))))
+  t)
+
+(defmethod fill-shadow-mesh ((target gles2-target) columns rows points
+                             width height radius blur argb &key (opacity 1.0))
+  "Draw a soft shadow through the mesh with the shadow program's SDF.
+
+WIDTH and HEIGHT are the undeformed footprint in device pixels; each point's UV
+is its rest position across that footprint, so the interpolated UV is the
+rest-space coordinate the shadow shader evaluates its rounded distance at.
+The mesh bends the footprint while the falloff keeps following the same shape."
+  (when (and (plusp width) (plusp height) (>= columns 2) (>= rows 2)
+             (plusp (ldb (byte 8 24) (scale-colour-opacity argb opacity))))
+    (bind-target target)
+    (let* ((renderer (target-renderer target))
+           (program (renderer-shadow-program renderer)))
+      (%gl-use-program (program-id program))
+      (multiple-value-bind (red green blue alpha) (premultiplied-components argb)
+        (%gl-uniform-4f (program-colour program) red green blue alpha))
+      (when (>= (program-size program) 0)
+        (%gl-uniform-2f (program-size program)
+                        (coerce width 'single-float) (coerce height 'single-float)))
+      (when (>= (program-radius program) 0)
+        (%gl-uniform-1f (program-radius program)
+                        (coerce (or radius 0) 'single-float)))
+      (when (>= (program-blur program) 0)
+        (%gl-uniform-1f (program-blur program)
+                        (coerce (or blur 0) 'single-float)))
+      (when (>= (program-opacity program) 0)
+        (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
+      (%gl-enable +gl-blend+)
+      (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
+      (unwind-protect
+           (call-with-clip
+            target
+            (lambda ()
+              (draw-mesh-triangles
+               program target columns rows points
+               (lambda (u v) (values (* u width) (* v height))))))
+        (%gl-disable +gl-blend+))))
+  target)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Effects: offscreen blur and soft shadows

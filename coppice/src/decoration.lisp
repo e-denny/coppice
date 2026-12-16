@@ -384,6 +384,12 @@ belong to."
   (title nil)
   (tabs nil)
   (highlight nil)
+  ;; The unfocused-window shade and the rule-opacity target the animation
+  ;; layer reads and writes; the shade is a rect node drawn between a client
+  ;; and its border, hidden when its opacity is zero.
+  (shade nil)
+  (shade-target 0d0)
+  (opacity-target 1d0)
   (anchor nil)
   (rect nil)
   (active nil)
@@ -406,14 +412,18 @@ node record."
            :background (scene:make-rect-node 1 1 0)
            :border (scene:make-rect-node 1 1 0 :thickness 1)
            :title (scene:make-text-node "")
-           :highlight (scene:make-rect-node 1 1 0))))
+           :highlight (scene:make-rect-node 1 1 0)
+           :shade (scene:make-rect-node 1 1 0))))
     (dolist (node (list (frame-decoration-nodes-shadow nodes)
                         (frame-decoration-nodes-background nodes)
                         (frame-decoration-nodes-border nodes)
                         (frame-decoration-nodes-title nodes)
-                        (frame-decoration-nodes-highlight nodes)))
+                        (frame-decoration-nodes-highlight nodes)
+                        (frame-decoration-nodes-shade nodes)))
       (setf (scene:node-hit-test-p node) nil))
-    (setf (scene:node-visible-p (frame-decoration-nodes-shadow nodes)) nil)
+    (setf (scene:node-visible-p (frame-decoration-nodes-shadow nodes)) nil
+          (scene:node-visible-p (frame-decoration-nodes-shade nodes)) nil
+          (scene:node-opacity (frame-decoration-nodes-shade nodes)) 0d0)
     nodes))
 
 (defun decoration-nodes (frame scene)
@@ -507,7 +517,8 @@ Returns true when one was removed, which means the block has to be placed again.
                               &key (decoration (or (frame-decoration frame)
                                                    +plain-decoration+))
                                    (active nil)
-                                   (visible t))
+                                   (visible t)
+                                   (dim 0.0d0))
   "Draw FRAME's decoration in SCENE for the rectangle X, Y, WIDTH, HEIGHT.
 
 DECORATION is the frame's values, ACTIVE says whether the frame holds the keyboard and
@@ -595,6 +606,25 @@ FRAME."
     (set-decoration-rect border-node x y width height border-colour
                          (and on-screen-p (plusp border))
                          :radius radius :thickness border)
+    (let ((shade-node (frame-decoration-nodes-shade nodes)))
+      (when shade-node
+        (multiple-value-bind (content-x content-y content-width content-height)
+            (frame-content-rect decoration x y width height)
+          (if (and on-screen-p shown anchor (plusp dim))
+              (progn
+                ;; The shade sits directly above the client so it darkens content
+                ;; without darkening the border, with the border above it.
+                (scene:scene-place-node-above scene shade-node :above anchor)
+                (scene:scene-place-node-above scene border-node :above shade-node)
+                (set-decoration-rect shade-node content-x content-y
+                                     content-width content-height
+                                     (logior (ash (round (* 255 (max 0d0 (min 1d0 dim)))) 24)
+                                             0)
+                                     t :radius 0))
+              (progn
+                (scene:scene-remove-node shade-node)
+                (set-decoration-rect shade-node content-x content-y content-width
+                                     content-height 0 nil :radius 0))))))
     (dolist (tab tabs)
       (destructuring-bind (client tab-x tab-y tab-width tab-height text) tab
         (multiple-value-bind (node made) (ensure-tab-node nodes client)
@@ -693,7 +723,8 @@ FRAME."
                                   (frame-decoration-nodes-background nodes)
                                   (frame-decoration-nodes-border nodes)
                                   (frame-decoration-nodes-title nodes)
-                                  (frame-decoration-nodes-highlight nodes))
+                                  (frame-decoration-nodes-highlight nodes)
+                                  (frame-decoration-nodes-shade nodes))
                             (mapcar #'cdr (frame-decoration-nodes-tabs nodes))))
         (when node
           (setf (scene:node-visible-p node) nil)))
@@ -712,7 +743,8 @@ that closes and reopens windows would collect them.  Idempotent.  Returns FRAME.
                                   (frame-decoration-nodes-background nodes)
                                   (frame-decoration-nodes-border nodes)
                                   (frame-decoration-nodes-title nodes)
-                                  (frame-decoration-nodes-highlight nodes))
+                                  (frame-decoration-nodes-highlight nodes)
+                                  (frame-decoration-nodes-shade nodes))
                             (mapcar #'cdr (frame-decoration-nodes-tabs nodes))))
         (when node (scene:scene-remove-node node)))
       (setf (frame-decoration-nodes-tabs nodes) nil)

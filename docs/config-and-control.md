@@ -221,7 +221,7 @@ There is no schema, no reader and no checker.  Each component has a setter, and 
 | a group's own layout | `(set-group-layout REGION NAME &rest OPTIONS)` |
 | an output's mode and scale (scale may be fractional) | `(configure-output NAME &rest OPTIONS)` |
 | the session's chrome | `(set-decoration &rest OPTIONS)` |
-| motion durations and easing | `(set-animations &rest OPTIONS)` |
+| motion: curve names, defaults and per-event tables | `(set-animations &rest OPTIONS)`, `(define-curve NAME SPEC)` |
 | the session's spacing | `(set-gaps &rest OPTIONS)` |
 | the idle policy | `(set-idle-policy &rest OPTIONS)` |
 | the keyboard | `(set-keyboard &rest OPTIONS)` |
@@ -418,7 +418,7 @@ its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CON
 
 | To | Call | Package |
 |---|---|---|
-| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
+| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
 | react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
 | load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
@@ -1266,25 +1266,105 @@ windows show each window's own chrome and border (D249).
 What is not in the slice: window buttons and their hit regions, side or bottom bars, dragging
 a tab out of a frame, and rich text in a title.
 
-### 5.8.1 Motion: workspace crossfades and the overview
+### 5.8.1 Motion: curves, event tables, window transitions and drag physics (D251, D252, D253)
 
 ```lisp
-(set-animations :workspace-duration 0.18   ; seconds; 0 (the default) is instant
-                :overview-duration 0.16
-                :easing :ease-out-cubic)   ; or :linear, :ease-in-cubic,
-                                            ; :ease-in-out-cubic, :ease-out-quad,
-                                            ; or a function from 0..1 to 0..1
+(set-animations :enabled t                 ; master switch for every transition
+                :duration 0.25             ; seconds; 0 (the built-in default) is instant
+                :curve :ease-out           ; default for every event
+                :windows-in '(:style :popin :scale 0.5
+                              :curve (:spring 1.0 900.0))
+                :windows-out '(:style :popin :scale 0.8
+                               :curve (:spring 1.0 1400.0))
+                :windows-minimize '(:scale 0.8 :curve (:spring 1.0 900.0))
+                :windows-move '(:curve (:spring 1.0 800.0))
+                :windows-resize '(:curve (:spring 1.0 900.0))
+                :windows-opacity '(:curve (:spring 1.0 900.0))
+                :workspaces '(:style :slide :curve (:spring 1.0 800.0))
+                :overview '(:curve (:spring 1.0 800.0)
+                            :workspace-curve (:spring 1.0 1000.0))
+                :scratchpad '(:dim 0.8 :blur nil)
+                :dialogs '(:dim 0.3)
+                :border '(:curve (:spring 1.0 900.0))
+                :dim-unfocused '(:dim 0.0)
+                :layers '(:enabled nil)
+                :windows-drag '(:physics t :stiffness 36.0 :damping 6.5
+                                :coupling 100.0 :pointer-response 2.0
+                                :max-displacement-px 200.0
+                                :settle-after-pause-s 0.25))
 ```
 
-A workspace switch crossfades when `:workspace-duration` is positive: the outgoing group's
-windows and chrome stay visible and fade to zero while the incoming group's fade in, and
-the outgoing group is hidden when the motion ends.  The model still switches immediately,
-so input, focus and queries are the new group's from the first frame.  The overview fades
-its sheet in and slides its tiles up by 18 pixels when it opens, and fades and slides out
-when it closes; hiding detaches the overview from input at once and removes its nodes when
-the close finishes.  Both use the same easing curve and the same animation clock; a
-second switch during a crossfade finishes the first before starting the next.  A reload
-resets both durations to zero and the curve to `:ease-out-cubic`.
+Every event table takes `:enabled`, `:duration` and `:curve`, inheriting the top-level
+values when it names none.  Its own extras:
+
+| Event | Extras | What it animates |
+| --- | --- | --- |
+| `:windows-in` | `:style`, `:scale` | a window opening: `:popin`, `:zoom`, `:slide`, `:fade`, `:none` |
+| `:windows-out` | `:style`, `:scale` | a window closing, keeping its last frame until the end |
+| `:windows-minimize` | `:scale` | floating minimize and restore toward the bottom centre |
+| `:windows-move` | none | a window's position during reflow, maximize and restore |
+| `:windows-resize` | none | its frame size while the client stays at native pixel scale and is clipped |
+| `:windows-opacity` | none | focus/target changes to a window rule's `:opacity` |
+| `:workspaces` | `:style` | workspace switching: `:slide`, `:fade`, `:reveal` |
+| `:overview` | `:workspace-curve` | open/close and the selection ring's navigation |
+| `:scratchpad` | `:dim`, `:blur` | the backdrop behind a visible scratchpad |
+| `:dialogs` | `:dim` | the shade over a parent while a parented toplevel is attached |
+| `:border` | none | the focus-border colour |
+| `:dim-unfocused` | `:dim` | the dark shade over unfocused window content |
+| `:layers` | none | layer-shell map fades |
+| `:windows-drag` | `:physics` plus tuning | the elastic-sheet drag |
+
+Move and resize run on independent timelines, so a slow move can still resize quickly.
+While a size animates, the frame's chrome follows the animating rectangle, but the client's
+own pixels keep their native scale: its node rides the frame's origin and is clipped to the
+animating content rectangle, so a terminal's text does not stretch with the window and then
+snap back when the animation ends (D253).  A pointer grab suppresses layout animation
+because the drag is the motion.  `:slide` for workspaces moves the old group out and the new
+one in by one region width; `:reveal` wipes the incoming group in over the outgoing one with
+a horizontal clip that follows the group order (left to right forward, right to left back),
+without blending the two pictures (D253).  Dim and blur stay active with animation off.
+
+**Curves.**  A curve is a built-in name (`:linear`, `:ease`, `:ease-in`, `:ease-out`,
+`:ease-in-out`, `:ease-in-cubic`, `:ease-out-cubic`, `:ease-in-out-cubic`,
+`:ease-out-quad`, `:snappy`, `:bounce`, `:elastic`), a cubic Bézier as four numbers
+(`'(0.05 0.9 0.1 1.0)`) or a comma-separated string, a spring as `(:spring damping
+stiffness)` or `"spring:1,900"`, a function from 0..1 to 0..1, or a name registered
+with `DEFINE-CURVE`.  Spring damping below 1 overshoots, 1 arrives without overshoot,
+above 1 approaches more slowly, and greater stiffness settles faster; a spring chooses
+its own duration, so `:duration` does not apply to it.
+
+```lisp
+(define-curve :my-bezier '(0.05 0.9 0.1 1.0))
+(define-curve :my-bounce '(:spring 0.5 200))
+```
+
+`:effect` is accepted for configuration compatibility with umbriel's shader presets but
+there is no effect registry in this tree, so it draws nothing (D252).  `:reveal` is a
+spatial clip reveal, not a shader effect; a configurable shader effect registry remains a
+separate feature.
+
+**Drag physics.**  With `:windows-drag :physics t` (and the master switch on), dragging a
+floating window bends its content like an elastic sheet pinned under the pointer and
+settles when released or held still.  Out-of-range tuning values are clamped and logged;
+they apply from the next drag.  `:stiffness` (1..10000, default 36) is how strongly the
+sheet returns to rest, `:damping` (1..100, default 6.5) how fast wobble decays,
+`:coupling` (0..10000, default 100) the rigidity between neighbours, `:pointer-response`
+(0..10, default 2) how far pointer motion loads the sheet (0 keeps the window rigid),
+`:max-displacement-px` (1..4000, default 200) the excursion cap, and
+`:settle-after-pause-s` (0.1..5, default 0.25) the rendering pause after which the sheet
+snaps back to rest.  The window's content is drawn as one snapshot warped over the
+deforming mesh, and the frame's shadow follows the same lattice field, so there are no
+tile seams and the shadow bends with the window; the live client node returns when it
+settles (D253).
+
+```
+./scripts/coppice.sh --check-config
+```
+
+A reload resets all animation tables to the built-in instant defaults (master on,
+duration zero, curve `:ease-out-cubic`) and clears curves registered with
+`DEFINE-CURVE`.  The old `:workspace-duration`, `:overview-duration` and `:easing`
+spellings still work and are equivalent to setting the matching table.
 
 ### 5.9 Idle: blanking and the session lock (D174)
 

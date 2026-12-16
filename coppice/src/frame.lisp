@@ -44,7 +44,11 @@ order and never needs to know the shape of the tree above them."))
    ;; A client may drop or clamp the configure that arrives with the map, and the one
    ;; repeat per size is what keeps a client that really cannot take the size from
    ;; being asked again on every commit (RETRY-TOPLEVEL-SIZE).
-   (configure-retried :initform nil :accessor frame-configure-retried))
+   (configure-retried :initform nil :accessor frame-configure-retried)
+   ;; Whether the frame's opening animation has already run for the window that
+   ;; filled this slot; a client that maps before its first buffer starts it at
+   ;; the first mapped commit instead (MOTION.lisp).
+   (entered-p :initform nil :accessor frame-entered-p))
   (:documentation
    "One container of a group: a stack of clients with one of them shown.
 

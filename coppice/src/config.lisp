@@ -88,9 +88,7 @@ and the session keeps running."
         (compositor-layer-rules compositor) nil
         (compositor-decoration compositor) +plain-decoration+
         (compositor-client-side-decorations compositor) nil
-        (compositor-workspace-duration compositor) 0d0
-        (compositor-overview-duration compositor) 0d0
-        (compositor-animation-easing compositor) :ease-out-cubic
+        (compositor-animation-settings compositor) nil
         (compositor-gaps compositor) 0
         (compositor-margin compositor) 0
         (compositor-environment compositor) nil
@@ -105,7 +103,10 @@ and the session keeps running."
         (compositor-default-layout-spec compositor) nil
         (compositor-workspace-layout-specs compositor) nil)
   (cancel-all-animations compositor)
-  (setf (compositor-transition-groups compositor) nil)
+  (clear-custom-curves)
+  (setf (compositor-transition-groups compositor) nil
+        (compositor-scratchpad-dim compositor) nil
+        (compositor-dialog-shades compositor) nil)
   (clrhash *defined-regions*)
   (cf:set-idle-policy compositor :timeout nil :blank nil)
   (cf:set-pointer-settings compositor nil)

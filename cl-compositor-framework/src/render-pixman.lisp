@@ -131,6 +131,10 @@ or context that would need closing."
 (defclass pixman-target (render-target)
   ((pointer :initarg :pointer :accessor target-pointer)
    (image :initarg :image :accessor target-image)
+   ;; A copy of the clip region, for the CPU mesh path: pixman keeps its own copy,
+   ;; but the mesh rasteriser walks pixels itself and needs the rectangles.
+   (clip :initform nil :accessor target-clip)
+   (clipped-p :initform nil :accessor target-clipped-p)
    ;; True only for a target that allocated its own pixels, so DESTROY-TARGET
    ;; knows whether freeing the pointer would free someone else's mapping.
    (owned-p :initarg :owned-p :initform nil :accessor target-owned-p))
@@ -548,9 +552,14 @@ encoder and a pixel comparison both expect."
   "Draw only inside REGION from now on; a NIL REGION removes the clip.
 
 pixman copies the region into the image, so the caller may free or reuse REGION
-as soon as this returns, which is what the scene's per-item clips rely on.
-Returns TARGET."
+as soon as this returns, which is what the scene's per-item clips rely on.  The
+target also keeps a Lisp copy for the CPU mesh rasteriser.  Returns TARGET."
   (%set-clip-region (target-image target) (region-pointer-or-nil region))
+  (if region
+      (let ((copy (or (target-clip target) (setf (target-clip target) (make-region)))))
+        (region-copy copy region)
+        (setf (target-clipped-p target) t))
+      (setf (target-clipped-p target) nil))
   target)
 
 (defmethod target-clear-clip ((target pixman-target))
@@ -558,6 +567,7 @@ Returns TARGET."
 
 Returns TARGET."
   (%set-clip-region (target-image target) (cffi:null-pointer))
+  (setf (target-clipped-p target) nil)
   target)
 
 (defmethod copy-target-region ((source pixman-target) (target pixman-target) region)
@@ -873,6 +883,229 @@ must survive them, which is exactly what the cursor needs."
                                  0 0 0 0 x y draw-width draw-height))
                t)
           (%image-unref image))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Mesh warp: a bitmap or a shadow bent over a grid of points
+;;; ---------------------------------------------------------------------------
+;;
+;; The reference renderer is the definition of correct for the warp, so the
+;; triangulation, the barycentric interpolation and the OVER blend are written
+;; out here in ordinary Lisp.  The target's clip is a region of rectangles the
+;; scene already chose, so each triangle is visited once per clip rectangle it
+;; touches; a pixel centre belongs to exactly one triangle of a shared edge by
+;; the top-left rule, which is what keeps a seam from being blended twice.
+
+(defun target-word-at (target x y)
+  "The premultiplied 0xAARRGGBB pixel at device X, Y of pixman TARGET."
+  (cffi:mem-aref (target-pointer target) :uint32
+                 (ash (+ (* y (target-stride target)) (* x 4)) -2)))
+
+(defun (setf target-word-at) (argb target x y)
+  "Write the premultiplied 0xAARRGGBB pixel ARGB at device X, Y of TARGET."
+  (setf (cffi:mem-aref (target-pointer target) :uint32
+                       (ash (+ (* y (target-stride target)) (* x 4)) -2))
+        argb))
+
+(defun blend-over-word (source destination)
+  "Premultiplied SOURCE composited OVER premultiplied DESTINATION, as one word."
+  (let ((sa (ldb (byte 8 24) source)))
+    (cond
+      ((zerop sa) destination)
+      ((>= sa 255) source)
+      (t
+       (let ((keep (- 255 sa)))
+         (flet ((channel (shift)
+                  (let ((s (ldb (byte 8 shift) source))
+                        (d (ldb (byte 8 shift) destination)))
+                    (min 255 (+ s (round (* d keep) 255))))))
+           (logior (ash (channel 24) 24)
+                   (ash (channel 16) 16)
+                   (ash (channel 8) 8)
+                   (channel 0))))))))
+
+(defun bitmap-octet-argb (octets width x y)
+  "The premultiplied 0xAARRGGBB word at pixel X, Y of OCTETS."
+  (let ((base (* 4 (+ (* y width) x))))
+    (logior (aref octets base)
+            (ash (aref octets (+ base 1)) 8)
+            (ash (aref octets (+ base 2)) 16)
+            (ash (aref octets (+ base 3)) 24))))
+
+(defun blend-argb-words (a b weight)
+  "The channel-wise blend of words A and B with B's WEIGHT in 0..1."
+  (when (<= weight 0d0) (return-from blend-argb-words a))
+  (when (>= weight 1d0) (return-from blend-argb-words b))
+  (let ((other (- 1d0 weight)))
+    (flet ((channel (shift)
+             (min 255 (round (+ (* (ldb (byte 8 shift) a) other)
+                                (* (ldb (byte 8 shift) b) weight))))))
+      (logior (ash (channel 24) 24)
+              (ash (channel 16) 16)
+              (ash (channel 8) 8)
+              (channel 0)))))
+
+(defun sample-bitmap-argb (octets width height sx sy filter)
+  "Sample OCTETS at source coordinate (SX, SY) in pixel-edge units.
+
+FILTER is :NEAREST or anything else for bilinear.  Coordinates are clamped to
+the bitmap's edge, so a mesh point on the boundary never samples past it."
+  (if (eq filter :nearest)
+      (let ((x (max 0 (min (1- width) (floor sx))))
+            (y (max 0 (min (1- height) (floor sy)))))
+        (bitmap-octet-argb octets width x y))
+      (let* ((tx (- (float sx 1d0) 0.5d0))
+             (ty (- (float sy 1d0) 0.5d0))
+             (x0 (floor tx)) (y0 (floor ty))
+             (fx (- tx x0)) (fy (- ty y0))
+             (cx0 (max 0 (min (1- width) x0)))
+             (cx1 (max 0 (min (1- width) (1+ x0))))
+             (cy0 (max 0 (min (1- height) y0)))
+             (cy1 (max 0 (min (1- height) (1+ y0)))))
+        (flet ((at (x y) (bitmap-octet-argb octets width x y)))
+          (let* ((top (blend-argb-words (at cx0 cy0) (at cx1 cy0) fx))
+                 (bottom (blend-argb-words (at cx0 cy1) (at cx1 cy1) fx)))
+            (blend-argb-words top bottom fy))))))
+
+(defun mesh-edge (ax ay bx by px py)
+  "The signed edge value of edge A->B at point P."
+  (- (* (- bx ax) (- py ay))
+     (* (- by ay) (- px ax))))
+
+(defun mesh-top-left-edge-p (ax ay bx by)
+  "Whether edge A->B is a top or left edge for the y-down top-left fill rule."
+  (let ((dx (- bx ax)) (dy (- by ay)))
+    (or (< dy 0d0) (and (= dy 0d0) (> dx 0d0)))))
+
+(defun mesh-edge-accepts-p (value top-left-p)
+  "Whether an edge VALUE includes a pixel centre, with the top-left rule."
+  (or (> value 1d-9)
+      (and (< value -1d-9) nil)
+      (and (<= (abs value) 1d-9) top-left-p)))
+
+(defun pixman-clip-rects (target)
+  "TARGET's clip as device rectangles, or one rectangle for the whole target."
+  (if (target-clipped-p target)
+      (loop for (x y width height) in (region-rectangles (target-clip target))
+            for x1 = (max 0 x)
+            for y1 = (max 0 y)
+            for x2 = (min (target-width target) (+ x width))
+            for y2 = (min (target-height target) (+ y height))
+            when (and (< x1 x2) (< y1 y2))
+              collect (list x1 y1 (- x2 x1) (- y2 y1)))
+      (list (list 0 0 (target-width target) (target-height target)))))
+
+(defun rasterize-mesh (target columns rows points pixel-function)
+  "Call PIXEL-FUNCTION for every device pixel covered by the mesh.
+
+COLUMNS and ROWS size the point grid; POINTS are (X Y U V) in device pixels and
+source coordinates.  PIXEL-FUNCTION receives (PX PY U V), with U and V
+interpolated in the triangle.  Clip rectangles and the target's edge bound the
+rasteriser, and the top-left rule assigns a shared edge to one triangle only."
+  (let ((point-vector (coerce points 'vector)))
+    (dolist (rect (pixman-clip-rects target))
+      (destructuring-bind (clip-x clip-y clip-w clip-h) rect
+        (let ((clip-x2 (+ clip-x clip-w)) (clip-y2 (+ clip-y clip-h)))
+          (dolist (triangle (cf.render:mesh-triangles columns rows))
+            (destructuring-bind (i0 i1 i2) triangle
+              (destructuring-bind (x0 y0 u0 v0) (aref point-vector i0)
+                (destructuring-bind (x1 y1 u1 v1) (aref point-vector i1)
+                  (destructuring-bind (x2 y2 u2 v2) (aref point-vector i2)
+                    (let* ((x0 (float x0 1d0)) (y0 (float y0 1d0))
+                           (x1 (float x1 1d0)) (y1 (float y1 1d0))
+                           (x2 (float x2 1d0)) (y2 (float y2 1d0)))
+                      (let ((area (mesh-edge x0 y0 x1 y1 x2 y2)))
+                        (when (< area 0d0)
+                          (rotatef x1 x2) (rotatef y1 y2)
+                          (rotatef u1 u2) (rotatef v1 v2)
+                          (setf area (- area)))
+                        (when (> area 1d-9)
+                          (let* ((min-x (max clip-x (floor (min x0 x1 x2))))
+                                 (max-x (min clip-x2 (ceiling (max x0 x1 x2))))
+                                 (min-y (max clip-y (floor (min y0 y1 y2))))
+                                 (max-y (min clip-y2 (ceiling (max y0 y1 y2))))
+                                 (tl0 (mesh-top-left-edge-p x1 y1 x2 y2))
+                                 (tl1 (mesh-top-left-edge-p x2 y2 x0 y0))
+                                 (tl2 (mesh-top-left-edge-p x0 y0 x1 y1)))
+                            (loop for py from min-y below max-y
+                                  for cy = (+ py 0.5d0)
+                                  do (loop for px from min-x below max-x
+                                           for cx = (+ px 0.5d0)
+                                           do (let ((w0 (mesh-edge x1 y1 x2 y2 cx cy))
+                                                    (w1 (mesh-edge x2 y2 x0 y0 cx cy))
+                                                    (w2 (mesh-edge x0 y0 x1 y1 cx cy)))
+                                                (when (and (mesh-edge-accepts-p w0 tl0)
+                                                           (mesh-edge-accepts-p w1 tl1)
+                                                           (mesh-edge-accepts-p w2 tl2))
+                                                  (funcall pixel-function
+                                                           px py
+                                                           (/ (+ (* w0 u0) (* w1 u1) (* w2 u2))
+                                                              area)
+                                                           (/ (+ (* w0 v0) (* w1 v1)
+                                                                 (* w2 v2))
+                                                              area))))))))))))))))))
+    target))
+
+(defun blend-mesh-pixel (target px py argb)
+  "Blend premultiplied ARGB over TARGET at device PX, PY."
+  (when (plusp (ldb (byte 8 24) argb))
+    (setf (target-word-at target px py)
+          (blend-over-word argb (target-word-at target px py))))
+  nil)
+
+(defmethod composite-bitmap-mesh ((target pixman-target) octets source-width
+                                  source-height columns rows points
+                                  &key (filter :nearest) (opacity 1.0))
+  "Draw OCTETS warped over the mesh by sampling it in each covered pixel.
+
+The triangle rasteriser is the CPU reference; FILTER chooses nearest or bilinear
+sampling and OPACITY scales each pixel before its OVER blend."
+  (when (and (plusp source-width) (plusp source-height)
+             (>= (length octets) (* 4 source-width source-height))
+             (>= columns 2) (>= rows 2))
+    (let ((opacity (float opacity 1d0)))
+      (when (plusp opacity)
+        (rasterize-mesh
+         target columns rows points
+         (lambda (px py u v)
+           (let* ((argb (sample-bitmap-argb octets source-width source-height
+                                            (* u source-width) (* v source-height)
+                                            filter))
+                  (scaled (scale-colour-opacity argb opacity)))
+             (blend-mesh-pixel target px py scaled)))))))
+  t)
+
+(defmethod fill-shadow-mesh ((target pixman-target) columns rows points
+                             width height radius blur argb &key (opacity 1.0))
+  "Draw a soft shadow through the mesh, sampling its rest-space coverage mask.
+
+WIDTH and HEIGHT are the footprint in device pixels, RADIUS and BLUR its shape
+parameters, and POINTS carry the deformed device position with the rest
+footprint coordinate as U and V.  The cached mask is the same arithmetic the
+unwarped shadow uses, so the soft edge and the mesh warp agree with the shader."
+  (when (and (plusp width) (plusp height) (>= columns 2) (>= rows 2)
+             (plusp (ldb (byte 8 24) (scale-colour-opacity argb opacity))))
+    (let* ((renderer (target-renderer target))
+           (key (list width height radius blur))
+           (table (renderer-shadow-masks renderer))
+           (mask (gethash key table)))
+      (unless mask
+        (when (>= (hash-table-count table) +rounded-mask-cache-size+)
+          (clrhash table))
+        (setf mask (make-shadow-mask width height radius blur)
+              (gethash key table) mask))
+      (let ((stride (mask-stride width))
+            (opacity (float opacity 1d0)))
+        (rasterize-mesh
+         target columns rows points
+         (lambda (px py u v)
+           (let* ((mx (max 0 (min (1- width) (floor (* u width)))))
+                  (my (max 0 (min (1- height) (floor (* v height)))))
+                  (coverage (/ (aref mask (+ (* my stride) mx)) 255d0)))
+             (when (plusp coverage)
+               (blend-mesh-pixel
+                target px py
+                (scale-colour-opacity argb (* opacity coverage))))))))))
+  target)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Effects: soft shadows and a blurred backdrop

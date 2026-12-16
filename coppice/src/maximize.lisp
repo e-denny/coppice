@@ -141,8 +141,12 @@ frame -- one already minimized, or one that has just mapped -- is refused with N
     (declare (ignore region))
     (when (and group frame)
       (let ((node (cf:surface-scene-node window))
-            (toplevel (window-toplevel window)))
-        (when node (setf (scene:node-visible-p node) nil))
+            (toplevel (window-toplevel window))
+            (rect (frame-visual-rect frame compositor)))
+        ;; The minimize transition keeps the node visible while it shrinks and
+        ;; fades; with animation off the node goes away at once, as before.
+        (unless (and rect (animate-window-minimize compositor window frame rect t))
+          (when node (setf (scene:node-visible-p node) nil)))
         (workspace-remove-window group window)
         (push window (workspace-minimized group))
         (when toplevel (srv:set-toplevel-minimized toplevel))
@@ -194,6 +198,10 @@ the screen.  Returns WINDOW, or NIL when it was not in GROUP's minimized list."
     (cf:focus-surface compositor (and (live-window-p window) window))
     (apply-layout compositor)
     (sync-decorations compositor)
+    (let ((rect (frame-visual-rect (workspace-frame-of group window) compositor)))
+      (when rect
+        (animate-window-minimize compositor window (workspace-frame-of group window)
+                                 rect nil)))
     (cf:request-frame compositor)
     window))
 
