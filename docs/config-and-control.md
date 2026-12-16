@@ -1321,8 +1321,8 @@ animating content rectangle, so a terminal's text does not stretch with the wind
 snap back when the animation ends (D253).  A client commit during the animation still
 refreshes its window-geometry clip, even though the animation owns the node's position, so
 a wider buffer is not left clipped to its old width when the motion settles (D254).  A
-pointer grab suppresses layout animation because the drag is the motion.  `:slide` for
-workspaces moves the old group out and the new one in by one region width; `:reveal` wipes the incoming group in over the outgoing one with
+pointer grab suppresses layout animation because the drag is the motion.  `:slide` for workspaces moves the old group out and the new
+one in by one region width; `:reveal` wipes the incoming group in over the outgoing one with
 a horizontal clip that follows the group order (left to right forward, right to left back),
 without blending the two pictures (D253).  Dim and blur stay active with animation off.
 
@@ -1357,7 +1357,9 @@ sheet returns to rest, `:damping` (1..100, default 6.5) how fast wobble decays,
 snaps back to rest.  The window's content is drawn as one snapshot warped over the
 deforming mesh, and the frame's shadow follows the same lattice field, so there are no
 tile seams and the shadow bends with the window; the live client node returns when it
-settles (D253).
+settles (D253).  The snapshot is kept directly above the frame's background and title on
+every motion, so a layout sync cannot re-place the opaque chrome over the dragged picture
+(D255).
 
 ```
 ./scripts/coppice.sh --check-config

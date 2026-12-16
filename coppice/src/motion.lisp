@@ -901,7 +901,9 @@ field, sampled bilinearly at each of its own grid points, so its soft edge
 bends with the window instead of staying a rigid rectangle behind it."
   (multiple-value-bind (content-x content-y content-w content-h)
       (physics-content-rect state)
-    (let* ((cols (physics-state-columns state))
+    (let* ((scene (cf:compositor-scene (physics-state-compositor state)))
+           (anchor (physics-state-client-node state))
+           (cols (physics-state-columns state))
            (rows (physics-state-rows state))
            (snapshot (physics-state-snapshot-node state))
            (points (make-array (* cols rows) :initial-element nil)))
@@ -918,7 +920,14 @@ bends with the window instead of staying a rigid rectangle behind it."
                                     (+ rest-y (physics-point-dy d))
                                     u v))))
       (when snapshot
-        (scene:set-node-position snapshot content-x content-y)
+        ;; Every drag motion runs a layout pass, which re-places the frame's
+        ;; decoration block directly below its client anchor; put the snapshot at
+        ;; that same anchor again so the opaque background and title stay beneath
+        ;; it instead of covering the dragged picture (D255).
+        (if (and scene anchor)
+            (scene:scene-place-node-below scene snapshot :below anchor
+                                          :x content-x :y content-y)
+            (scene:set-node-position snapshot content-x content-y))
         (setf (scene:node-mesh snapshot)
               (scene:make-mesh cols rows points)))
       (let ((shadow (physics-state-shadow-node state)))
@@ -970,7 +979,6 @@ RECT is the frame's rectangle at the press and X, Y the pointer in layout coordi
                 (when (and octets (plusp pixel-width) (plusp pixel-height))
                   (let* ((columns +physics-columns+)
                          (rows +physics-rows+)
-                         (scene (cf:compositor-scene compositor))
                          (points (make-array (* columns rows) :initial-element nil))
                          (deco (frame-decoration-nodes frame))
                          (shadow (and deco (frame-decoration-nodes-shadow deco)))
@@ -979,8 +987,6 @@ RECT is the frame's rectangle at the press and X, Y the pointer in layout coordi
                     (dotimes (i (* columns rows))
                       (setf (aref points i) (make-physics-point)))
                     (setf (scene:node-hit-test-p snapshot) nil)
-                    (scene:scene-place-node-below scene snapshot :below node
-                                                  :x cx :y cy)
                     (let* ((state (make-physics-state
                                    :compositor compositor
                                    :frame frame :group group :region region

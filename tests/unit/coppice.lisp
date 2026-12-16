@@ -6327,9 +6327,10 @@ the point of the fake is that nobody has to remember to pass anything."
                                                               :max-displacement-px 200.0
                                                               :settle-after-pause-s 0.25))")
         (multiple-value-bind (surface frame) (launch-a-floating-window compositor)
-          (declare (ignore frame))
           (let ((node (cf:surface-scene-node surface))
-                (root (scene:scene-root (cf:compositor-scene compositor))))
+                (root (scene:scene-root (cf:compositor-scene compositor)))
+                (background (coppice::frame-decoration-nodes-background
+                             (coppice::frame-decoration-nodes frame))))
             (cf:inject-key compositor "Super_L" :pressed)
             (cf:inject-pointer-motion compositor 400 300)
             (ok (eq t (cf:inject-pointer-button compositor :left :pressed))
@@ -6342,6 +6343,10 @@ the point of the fake is that nobody has to remember to pass anything."
                                             (scene:node-children root))))
               (ok (= 1 (length pictures))
                   "one snapshot node is drawn for the warped sheet")
+              (let ((children (scene:node-children root)))
+                (ok (> (position (first pictures) children)
+                       (position background children))
+                    "the snapshot stays above the frame's background after the drag motion"))
               (ok (scene:node-mesh (first pictures))
                   "the picture carries a mesh")
               (setf now (/ 1d0 60d0))
