@@ -797,7 +797,7 @@ Finishing rather than dropping it means the scene returns to a state that agrees
 the model even when a second command interrupted the motion; returns true when an
 animation was cancelled."
   (let ((animation (find key (compositor-animations compositor)
-                         :key #'animation-key :test #'eq)))
+                         :key #'animation-key :test #'equal)))
     (when animation
       (setf (compositor-animations compositor)
             (remove animation (compositor-animations compositor) :test #'eq))
@@ -824,9 +824,10 @@ animation was cancelled."
 (defun start-animation (compositor &key key duration easing curve update finish step)
   "Start an animation on COMPOSITOR and return it, or NIL when nothing moves.
 
-KEY is matched with EQ; an animation already in flight under the same key is finished
-first.  DURATION is in seconds and EASING (or CURVE) is anything
-RESOLVE-ANIMATION-CURVE accepts; a spring overrides DURATION with its own settle time.
+KEY is matched with EQUAL, because keys such as `(:LAYOUT-FRAME FRAME)` are built fresh
+at each call; an animation already in flight under the same key is finished first.
+DURATION is in seconds and EASING (or CURVE) is anything RESOLVE-ANIMATION-CURVE
+accepts; a spring overrides DURATION with its own settle time.
 UPDATE is called with eased progress starting immediately at zero and then on every
 tick, and FINISH is called once at the end.  With a zero duration UPDATE and FINISH run
 once immediately and no animation is left behind, so a configured zero costs no timer

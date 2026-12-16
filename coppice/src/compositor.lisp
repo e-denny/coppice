@@ -2159,13 +2159,18 @@ wears the active colours and, in a scrolling strip, the columns are laid out aro
     (when frame
       ;; An in-flight layout animation owns the frame's geometry; re-syncing it to
       ;; the layout's final rectangle on every client commit would jump the window
-      ;; for one refresh in the middle of the motion.
-      (unless (find-if (lambda (animation)
-                         (equal (slot-value animation 'key)
-                                (list :layout-frame frame)))
-                       (compositor-animations compositor))
-        (resync-frame-decoration frame)
-        (resync-window-position surface frame compositor))
+      ;; for one refresh in the middle of the motion.  The client's window-geometry
+      ;; clip is not part of that motion: the commit answering the resize configure
+      ;; carries the new geometry, and the node must follow it or the wider buffer is
+      ;; clipped to the old width for good after the animation ends (D254).
+      (if (find-if (lambda (animation)
+                     (equal (slot-value animation 'key)
+                            (list :layout-frame frame)))
+                   (compositor-animations compositor))
+          (sync-window-geometry-clip surface)
+          (progn
+            (resync-frame-decoration frame)
+            (resync-window-position surface frame compositor)))
       ;; The commit is the client's answer to the last configure, and it is the only
       ;; moment the two sizes can be compared.  A client that has not taken the size
       ;; is asked once more (RETRY-TOPLEVEL-SIZE says why, and what bounds it).

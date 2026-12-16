@@ -1266,7 +1266,7 @@ windows show each window's own chrome and border (D249).
 What is not in the slice: window buttons and their hit regions, side or bottom bars, dragging
 a tab out of a frame, and rich text in a title.
 
-### 5.8.1 Motion: curves, event tables, window transitions and drag physics (D251, D252, D253)
+### 5.8.1 Motion: curves, event tables, window transitions and drag physics (D251, D252, D253, D254)
 
 ```lisp
 (set-animations :enabled t                 ; master switch for every transition
@@ -1318,9 +1318,11 @@ Move and resize run on independent timelines, so a slow move can still resize qu
 While a size animates, the frame's chrome follows the animating rectangle, but the client's
 own pixels keep their native scale: its node rides the frame's origin and is clipped to the
 animating content rectangle, so a terminal's text does not stretch with the window and then
-snap back when the animation ends (D253).  A pointer grab suppresses layout animation
-because the drag is the motion.  `:slide` for workspaces moves the old group out and the new
-one in by one region width; `:reveal` wipes the incoming group in over the outgoing one with
+snap back when the animation ends (D253).  A client commit during the animation still
+refreshes its window-geometry clip, even though the animation owns the node's position, so
+a wider buffer is not left clipped to its old width when the motion settles (D254).  A
+pointer grab suppresses layout animation because the drag is the motion.  `:slide` for
+workspaces moves the old group out and the new one in by one region width; `:reveal` wipes the incoming group in over the outgoing one with
 a horizontal clip that follows the group order (left to right forward, right to left back),
 without blending the two pictures (D253).  Dim and blur stay active with animation off.
 

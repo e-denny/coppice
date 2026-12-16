@@ -528,6 +528,18 @@ its own window, and answering NIL leaves its whole buffer drawn."
          (geometry (and shell (srv:xdg-surface-window-geometry shell))))
     (and geometry (copy-list geometry))))
 
+(defun sync-window-geometry-clip (window)
+  "Put WINDOW's scene-node clip back to the geometry it declares, and return WINDOW.
+
+A client's window geometry is its own declaration and can change on any commit; it is
+separate from the node's position, which a layout animation owns until it settles.
+Calling this without placing the node keeps the visible window clipped to the right
+rectangle during a resize animation (D254).  A window with no node yet is left alone."
+  (let ((node (cf:surface-scene-node window)))
+    (when node
+      (setf (scene:buffer-node-clip node) (window-geometry-clip window))))
+  window)
+
 (defun place-client-node (window x y)
   "Put WINDOW's window geometry at X, Y, and return WINDOW.
 
@@ -541,7 +553,7 @@ to X, Y with its whole buffer drawn.  A window with no node yet is left alone."
     (when node
       (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
         (scene:set-node-position node (- x offset-x) (- y offset-y)))
-      (setf (scene:buffer-node-clip node) (window-geometry-clip window))))
+      (sync-window-geometry-clip window)))
   window)
 
 (defun place-window (window x y width height &key visible)

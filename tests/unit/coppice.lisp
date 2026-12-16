@@ -4831,7 +4831,7 @@ COPPICE:*CURSOR-THEME-DIRECTORIES*."
                   "the transition ends by hiding the old group")
               (ok (null (scene:node-clip-rect node2))
                   "and clears the reveal clip")
-              (ok (scene:node-visible-p node2))))))))
+              (ok (scene:node-visible-p node2)))))))))
 
 (deftest an-overview-opens-and-closes-with-animation
   (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
@@ -6062,6 +6062,108 @@ the point of the fake is that nobody has to remember to pass anything."
                 "and the clip is released when the animation settles")
             (ok (= 1d0 (scene:node-scale-x node1)))))))))
 
+(deftest cancelling-an-animation-matches-list-keys-by-value
+  ;; List keys such as `(:BORDER FRAME)` are built fresh at every call, so a cancel
+  ;; has to compare the key's contents rather than the cons itself.  Missing that leaves
+  ;; the old animation running beside its replacement, and its later finish restores a
+  ;; stale state over the new one (D254).
+  (with-coppice (compositor)
+    (let ((finished nil))
+      (let ((key (list :probe 7)))
+        (ok (coppice::start-animation compositor
+                                      :key key
+                                      :duration 1d0
+                                      :curve :linear
+                                      :update (lambda (progress) (declare (ignore progress)))
+                                      :finish (lambda () (setf finished t)))
+            "the animation starts")
+        (ok (coppice::cancel-animation compositor (copy-list key))
+          "a fresh equal key cancels it")
+        (ok finished "and its finish restores the scene")
+        (ok (null (coppice::compositor-animations compositor))
+            "with the animation removed from the clock")))))
+
+(deftest a-client-commit-during-a-resize-animation-refreshes-its-geometry-clip
+  ;; A layout animation owns the client's visual position and clip, so ON-SURFACE-COMMIT
+  ;; skips the position resync.  The client's window-geometry clip is a different
+  ;; thing: it changes with the buffer the client commits in answer to the resize
+  ;; configure.  Left stale, the new wider buffer is clipped to the old width forever --
+  ;; a stack terminal that got wider showed its old width with frame background beside
+  ;; it (D254).
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (multiple-value-bind (surface node toplevel shell)
+            (fake-window compositor :width 400 :height 300 :title "one")
+          (declare (ignore node toplevel))
+          (fake-window compositor :width 400 :height 300 :title "two")
+          (setf (srv:xdg-surface-window-geometry shell) (list 0 0 400 300))
+          (apply-rule-config compositor
+                             "(set-animations :windows-move '(:enabled nil)
+                                             :windows-resize '(:duration 0.2 :curve :linear))")
+          (let ((group (coppice:current-workspace compositor)))
+            (coppice:apply-layout compositor)
+            (setf (coppice:workspace-layout-setting group :master-ratio) 0.35d0)
+            (coppice:apply-layout compositor)
+            (let* ((frame (coppice:window-frame surface compositor))
+                   (rect (rest (find frame
+                                     (coppice:workspace-frame-rects group 0 0 800 600)
+                                     :key #'first :test #'eq))))
+              (destructuring-bind (frame-x frame-y frame-width frame-height) rect
+                (multiple-value-bind (content-x content-y new-width new-height)
+                    (coppice:frame-content-rect
+                     (coppice::frame-drawing-decoration frame)
+                     frame-x frame-y frame-width frame-height)
+                  (declare (ignore content-x content-y))
+                  (ok (not (= new-width 400))
+                      "the layout gave the frame a new content width")
+                  ;; The client answers the configure with a buffer of its new slot.
+                  (setf (srv:surface-current-buffer surface)
+                        (make-mapped-buffer new-width new-height)
+                        (srv:xdg-surface-window-geometry shell)
+                        (list 0 0 new-width new-height))
+                  (cf:on-surface-commit compositor surface)
+                  (ok (equal (list 0 0 new-width new-height)
+                             (scene:buffer-node-clip (cf:surface-scene-node surface)))
+                      "the geometry clip follows the client's new window geometry")
+                  (setf now 0.3d0)
+                  (coppice::tick-animations compositor :now now)
+                  (ok (null (scene:node-clip-rect (cf:surface-scene-node surface)))
+                      "and the animation releases its own clip when it settles"))))))))))
+
+(deftest a-new-layout-animation-cancels-the-one-it-replaces
+  ;; Two layout changes inside one transition's settle time must not leave both
+  ;; timelines running: the old one ends earlier, and the second would restore a clip
+  ;; it captured while the first was still painting (D254).
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (multiple-value-bind (first node1) (fake-window compositor :title "one")
+          (declare (ignore first))
+          (fake-window compositor :title "two")
+          (apply-rule-config compositor
+                             "(set-animations :windows-move '(:enabled nil)
+                                             :windows-resize '(:duration 0.2 :curve :linear))")
+          (let* ((group (coppice:current-workspace compositor))
+                 (frame (coppice:window-frame first compositor)))
+            (setf (coppice:workspace-layout-setting group :master-ratio) 0.35d0)
+            (coppice:apply-layout compositor)
+            (setf now 0.1d0)
+            (coppice::tick-animations compositor :now now)
+            (setf (coppice:workspace-layout-setting group :master-ratio) 0.45d0)
+            (coppice:apply-layout compositor)
+            (ok (= 1 (count-if (lambda (animation)
+                                 (equal (coppice::animation-key animation)
+                                        (list :layout-frame frame)))
+                               (coppice::compositor-animations compositor)))
+                "the second layout change replaces the frame's animation")
+            (setf now 0.25d0)
+            (coppice::tick-animations compositor :now now)
+            (setf now 0.4d0)
+            (coppice::tick-animations compositor :now now)
+            (ok (null (scene:node-clip-rect node1))
+                "the client's clip is released once the last animation settles")))))))
+
 (deftest unfocused-windows-are-shaded-and-focus-fades-the-shade
   (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
     (let ((now 0d0))
@@ -6250,7 +6352,7 @@ the point of the fake is that nobody has to remember to pass anything."
                               (or (not (= 0 (first point)))
                                   (not (= 0 (second point))))))
                           '(0 1 2 3))
-                    "the lattice deformation moves mesh points off their rest grid"))))
+                    "the lattice deformation moves mesh points off their rest grid")))
             (cf:inject-pointer-button compositor :left :released)
             (cf:inject-key compositor "Super_L" :released)
             (ok (null (cf:compositor-grab compositor)) "the release ends the drag")
@@ -6267,3 +6369,4 @@ the point of the fake is that nobody has to remember to pass anything."
                                        (typep child 'scene:snapshot-node))
                                      (scene:node-children root)))
                 "with the snapshot tiles removed")))))))
+
