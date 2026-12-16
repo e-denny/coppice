@@ -141,7 +141,12 @@ around it belongs to the client's decoration and not to the window."))
    ;; A backdrop blur radius in layout pixels: before the rectangle is filled, the
    ;; pixels already drawn under its shape are blurred.  Zero leaves the backdrop
    ;; sharp, which is the default and costs a renderer with no blur path nothing.
-   (blur :initarg :blur :initform 0 :accessor rect-node-blur))
+   (blur :initarg :blur :initform 0 :accessor rect-node-blur)
+   ;; A mesh, when set, bends the shape over its grid the same way a snapshot's
+   ;; mesh bends its pixels.  Drag physics gives a frame's background and border
+   ;; the client's lattice so the chrome deforms with the window it surrounds
+   ;; (D256).
+   (mesh :initarg :mesh :initform nil :accessor node-mesh))
   (:documentation
    "A solid rectangle in premultiplied 0xAARRGGBB: backgrounds, borders, and
 letterboxing when an output's aspect ratio and a fullscreen client's differ.
@@ -150,7 +155,8 @@ RADIUS rounds the corners and THICKNESS turns the node into that shape's outline
 rather than its fill, so a background is a rounded rectangle and a border is the same
 rectangle stroked: four rectangles cannot round a corner.  BLUR, when positive, makes
 the renderer blur whatever is already under the shape before filling it, which is the
-frosted backdrop a translucent frame asks for."))
+frosted backdrop a translucent frame asks for.  MESH bends the shape with a deforming
+window; its UVs are the shape's rest-space coordinates."))
 
 (defclass shadow-node (scene-node)
   ((width :initarg :width :initform 0 :accessor node-width)
@@ -231,7 +237,10 @@ a single answer -- it shows the window as it looked when the picture was taken
    ;; would be a bitmap allocation per frame per row
    ;; (docs/memory-and-rendering.md §11).
    (cache-key :initform nil :accessor text-node-cache-key)
-   (cache :initform nil :accessor text-node-cache))
+   (cache :initform nil :accessor text-node-cache)
+   ;; A mesh, when set, bends the shaped raster with the frame whose chrome the
+   ;; text belongs to, as a frame's title and tabs do during drag physics (D256).
+   (mesh :initarg :mesh :initform nil :accessor node-mesh))
   (:documentation
    "A string, measured in layout pixels and drawn at the output's scale.
 
@@ -960,7 +969,8 @@ treats it as \"no surface takes this input\" rather than as a window."
   ;; The node's own clip rectangle in output-layout coordinates resolved to device
   ;; pixels by APPLY-NODE-CLIPS-TO-ITEMS, or NIL.  A reveal transition moves it.
   user-clip
-  ;; A MESH struct for a bitmap or shadow bent over a grid, or NIL for the flat path.
+  ;; A MESH struct for a bitmap, rectangle, text raster or shadow bent over a
+  ;; grid, or NIL for the flat path.
   mesh
   (cursor-p nil)
   ;; The region this item is drawn through; NIL means unclipped.
@@ -1520,24 +1530,42 @@ a window on another workspace is exactly what an overlay is for."
                 (x0 (scale-coordinate x scale))
                 (y0 (scale-coordinate y scale))
                 (w (max 1 (round (* (scale-length (node-width node) scale) node-sx))))
-                (h (max 1 (round (* (scale-length (node-height node) scale) node-sy)))))
-           (push (%make-draw-item
-                  :node node
-                  :kind :rect
-                  :x x0 :y y0 :width w :height h
-                  :colour colour :radius radius :thickness thickness :blur blur
-                  :opacity effective-opacity
-                  ;; A rectangle with a translucent colour hides nothing; an
-                  ;; opaque one hides everything under it.  A rounded one, a
-                  ;; stroked one, a blurred one and a faded one leave their
-                  ;; corners, their interior or their backdrop showing, so they
-                  ;; hide only what they actually paint opaquely.
-                  :opaque (when (and (= 255 (ldb (byte 8 24) colour))
-                                     (zerop radius) (zerop thickness) (zerop blur)
-                                     (>= effective-opacity 1))
-                            (list (list x0 y0 w h)))
-                  :cursor-p nil)
-                 items)))
+                (h (max 1 (round (* (scale-length (node-height node) scale) node-sy))))
+                (mesh (node-mesh node)))
+           (if mesh
+               ;; A warped shape is not a rectangle any more: its bounds include
+               ;; the lattice displacement, and its opaque region cannot be used
+               ;; for occlusion culling.
+               (let* ((transformed (transform-node-mesh mesh x y scale node-sx node-sy)))
+                 (multiple-value-bind (bx by bw bh)
+                     (render:mesh-bounds (mesh-points transformed))
+                   (push (%make-draw-item
+                          :node node
+                          :kind :rect
+                          :x bx :y by :width bw :height bh
+                          :source-width w :source-height h
+                          :colour colour :radius radius :thickness thickness :blur blur
+                          :opacity effective-opacity
+                          :mesh transformed
+                          :cursor-p nil)
+                         items)))
+               (push (%make-draw-item
+                      :node node
+                      :kind :rect
+                      :x x0 :y y0 :width w :height h
+                      :colour colour :radius radius :thickness thickness :blur blur
+                      :opacity effective-opacity
+                      ;; A rectangle with a translucent colour hides nothing; an
+                      ;; opaque one hides everything under it.  A rounded one, a
+                      ;; stroked one, a blurred one and a faded one leave their
+                      ;; corners, their interior or their backdrop showing, so they
+                      ;; hide only what they actually paint opaquely.
+                      :opaque (when (and (= 255 (ldb (byte 8 24) colour))
+                                         (zerop radius) (zerop thickness) (zerop blur)
+                                         (>= effective-opacity 1))
+                                (list (list x0 y0 w h)))
+                      :cursor-p nil)
+                     items))))
         ((shadow-node-p node)
          (let* ((blur (scale-radius (shadow-node-blur node) scale))
                 (radius (scale-radius (shadow-node-radius node) scale))
@@ -1593,22 +1621,42 @@ a window on another workspace is exactly what an overlay is for."
          (multiple-value-bind (octets width height raster-scale)
              (text-node-raster node scale)
            (when (and (plusp width) (plusp height))
-             (let* ((drawn-width (max 1 (round (* width (/ scale raster-scale) node-sx))))
-                    (drawn-height (max 1 (round (* height (/ scale raster-scale) node-sy)))))
-               (push (%make-draw-item :node node
-                                      :kind :image
-                                      :x (scale-coordinate x scale)
-                                      :y (scale-coordinate y scale)
-                                      :width drawn-width :height drawn-height
-                                      :octets octets
-                                      :source-width width
-                                      :source-height height
-                                      :filter (if (= raster-scale scale)
-                                                  :nearest
-                                                  (scale-filter scale))
-                                      :opacity effective-opacity
-                                      :cursor-p nil)
-                     items))))))))
+             (let* ((filter (if (= raster-scale scale)
+                                :nearest
+                                (scale-filter scale)))
+                    (mesh (node-mesh node)))
+               (if mesh
+                   (let* ((transformed (transform-node-mesh mesh x y scale
+                                                            node-sx node-sy)))
+                     (multiple-value-bind (bx by bw bh)
+                         (render:mesh-bounds (mesh-points transformed))
+                       (push (%make-draw-item :node node
+                                              :kind :image
+                                              :x bx :y by :width bw :height bh
+                                              :octets octets
+                                              :source-width width
+                                              :source-height height
+                                              :filter filter
+                                              :opacity effective-opacity
+                                              :mesh transformed
+                                              :cursor-p nil)
+                             items)))
+                   (let* ((drawn-width (max 1 (round (* width (/ scale raster-scale)
+                                                        node-sx))))
+                          (drawn-height (max 1 (round (* height (/ scale raster-scale)
+                                                         node-sy)))))
+                     (push (%make-draw-item :node node
+                                            :kind :image
+                                            :x (scale-coordinate x scale)
+                                            :y (scale-coordinate y scale)
+                                            :width drawn-width :height drawn-height
+                                            :octets octets
+                                            :source-width width
+                                            :source-height height
+                                            :filter filter
+                                            :opacity effective-opacity
+                                            :cursor-p nil)
+                           items))))))))))
   (when apply-node-clips
     (apply-node-clips-to-items items scale))
   items)
@@ -1964,33 +2012,42 @@ returns."
                                   :filter (draw-item-filter item)
                                   :opacity opacity))
         (:rect
-         (when (plusp (draw-item-blur item))
-           (render:blur-backdrop target
-                                 (draw-item-x item) (draw-item-y item)
-                                 (draw-item-width item) (draw-item-height item)
-                                 (draw-item-radius item)
-                                 (draw-item-blur item)))
-         (cond
-           ((plusp (draw-item-thickness item))
-            (render:stroke-rounded-rect target
-                                        (draw-item-x item) (draw-item-y item)
-                                        (draw-item-width item) (draw-item-height item)
-                                        (draw-item-radius item)
-                                        (draw-item-thickness item)
-                                        (draw-item-colour item)
-                                        :opacity opacity))
-           ((plusp (draw-item-radius item))
-            (render:fill-rounded-rect target
-                                      (draw-item-x item) (draw-item-y item)
-                                      (draw-item-width item) (draw-item-height item)
-                                      (draw-item-radius item)
-                                      (draw-item-colour item)
-                                      :opacity opacity))
-           (t
-            (render:fill-rect target (draw-item-x item) (draw-item-y item)
-                              (draw-item-width item) (draw-item-height item)
-                              (draw-item-colour item)
-                              :opacity opacity))))
+         (let ((mesh (draw-item-mesh item)))
+           (when (plusp (draw-item-blur item))
+             (render:blur-backdrop target
+                                   (draw-item-x item) (draw-item-y item)
+                                   (draw-item-width item) (draw-item-height item)
+                                   (draw-item-radius item)
+                                   (draw-item-blur item)))
+           (if mesh
+               (render:fill-rounded-rect-mesh
+                target
+                (mesh-columns mesh) (mesh-rows mesh) (mesh-points mesh)
+                (draw-item-source-width item) (draw-item-source-height item)
+                (draw-item-radius item) (draw-item-thickness item)
+                (draw-item-colour item)
+                :opacity opacity)
+               (cond
+                 ((plusp (draw-item-thickness item))
+                  (render:stroke-rounded-rect target
+                                              (draw-item-x item) (draw-item-y item)
+                                              (draw-item-width item) (draw-item-height item)
+                                              (draw-item-radius item)
+                                              (draw-item-thickness item)
+                                              (draw-item-colour item)
+                                              :opacity opacity))
+                 ((plusp (draw-item-radius item))
+                  (render:fill-rounded-rect target
+                                            (draw-item-x item) (draw-item-y item)
+                                            (draw-item-width item) (draw-item-height item)
+                                            (draw-item-radius item)
+                                            (draw-item-colour item)
+                                            :opacity opacity))
+                 (t
+                  (render:fill-rect target (draw-item-x item) (draw-item-y item)
+                                    (draw-item-width item) (draw-item-height item)
+                                    (draw-item-colour item)
+                                    :opacity opacity))))))
         (:shadow
          (let ((mesh (draw-item-mesh item)))
            (if mesh

@@ -1303,6 +1303,38 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
       (render:destroy-target rest-target)
       (render:destroy-target shear-target))))
 
+(deftest a-rounded-rect-mesh-warps-a-shape-over-its-grid
+  (let ((flat (render:make-target 64 64))
+        (moved (render:make-target 64 64))
+        (border (render:make-target 64 64))
+        (points (vector '(8 8 0 0) '(40 8 1 0) '(8 40 0 1) '(40 40 1 1))))
+    (unwind-protect
+         (progn
+           (render:fill-target flat #xFF000000)
+           (render:fill-target moved #xFF000000)
+           (render:fill-target border #xFF000000)
+           (render:fill-rounded-rect flat 8 8 32 32 4 #xFF00FF00)
+           (render:fill-rounded-rect-mesh flat 2 2 points 32 32 4 0 #xFF00FF00)
+           (ok (= #xFF00FF00 (render:target-pixel flat 24 24))
+               "at rest the mesh fills the rounded rectangle")
+           (ok (= #xFF000000 (render:target-pixel flat 8 8))
+               "and leaves its rounded corner background")
+           (let ((translated (vector '(28 18 0 0) '(60 18 1 0)
+                                     '(28 50 0 1) '(60 50 1 1))))
+             (render:fill-rounded-rect-mesh moved 2 2 translated 32 32 4 0 #xFF00FF00)
+             (ok (= #xFF00FF00 (render:target-pixel moved 44 34))
+                 "the deformed mesh moves the rectangle with its lattice")
+             (ok (= #xFF000000 (render:target-pixel moved 24 24))
+                 "leaving the old place background"))
+           (render:fill-rounded-rect-mesh border 2 2 points 32 32 0 2 #xFF00FF00)
+           (ok (= #xFF00FF00 (render:target-pixel border 8 24))
+               "a mesh stroke keeps its border band on the edge")
+           (ok (= #xFF000000 (render:target-pixel border 24 24))
+               "and leaves the interior unfilled"))
+      (render:destroy-target flat)
+      (render:destroy-target moved)
+      (render:destroy-target border))))
+
 (deftest a-shadow-mesh-bends-its-footprint-and-falloff
   (let ((flat (render:make-target 64 64))
         (moved (render:make-target 64 64))

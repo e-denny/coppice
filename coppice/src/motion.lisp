@@ -798,18 +798,20 @@ because the frame's chrome stays with the tabs."
             (:constructor make-physics-state (&key compositor frame group region
                                                    target-rect columns rows points
                                                    snapshot-node shadow-node
-                                                   shadow-original-mesh client-node insets
+                                                   shadow-original-mesh
+                                                   chrome-original-meshes
+                                                   client-node insets
                                                    pin-index last-time last-pointer-x
                                                    last-pointer-y pointer-x pointer-y
                                                    released-p original-visible
                                                    stiffness damping coupling
                                                    pointer-response max-displacement
                                                    settle-after-pause)))
-  "The lattice, warped snapshot and shadow of one physics drag."
+  "The lattice, warped snapshot, shadow and chrome of one physics drag."
   compositor frame group region target-rect columns rows points snapshot-node shadow-node
-  shadow-original-mesh client-node insets pin-index last-time last-pointer-x
-  last-pointer-y pointer-x pointer-y released-p original-visible stiffness damping
-  coupling pointer-response max-displacement settle-after-pause)
+  shadow-original-mesh chrome-original-meshes client-node insets pin-index last-time
+  last-pointer-x last-pointer-y pointer-x pointer-y released-p original-visible
+  stiffness damping coupling pointer-response max-displacement settle-after-pause)
 
 (defun grid-rest-point (state column row)
   "The rest position of lattice point (COLUMN, ROW) in output layout coordinates."
@@ -892,13 +894,49 @@ follows the nearest edge point instead of falling off the sheet."
               (* (- 1d0 fu) fv (physics-point-dy p01))
               (* fu fv (physics-point-dy p11)))))))))
 
+(defun physics-update-chrome-meshes (state content-x content-y)
+  "Bend STATE's frame chrome with the same lattice field as its client and shadow.
+
+Every decoration node gets a mesh over its own local rest rectangle, with
+displacement sampled at the node's position relative to the content rectangle
+(clamped outside it by PHYSICS-DISPLACEMENT-AT).  Background, border, title,
+tabs, highlight and shade therefore travel with the client's edges instead of
+staying a rigid box around a deforming picture (D256)."
+  (let ((cols (physics-state-columns state))
+        (rows (physics-state-rows state)))
+    (dolist (entry (physics-state-chrome-original-meshes state))
+      (let* ((node (car entry))
+             (width (scene:node-width node))
+             (height (scene:node-height node)))
+        (if (and (plusp width) (plusp height))
+            (let ((points (make-array (* cols rows) :initial-element nil))
+                  (node-x (scene:node-x node))
+                  (node-y (scene:node-y node)))
+              (loop for row below rows
+                    for v = (/ (float row 1d0) (max 1 (1- rows)))
+                    do (loop for col below cols
+                             for u = (/ (float col 1d0) (max 1 (1- cols)))
+                             for index = (+ (* row cols) col)
+                             for rest-x = (* u width)
+                             for rest-y = (* v height)
+                             do (multiple-value-bind (dx dy)
+                                    (physics-displacement-at
+                                     state
+                                     (- (+ node-x rest-x) content-x)
+                                     (- (+ node-y rest-y) content-y))
+                                  (setf (aref points index)
+                                        (list (+ rest-x dx) (+ rest-y dy) u v)))))
+              (setf (scene:node-mesh node) (scene:make-mesh cols rows points)))
+            (setf (scene:node-mesh node) nil))))))
+
 (defun physics-update-mesh (state)
-  "Place STATE's warped content snapshot and shadow from the lattice.
+  "Place STATE's warped content snapshot, shadow and frame chrome from the lattice.
 
 The snapshot is one mesh over the whole picture, so adjacent cells share their
-lattice points and there is no tile seam.  The shadow uses the same lattice
-field, sampled bilinearly at each of its own grid points, so its soft edge
-bends with the window instead of staying a rigid rectangle behind it."
+lattice points and there is no tile seam.  The shadow and the frame's chrome use
+the same lattice field, sampled bilinearly at each of their own grid points, so
+the soft edge and the frame bend with the window instead of staying a rigid
+rectangle behind and around it."
   (multiple-value-bind (content-x content-y content-w content-h)
       (physics-content-rect state)
     (let* ((scene (cf:compositor-scene (physics-state-compositor state)))
@@ -955,7 +993,8 @@ bends with the window instead of staying a rigid rectangle behind it."
                                     (setf (aref shadow-mesh-points index)
                                           (list (+ rest-x dx) (+ rest-y dy) u v))))
                 (setf (scene:node-mesh shadow)
-                      (scene:make-mesh cols rows shadow-mesh-points)))))))))))
+                      (scene:make-mesh cols rows shadow-mesh-points))))))))
+      (physics-update-chrome-meshes state content-x content-y))))
 
 (defun drag-physics-state (compositor frame group region rect x y)
   "Build an elastic-sheet state for FRAME, or NIL when physics is off or no picture.
@@ -982,6 +1021,10 @@ RECT is the frame's rectangle at the press and X, Y the pointer in layout coordi
                          (points (make-array (* columns rows) :initial-element nil))
                          (deco (frame-decoration-nodes frame))
                          (shadow (and deco (frame-decoration-nodes-shadow deco)))
+                         (chrome-nodes (remove-if
+                                        (lambda (node)
+                                          (or (null node) (eq node shadow)))
+                                        (frame-decoration-node-list frame)))
                          (snapshot (scene:make-snapshot-node octets pixel-width
                                                              pixel-height cw ch)))
                     (dotimes (i (* columns rows))
@@ -996,6 +1039,11 @@ RECT is the frame's rectangle at the press and X, Y the pointer in layout coordi
                                    :snapshot-node snapshot
                                    :shadow-node shadow
                                    :shadow-original-mesh (and shadow (scene:node-mesh shadow))
+                                   :chrome-original-meshes
+                                   (mapcar (lambda (chrome-node)
+                                             (cons chrome-node
+                                                   (scene:node-mesh chrome-node)))
+                                           chrome-nodes)
                                    :client-node node
                                    :insets (multiple-value-list
                                             (frame-content-insets decoration))
@@ -1195,12 +1243,14 @@ the motion, weighted so the pinned point stays put and the far corners trail mos
     (setf (physics-state-released-p state) t)))
 
 (defun physics-cleanup (state)
-  "Remove STATE's warped snapshot, restore the shadow and show the live client again."
+  "Remove STATE's warped snapshot, restore the shadow and chrome, and show the live client again."
   (when state
     (let ((compositor (physics-state-compositor state))
           (node (physics-state-client-node state))
           (snapshot (physics-state-snapshot-node state))
           (shadow (physics-state-shadow-node state)))
+      (dolist (entry (physics-state-chrome-original-meshes state))
+        (setf (scene:node-mesh (car entry)) (cdr entry)))
       (when snapshot
         (scene:scene-remove-node snapshot)
         (setf (physics-state-snapshot-node state) nil))

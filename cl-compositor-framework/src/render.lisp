@@ -1045,6 +1045,30 @@ the best a renderer with no mesh path can do without refusing the picture.")
                              :x x :y y :dest-width width :dest-height height
                              :filter filter :opacity opacity)))))
 
+(defgeneric fill-rounded-rect-mesh (target columns rows points width height
+                                   radius thickness argb &key opacity)
+  (:documentation
+   "Draw a rounded rectangle or its border band through the COLUMNS x ROWS mesh POINTS.
+
+WIDTH and HEIGHT are the undeformed shape's device size, RADIUS its corner radius and
+THICKNESS zero for a filled shape or the band's width for a border; ARGB is the
+premultiplied colour and OPACITY scales it as for FILL-RECT.  POINTS are row-major,
+one (X Y U V) per point: X and Y are destination device pixels and U and V are the
+point's rest position across the shape from 0 to 1, so the same rounded coverage a
+flat shape computes is sampled while the lattice bends it.  The target's clip bounds
+the draw.  The default method draws the unwarped bounding box through
+STROKE-ROUNDED-RECT or FILL-ROUNDED-RECT, the best a renderer with no mesh path can
+do without refusing the shape.")
+  (:method (target columns rows points width height radius thickness argb
+            &key (opacity 1.0))
+    (declare (ignore columns rows))
+    (multiple-value-bind (x y box-width box-height) (mesh-bounds points)
+      (if (plusp thickness)
+          (stroke-rounded-rect target x y box-width box-height radius thickness argb
+                               :opacity opacity)
+          (fill-rounded-rect target x y box-width box-height radius argb
+                             :opacity opacity)))))
+
 (defgeneric fill-shadow-mesh (target columns rows points width height radius blur argb
                              &key opacity)
   (:documentation

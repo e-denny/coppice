@@ -1355,11 +1355,11 @@ sheet returns to rest, `:damping` (1..100, default 6.5) how fast wobble decays,
 `:max-displacement-px` (1..4000, default 200) the excursion cap, and
 `:settle-after-pause-s` (0.1..5, default 0.25) the rendering pause after which the sheet
 snaps back to rest.  The window's content is drawn as one snapshot warped over the
-deforming mesh, and the frame's shadow follows the same lattice field, so there are no
-tile seams and the shadow bends with the window; the live client node returns when it
-settles (D253).  The snapshot is kept directly above the frame's background and title on
-every motion, so a layout sync cannot re-place the opaque chrome over the dragged picture
-(D255).
+deforming mesh, and the frame's shadow, background, border, title, tabs, highlight and
+shade follow the same lattice field, so there are no tile seams and the whole frame bends
+with the client; the live client node returns when it settles (D253, D256).  The snapshot
+is kept directly above the frame's background and title on every motion, so a layout sync
+cannot re-place the opaque chrome over the dragged picture (D255).
 
 ```
 ./scripts/coppice.sh --check-config

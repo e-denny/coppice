@@ -2237,6 +2237,40 @@ same uniforms COMPOSITE-BITMAP sets."
         (%gl-disable +gl-blend+))))
   t)
 
+(defmethod fill-rounded-rect-mesh ((target gles2-target) columns rows points
+                                   width height radius thickness argb
+                                   &key (opacity 1.0))
+  "Draw a rounded rectangle or border band through the mesh with the rounded shader.
+
+The shader evaluates its signed distance from the interpolated rest-space position,
+which draw-mesh-triangles feeds as U*WIDTH and V*HEIGHT, so the edge follows the
+deforming lattice exactly as the reference renderer's mask does."
+  (when (and (plusp width) (plusp height) (>= columns 2) (>= rows 2)
+             (plusp (ldb (byte 8 24) (scale-colour-opacity argb opacity))))
+    (bind-target target)
+    (let* ((renderer (target-renderer target))
+           (program (renderer-rounded-program renderer)))
+      (%gl-use-program (program-id program))
+      (multiple-value-bind (red green blue alpha) (premultiplied-components argb)
+        (%gl-uniform-4f (program-colour program) red green blue alpha))
+      (%gl-uniform-2f (program-size program) (coerce width 'single-float)
+                      (coerce height 'single-float))
+      (%gl-uniform-1f (program-radius program) (coerce radius 'single-float))
+      (%gl-uniform-1f (program-thickness program) (coerce thickness 'single-float))
+      (when (>= (program-opacity program) 0)
+        (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
+      (%gl-enable +gl-blend+)
+      (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)
+      (unwind-protect
+           (call-with-clip
+            target
+            (lambda ()
+              (draw-mesh-triangles
+               program target columns rows points
+               (lambda (u v) (values (* u width) (* v height))))))
+        (%gl-disable +gl-blend+))))
+  target)
+
 (defmethod fill-shadow-mesh ((target gles2-target) columns rows points
                              width height radius blur argb &key (opacity 1.0))
   "Draw a soft shadow through the mesh with the shadow program's SDF.

@@ -72,6 +72,7 @@ a difference between two frames of one scene is a renderer's own bug.")
    #:fill-target
    #:fill-rect
    #:fill-rounded-rect
+   #:fill-rounded-rect-mesh
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap
@@ -166,6 +167,7 @@ a difference between two frames of one scene is a renderer's own bug.")
                 #:fill-target
                 #:fill-rect
                 #:fill-rounded-rect
+                #:fill-rounded-rect-mesh
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
@@ -250,6 +252,7 @@ picture is shown at.")
                 #:fill-target
                 #:fill-rect
                 #:fill-rounded-rect
+                #:fill-rounded-rect-mesh
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
@@ -680,6 +683,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:draw-item-source-width
    #:draw-item-source-height
    #:draw-item-cursor-p
+   #:draw-item-mesh
    ;; The content damage a client reported for this frame's item, in device pixels
    #:draw-item-damage
    ;; Nodes
@@ -2219,6 +2223,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:fill-target
                 #:fill-rect
                 #:fill-rounded-rect
+                #:fill-rounded-rect-mesh
                 #:stroke-rounded-rect
                 #:composite-buffer
                 #:composite-bitmap
@@ -2530,6 +2535,7 @@ defines it.")
    #:fill-target
    #:fill-rect
    #:fill-rounded-rect
+   #:fill-rounded-rect-mesh
    #:stroke-rounded-rect
    #:composite-buffer
    #:composite-bitmap

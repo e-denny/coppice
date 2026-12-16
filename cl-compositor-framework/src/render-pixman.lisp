@@ -1074,6 +1074,32 @@ sampling and OPACITY scales each pixel before its OVER blend."
              (blend-mesh-pixel target px py scaled)))))))
   t)
 
+(defmethod fill-rounded-rect-mesh ((target pixman-target) columns rows points
+                                   width height radius thickness argb
+                                   &key (opacity 1.0))
+  "Draw a rounded rectangle or border band through the mesh by sampling its coverage mask.
+
+WIDTH and HEIGHT are the shape's rest device size, RADIUS its corner radius and
+THICKNESS zero for a fill or the band width for a border.  POINTS carry deformed
+device positions with rest-space U and V, so the cached mask is sampled in rest
+coordinates and its edge bends with the shape, matching the GLES2 rounded shader."
+  (when (and (plusp width) (plusp height) (>= columns 2) (>= rows 2)
+             (plusp (ldb (byte 8 24) (scale-colour-opacity argb opacity))))
+    (let* ((mask (rounded-mask (target-renderer target) width height radius thickness))
+           (stride (mask-stride width))
+           (opacity (float opacity 1d0)))
+      (rasterize-mesh
+       target columns rows points
+       (lambda (px py u v)
+         (let* ((mx (max 0 (min (1- width) (floor (* u width)))))
+                (my (max 0 (min (1- height) (floor (* v height)))))
+                (coverage (/ (aref mask (+ (* my stride) mx)) 255d0)))
+           (when (plusp coverage)
+             (blend-mesh-pixel
+              target px py
+              (scale-colour-opacity argb (* opacity coverage)))))))))
+  target)
+
 (defmethod fill-shadow-mesh ((target pixman-target) columns rows points
                              width height radius blur argb &key (opacity 1.0))
   "Draw a soft shadow through the mesh, sampling its rest-space coverage mask.

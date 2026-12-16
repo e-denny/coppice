@@ -567,6 +567,28 @@ cursor image."
       (ok (= #xFF0000FF (cf:frame-pixel compositor 8 8))
           "the upper rectangle is drawn over it"))))
 
+(deftest a-meshed-chrome-node-carries-its-warp-into-the-draw-list
+  (let* ((scene (scene:make-scene 100 100))
+         (rect (scene:scene-add-node scene (scene:make-rect-node 20 10 #xFF112233)
+                                     :x 5 :y 6))
+         (text (scene:scene-add-node scene (scene:make-text-node "hi")
+                                     :x 30 :y 8))
+         (mesh (scene:make-mesh 2 2 (vector '(0 0 0 0) '(20 0 1 0)
+                                             '(2 10 0 1) '(22 10 1 1)))))
+    (setf (scene:node-mesh rect) mesh
+          (scene:node-mesh text) mesh)
+    (let* ((items (scene:scene-draw-list scene))
+           (rect-item (find rect items :key #'scene:draw-item-node))
+           (text-item (find text items :key #'scene:draw-item-node)))
+      (ok (scene:draw-item-mesh rect-item)
+          "the rectangle item carries its mesh")
+      (ok (= 20 (scene:draw-item-source-width rect-item))
+          "with the rectangle's rest width for its rounded mask")
+      (ok (scene:draw-item-mesh text-item)
+          "the text item carries its mesh")
+      (ok (> (scene:draw-item-width rect-item) 20)
+          "and the deformed bounds include the lattice displacement"))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Grabs
 ;;; ---------------------------------------------------------------------------
