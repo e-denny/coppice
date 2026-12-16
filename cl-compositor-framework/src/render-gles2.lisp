@@ -604,6 +604,60 @@ void main() {
 }
 ")
 
+(defparameter *clipped-vertex-shader* "
+attribute vec2 position;
+attribute vec2 texcoord;
+attribute vec2 pixel_position;
+varying vec2 v_texcoord;
+varying vec2 v_pixel_position;
+void main() {
+    v_texcoord = texcoord;
+    v_pixel_position = pixel_position;
+    gl_Position = vec4(position, 0.0, 1.0);
+}
+")
+
+(defparameter *clipped-texture-fragment-shader* "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_texcoord;
+varying vec2 v_pixel_position;
+uniform sampler2D texture_sampler;
+uniform int opaque_source;
+uniform float opacity;
+uniform vec2 clip_size;
+uniform vec4 clip_radii;
+float rounded_clip_coverage(vec2 p) {
+    if (p.x < 0.0 || p.y < 0.0 || p.x > clip_size.x || p.y > clip_size.y) {
+        return 0.0;
+    }
+    float limit = floor(min(clip_size.x, clip_size.y) * 0.5);
+    vec4 r = min(clip_radii, vec4(limit));
+    if (p.x < r.x && p.y < r.x) {
+        return clamp(0.5 + r.x - distance(p, vec2(r.x, r.x)), 0.0, 1.0);
+    }
+    if (p.x > clip_size.x - r.y && p.y < r.y) {
+        return clamp(0.5 + r.y - distance(p, vec2(clip_size.x - r.y, r.y)), 0.0, 1.0);
+    }
+    if (p.x > clip_size.x - r.z && p.y > clip_size.y - r.z) {
+        return clamp(0.5 + r.z
+                     - distance(p, vec2(clip_size.x - r.z, clip_size.y - r.z)), 0.0, 1.0);
+    }
+    if (p.x < r.w && p.y > clip_size.y - r.w) {
+        return clamp(0.5 + r.w - distance(p, vec2(r.w, clip_size.y - r.w)), 0.0, 1.0);
+    }
+    return 1.0;
+}
+void main() {
+    vec4 colour = texture2D(texture_sampler, v_texcoord);
+    float coverage = rounded_clip_coverage(v_pixel_position);
+    gl_FragColor = (opaque_source == 1 ? vec4(colour.rgb, 1.0) : colour) * coverage * opacity;
+}
+")
+
 (defparameter *solid-fragment-shader* "
 precision mediump float;
 uniform vec4 colour;
@@ -746,7 +800,13 @@ void main() {
   (blur-step -1 :type fixnum)
   (uv-origin -1 :type fixnum)
   (uv-scale -1 :type fixnum)
-  (blur -1 :type fixnum))
+  (blur -1 :type fixnum)
+  ;; The clipped texture program's destination local position attribute and rounded
+  ;; clip uniforms: clip rectangle size and its (top-left top-right bottom-right
+  ;; bottom-left) corner radii in device pixels.
+  (pixel-position -1 :type fixnum)
+  (clip-size -1 :type fixnum)
+  (clip-radii -1 :type fixnum))
 
 (defun compile-shader (type source what)
   "Compile one shader; signal GLES2-ERROR with the driver's own log if it fails.
@@ -786,18 +846,20 @@ broken source leaks nothing."
         (%gl-get-program-info-log program size (cffi:null-pointer) buffer)
         (cffi:foreign-string-to-lisp buffer)))))
 
-(defun make-program (fragment-source what &key textured rounded)
-  "Link the vertex shader with FRAGMENT-SOURCE and look up its variables.
+(defun make-program (fragment-source what &key textured rounded
+                                                 (vertex-source *vertex-shader*))
+  "Link VERTEX-SOURCE with FRAGMENT-SOURCE and look up its variables.
 
 FRAGMENT-SOURCE is GLSL text and WHAT names the program in an error message.  TEXTURED
 and ROUNDED are accepted for callers that name the kind of program, and every uniform
 the seam's shaders use is looked up on every program anyway: a uniform a shader does not
 declare answers -1, which the draw code reads as a variable the driver dropped.  That is
-what lets the solid, textured, rounded, textured-rounded, shadow and blur shaders share
-one table without a branch that can forget a variable.  The value is a PROGRAM struct; a
-shader that does not compile or a program that does not link signals GLES2-ERROR."
+what lets the solid, textured, rounded, textured-rounded, shadow, blur and clipped
+texture shaders share one table without a branch that can forget a variable.  The value
+is a PROGRAM struct; a shader that does not compile or a program that does not link
+signals GLES2-ERROR."
   (declare (ignore textured rounded))
-  (let ((vertex (compile-shader +gl-vertex-shader+ *vertex-shader* what))
+  (let ((vertex (compile-shader +gl-vertex-shader+ vertex-source what))
         (fragment (compile-shader +gl-fragment-shader+ fragment-source what))
         (program (%gl-create-program)))
     (unwind-protect
@@ -834,7 +896,13 @@ shader that does not compile or a program that does not link signals GLES2-ERROR
                    (program-blur-step result) (%gl-get-uniform-location program "blur_step")
                    (program-uv-origin result) (%gl-get-uniform-location program "uv_origin")
                    (program-uv-scale result) (%gl-get-uniform-location program "uv_scale")
-                   (program-blur result) (%gl-get-uniform-location program "blur"))
+                   (program-blur result) (%gl-get-uniform-location program "blur")
+                   (program-pixel-position result)
+                   (%gl-get-attrib-location program "pixel_position")
+                   (program-clip-size result)
+                   (%gl-get-uniform-location program "clip_size")
+                   (program-clip-radii result)
+                   (%gl-get-uniform-location program "clip_radii"))
              result))
       (%gl-delete-shader vertex)
       (%gl-delete-shader fragment))))
@@ -870,6 +938,8 @@ before the machine is.")
    (dmabuf-formats :initarg :dmabuf-formats :reader gles2-renderer-dmabuf-formats)
    (solid-program :initarg :solid-program :reader renderer-solid-program)
    (texture-program :initarg :texture-program :reader renderer-texture-program)
+   (clipped-texture-program :initarg :clipped-texture-program
+                            :reader renderer-clipped-texture-program)
    (rounded-program :initarg :rounded-program :reader renderer-rounded-program)
    (textured-rounded-program :initarg :textured-rounded-program
                              :reader renderer-textured-rounded-program)
@@ -1397,12 +1467,14 @@ the next operation may be a clear, which honours it.  Returns TARGET."
         (%gl-scissor 0 0 (target-width target) (target-height target))))
     target))
 
-(defun draw-quad (program positions texcoords)
-  "Draw one triangle strip from two arrays of eight floats, for PROGRAM.
+(defun draw-quad (program positions texcoords &optional pixel-positions)
+  "Draw one triangle strip from arrays of eight floats, for PROGRAM.
 
 POSITIONS is four (x, y) pairs in clip space and TEXCOORDS four (u, v) pairs, or NIL for
-a program with no texture.  The arrays are handed to GL as client memory: ES2 allows a
-vertex attribute to read it, so no vertex buffer is involved."
+a program with no texture.  PIXEL-POSITIONS, when given, is four more (x, y) pairs that
+the clipped-texture program reads as the fragment's destination-local position for its
+rounded clip.  The arrays are handed to GL as client memory: ES2 allows a vertex
+attribute to read it, so no vertex buffer is involved."
   (cffi:with-foreign-object (position-array :float 8)
     (loop for index below 8
           do (setf (cffi:mem-aref position-array :float index) (aref positions index)))
@@ -1410,15 +1482,23 @@ vertex attribute to read it, so no vertex buffer is involved."
       (loop for index below 8
             do (setf (cffi:mem-aref texcoord-array :float index)
                      (if texcoords (aref texcoords index) 0.0)))
-      (when (>= (program-position program) 0)
-        (%gl-vertex-attrib-pointer (program-position program)
-                                   2 +gl-float+ +gl-false+ 0 position-array)
-        (%gl-enable-vertex-attrib-array (program-position program)))
-      (when (and texcoords (>= (program-texcoord program) 0))
-        (%gl-vertex-attrib-pointer (program-texcoord program)
-                                   2 +gl-float+ +gl-false+ 0 texcoord-array)
-        (%gl-enable-vertex-attrib-array (program-texcoord program)))
-      (%gl-draw-arrays +gl-triangle-strip+ 0 4))))
+      (cffi:with-foreign-object (pixel-array :float 8)
+        (loop for index below 8
+              do (setf (cffi:mem-aref pixel-array :float index)
+                       (if pixel-positions (aref pixel-positions index) 0.0)))
+        (when (>= (program-position program) 0)
+          (%gl-vertex-attrib-pointer (program-position program)
+                                     2 +gl-float+ +gl-false+ 0 position-array)
+          (%gl-enable-vertex-attrib-array (program-position program)))
+        (when (and texcoords (>= (program-texcoord program) 0))
+          (%gl-vertex-attrib-pointer (program-texcoord program)
+                                     2 +gl-float+ +gl-false+ 0 texcoord-array)
+          (%gl-enable-vertex-attrib-array (program-texcoord program)))
+        (when (and pixel-positions (>= (program-pixel-position program) 0))
+          (%gl-vertex-attrib-pointer (program-pixel-position program)
+                                     2 +gl-float+ +gl-false+ 0 pixel-array)
+          (%gl-enable-vertex-attrib-array (program-pixel-position program)))
+        (%gl-draw-arrays +gl-triangle-strip+ 0 4)))))
 
 (defun draw-solid (renderer target x y width height argb &optional (opacity 1.0))
   "A premultiplied solid rectangle, blended OVER what is beneath it.
@@ -1481,20 +1561,24 @@ inside it."
 
 (defun draw-texture (renderer target texture x y width height
                      buffer-width buffer-height transform filter opaque
-                     &optional (opacity 1.0))
+                     &optional (opacity 1.0) clip-rounded)
   "Draw TEXTURE into a device rectangle through the seam's transform matrix.
 
 X, Y, WIDTH and HEIGHT are the destination rectangle in device pixels, BUFFER-WIDTH and
 BUFFER-HEIGHT the texture's own pixels, and TRANSFORM the wl_output.transform the buffer
 is shown with.  FILTER is :NEAREST or anything else for the bilinear filter, OPAQUE
 forces the sampled alpha to 1 for an XRGB8888 source and OPACITY fades the result for a
-node an animation is animating.  The caller owns the clip and the blend mode."
+node an animation is animating.  The caller owns the clip and the blend mode.  CLIP-ROUNDED, when given, is a device
+rounded clip rectangle (X Y WIDTH HEIGHT TL TR BR BL): the clipped-texture program blends
+the buffer through that shape's antialiased coverage."
   (%gl-bind-texture +gl-texture-2d+ texture)
   (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+
                        (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
   (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+
                        (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
-  (let ((program (renderer-texture-program renderer)))
+  (let ((program (if clip-rounded
+                     (renderer-clipped-texture-program renderer)
+                     (renderer-texture-program renderer))))
     (%gl-use-program (program-id program))
     (when (>= (program-texture-sampler program) 0)
       (%gl-uniform-1i (program-texture-sampler program) 0))
@@ -1502,11 +1586,29 @@ node an animation is animating.  The caller owns the clip and the blend mode."
       (%gl-uniform-1i (program-opaque-source program) (if opaque 1 0)))
     (when (>= (program-opacity program) 0)
       (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
-    (draw-quad program
-               (quad-positions x y width height
-                               (target-width target) (target-height target)
-                               :flip-y (target-flip-y target))
-               (quad-texcoords width height buffer-width buffer-height transform))))
+    (let ((positions (quad-positions x y width height
+                                     (target-width target) (target-height target)
+                                     :flip-y (target-flip-y target)))
+          (texcoords (quad-texcoords width height buffer-width buffer-height transform)))
+      (if clip-rounded
+          (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
+            (when (>= (program-clip-size program) 0)
+              (%gl-uniform-2f (program-clip-size program)
+                              (coerce cw 'single-float) (coerce ch 'single-float)))
+            (when (>= (program-clip-radii program) 0)
+              (%gl-uniform-4f (program-clip-radii program)
+                              (coerce tl 'single-float) (coerce tr 'single-float)
+                              (coerce br 'single-float) (coerce bl 'single-float)))
+            (draw-quad program positions texcoords
+                       (vector (coerce (- x cx) 'single-float)
+                               (coerce (- y cy) 'single-float)
+                               (coerce (- (+ x width) cx) 'single-float)
+                               (coerce (- y cy) 'single-float)
+                               (coerce (- x cx) 'single-float)
+                               (coerce (- (+ y height) cy) 'single-float)
+                               (coerce (- (+ x width) cx) 'single-float)
+                               (coerce (- (+ y height) cy) 'single-float))))
+          (draw-quad program positions texcoords)))))
 
 (defun draw-mesh-triangles (program target columns rows points texcoord-function)
   "Draw the triangles of the COLUMNS x ROWS mesh POINTS with PROGRAM.
@@ -1933,7 +2035,7 @@ modifier this driver cannot import has not done anything wrong."
 
 (defmethod composite-buffer ((target gles2-target) (buffer dmabuf-buffer)
                              &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                               (opacity 1.0))
+                               (opacity 1.0) clip-rounded)
   "Draw a client's linux-dmabuf buffer, through the texture its import made.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0
@@ -1954,7 +2056,7 @@ differs from the wl_shm upload, where the byte order is this file's to get wrong
              (display-width (or width buffer-width))
              (display-height (or height buffer-height))
              (opaque (buffer-opaque-p buffer)))
-        (if (and opaque (>= opacity 1))
+        (if (and opaque (>= opacity 1) (null clip-rounded))
             (%gl-disable +gl-blend+)
             (progn (%gl-enable +gl-blend+)
                    (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)))
@@ -1965,7 +2067,7 @@ differs from the wl_shm upload, where the byte order is this file's to get wrong
                                              (gles2-dmabuf-import-texture import)
                                              x y display-width display-height
                                              buffer-width buffer-height transform filter
-                                             opaque opacity)))
+                                             opaque opacity clip-rounded)))
           (%gl-disable +gl-blend+)))
       t)))
 
@@ -2112,7 +2214,7 @@ the border.  Returns TARGET."
 
 (defmethod composite-buffer ((target gles2-target) buffer
                              &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                               (opacity 1.0))
+                               (opacity 1.0) clip-rounded)
   "Draw a client's wl_shm buffer from its own texture, in the rectangle the scene asks for.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0 (the
@@ -2135,7 +2237,7 @@ draw uploads only what the client said it changed since the last one."
       ;; XRGB8888 has an undefined fourth byte, so the shader forces its alpha to
       ;; 1 (the shader does it because GLES2 cannot upload a 3-byte pixel from a
       ;; 4-byte stride).
-      (if (and opaque (>= opacity 1))
+      (if (and opaque (>= opacity 1) (null clip-rounded))
           (%gl-disable +gl-blend+)
           (progn (%gl-enable +gl-blend+)
                  (%gl-blend-func +gl-one+ +gl-one-minus-src-alpha+)))
@@ -2146,7 +2248,7 @@ draw uploads only what the client said it changed since the last one."
                                            texture
                                            x y display-width display-height
                                            buffer-width buffer-height transform filter
-                                           opaque opacity)))
+                                           opaque opacity clip-rounded)))
         (%gl-disable +gl-blend+))))
   t)
 
@@ -2693,6 +2795,10 @@ take a client's byte order is refused here rather than drawing wrong colours lat
                                                                "solid" :textured nil)
                                   :texture-program (make-program *texture-fragment-shader*
                                                                  "texture" :textured t)
+                                  :clipped-texture-program
+                                  (make-program *clipped-texture-fragment-shader*
+                                                "clipped-texture"
+                                                :vertex-source *clipped-vertex-shader*)
                                   :rounded-program (make-program *rounded-fragment-shader*
                                                                  "rounded" :rounded t)
                                   :textured-rounded-program
@@ -2748,6 +2854,7 @@ and a second call is a no-op, which is the promise a compositor restart needs."
             (renderer-blur-b renderer) nil)
       (dolist (program (remove nil (list (renderer-solid-program renderer)
                                          (renderer-texture-program renderer)
+                                         (renderer-clipped-texture-program renderer)
                                          (renderer-rounded-program renderer)
                                          (renderer-textured-rounded-program renderer)
                                          (renderer-blur-program renderer)

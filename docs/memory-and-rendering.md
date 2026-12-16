@@ -182,7 +182,7 @@ rather than a frame, so that is what landed:
 (defgeneric fill-rect (target x y width height argb))
 (defgeneric fill-rounded-rect (target x y width height radius argb))
 (defgeneric stroke-rounded-rect (target x y width height radius thickness argb))
-(defgeneric composite-buffer (target buffer &key x y width height transform filter))
+(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity clip-rounded))
 (defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height))
 (defgeneric target-set-clip (target region))
 (defgeneric target-clear-clip (target))
@@ -217,6 +217,14 @@ a pixel is a function of its distance to the outline, that distance is zero for 
 pixel between the corners, so a whole row or column of a side has one coverage and only
 the four corner squares are asked one pixel at a time (D228).  The GPU renderer computes
 the same shape's signed distance per fragment.
+
+`composite-buffer`'s `clip-rounded` is a device-space rounded clip `(X Y WIDTH HEIGHT TL
+TR BR BL)` with per-corner device-pixel radii; the buffer is drawn only inside it.  Pixman
+composites the buffer through a cached per-corner coverage mask in the draw's coordinates,
+so a moving window reuses its mask; GLES2 draws through the clipped-texture program, which
+carries the destination-local position as a varying and evaluates the same per-corner
+rounded distance per fragment.  Both renderers blend OVER with the mask so a clipped
+client's corners show the frame's background through them (D257).
 
 - **A target is one drawable surface**, not a frame: an in-memory image (headless), a
   mapping somebody else owns (a nested session's parent buffer, a DRM dumb buffer), and

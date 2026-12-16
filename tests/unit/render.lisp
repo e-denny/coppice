@@ -535,6 +535,25 @@ default method -- the protocol layer's -- stores nothing."
           (srv:surface-mapped-p surface) t)
     surface))
 
+(defun fill-drawable-buffer (buffer argb)
+  "Fill BUFFER's pixels with premultiplied ARGB, for a clipping test."
+  (let ((pointer (srv:shm-buffer-pointer buffer))
+        (stride (srv:shm-buffer-stride buffer))
+        (width (srv:shm-buffer-width buffer))
+        (height (srv:shm-buffer-height buffer)))
+    (loop for y below height
+          do (loop for x below width
+                   for offset = (+ (* y stride) (* x 4))
+                   do (setf (cffi:mem-aref pointer :unsigned-char offset)
+                            (ldb (byte 8 0) argb)
+                            (cffi:mem-aref pointer :unsigned-char (+ offset 1))
+                            (ldb (byte 8 8) argb)
+                            (cffi:mem-aref pointer :unsigned-char (+ offset 2))
+                            (ldb (byte 8 16) argb)
+                            (cffi:mem-aref pointer :unsigned-char (+ offset 3))
+                            (ldb (byte 8 24) argb)))))
+  buffer)
+
 (deftest a-frame-that-could-not-be-drawn-keeps-the-clients-damage
   ;; A nested session whose parent has not released a buffer draws no frame at all:
   ;; render-output-frame answers NIL.  What the clients damaged in that window must
@@ -871,6 +890,38 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
                "and a rounded corner is outside the band"))
       (render:destroy-target target))))
 
+(deftest a-rounded-clip-cuts-a-clients-corners
+  (let ((target (render:make-target 48 48))
+        (surface (make-drawable-surface :width 32 :height 32)))
+    (let ((buffer (srv:surface-current-buffer surface)))
+      (fill-drawable-buffer buffer #xFFFFFFFF)
+      (unwind-protect
+           (progn
+             (render:fill-target target #xFF000000)
+             (render:composite-buffer target buffer
+                                      :x 8 :y 8 :width 32 :height 32
+                                      :clip-rounded (list 8 8 32 32 8 8 8 8))
+             (ok (= #xFFFFFFFF (render:target-pixel target 24 24))
+                 "the middle of the clipped buffer is drawn")
+             (ok (= #xFFFFFFFF (render:target-pixel target 24 8))
+                 "the middle of its top edge is drawn")
+             (ok (= #xFF000000 (render:target-pixel target 8 8))
+                 "the rounded corner shows the background instead of the buffer")
+             (let ((red (ldb (byte 8 16) (render:target-pixel target 10 10))))
+               (ok (and (plusp red) (< red 255))
+                   (format nil "a pixel on the clip arc is partly covered, got red ~D" red)))
+             (render:fill-target target #xFF000000)
+             (render:composite-buffer target buffer
+                                      :x 4 :y 4 :width 32 :height 32
+                                      :clip-rounded (list 8 8 20 20 6 6 6 6))
+             (ok (= #xFF000000 (render:target-pixel target 5 5))
+                 "the buffer outside a smaller clip rectangle is not drawn")
+             (ok (= #xFF000000 (render:target-pixel target 8 8))
+                 "and that clip's rounded corner is transparent too")
+             (ok (= #xFFFFFFFF (render:target-pixel target 18 18))
+                 "while its centre is still the buffer"))
+        (render:destroy-target target)))))
+
 (deftest a-rounded-mask-is-built-once-per-shape
   (let* ((renderer (pix:make-pixman-renderer))
          (target (render:make-target 40 40 :renderer renderer)))
@@ -999,8 +1050,9 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
   target)
 
 (defmethod render:composite-buffer ((target recording-target) buffer
-                                    &key x y width height transform filter opacity)
-  (declare (ignore buffer transform filter opacity))
+                                    &key x y width height transform filter opacity
+                                      clip-rounded)
+  (declare (ignore buffer transform filter opacity clip-rounded))
   (push (list :composite-buffer x y width height) (recording-target-calls target))
   target)
 

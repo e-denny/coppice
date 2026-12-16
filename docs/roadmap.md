@@ -955,7 +955,8 @@ Session
       (D251)
 - [x] animated borders, unfocused dimming, dialog shades and scratchpad backdrops
       (D252)
-- [ ] rounded client clipping and other scene effects
+- [x] rounded client clipping (D257)
+- [ ] other scene effects (shader effect registry, etc.)
 - [x] animation framework: curves (Bézier, spring, named), per-event tables,
       workspace, overview, window, minimize, focus and layer transitions (D251, D252)
 - [x] per-node scale transforms and layout move/resize animations (D252, D253)

@@ -1233,11 +1233,12 @@ windows show each window's own chrome and border (D249).
   still gets the frame's border unless its width is 0.
 - **Per-rule overrides.**  Every key above may also appear in a rule's `:decoration` plist, and the first matching
   rule wins (D157).  A rule with `:border-width 0` and `:radius 0` is a borderless window.
-- **Rounded corners** apply to the frame's background and border: the background is a rounded
-  rectangle and the border is the same shape stroked, so the corner is an arc rather than two
-  rectangles meeting.  The client's pixels stay rectangular inside the inset content in v1;
-  clipping a client to a rounded mask is a later effect with its own damage rules.  A radius of
-  zero takes the rectangle path, so little or no rounding costs no more than before.
+- **Rounded corners** apply to the frame's background, its border and the client inside it:
+  the background is a rounded rectangle, the border is the same shape stroked, and the
+  client is clipped to the frame's inner radius (radius minus border width) on the corners
+  its content rectangle shares with the frame.  A top bar leaves the bottom client corners
+  rounded, a bottom bar leaves the top ones, and a barless frame rounds all four (D257).  A
+  radius of zero takes the rectangle path, so little or no rounding costs no more than before.
 - **Server-side decoration** is negotiated with `zxdg_decoration_manager_v1`; a client that
   never binds it is treated as "no preference" and gets the bar in `:auto`.
 - **`:client-side t`** says the session expects its clients to draw their own decorations:

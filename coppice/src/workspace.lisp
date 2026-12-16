@@ -528,19 +528,42 @@ its own window, and answering NIL leaves its whole buffer drawn."
          (geometry (and shell (srv:xdg-surface-window-geometry shell))))
     (and geometry (copy-list geometry))))
 
-(defun sync-window-geometry-clip (window)
-  "Put WINDOW's scene-node clip back to the geometry it declares, and return WINDOW.
+(defun window-clip-radii (frame)
+  "Four corner radii for FRAME's client clip, as (TL TR BR BL) in layout pixels, or NIL.
+
+The frame's background and border are rounded by DECORATION-RADIUS, and the client's
+inner rectangle meets the frame's inner border radius, MAX(0 RADIUS - BORDER-WIDTH).
+A bar takes the top or bottom corners out of the client's outline -- the bar's own
+background is square there -- so only the corners the content rectangle actually shares
+with the frame are rounded.  A square decoration answers NIL, leaving the old square
+clip and its pixels untouched (D257)."
+  (let* ((decoration (frame-drawing-decoration frame))
+         (border (max 0 (decoration-border-width decoration)))
+         (radius (max 0 (- (decoration-radius decoration) border))))
+    (when (plusp radius)
+      (cond
+        ((not (decoration-bar-drawn-p decoration))
+         (list radius radius radius radius))
+        ((eq (decoration-bar-position decoration) :bottom)
+         (list radius radius 0 0))
+        (t (list 0 0 radius radius))))))
+
+(defun sync-window-geometry-clip (window &optional frame)
+  "Put WINDOW's scene-node clip and rounded corners back to its current shape.
 
 A client's window geometry is its own declaration and can change on any commit; it is
 separate from the node's position, which a layout animation owns until it settles.
 Calling this without placing the node keeps the visible window clipped to the right
-rectangle during a resize animation (D254).  A window with no node yet is left alone."
+rectangle during a resize animation (D254).  When FRAME is given its decoration decides
+the rounded corner radii tagged on the buffer node, so the client's corners follow the
+frame's inner border radius (D257).  A window with no node yet is left alone."
   (let ((node (cf:surface-scene-node window)))
     (when node
-      (setf (scene:buffer-node-clip node) (window-geometry-clip window))))
+      (setf (scene:buffer-node-clip node) (window-geometry-clip window)
+            (scene:buffer-node-clip-radii node) (and frame (window-clip-radii frame)))))
   window)
 
-(defun place-client-node (window x y)
+(defun place-client-node (window x y &optional frame)
   "Put WINDOW's window geometry at X, Y, and return WINDOW.
 
 The node draws the client's buffer, and a client with client-side decorations draws a
@@ -548,15 +571,17 @@ shadow outside the window it declared: placing the node at X, Y would draw the v
 window one shadow down and to the right of its slot, and its shadow over the frame's
 chrome.  The offset is taken out here and the shadow is clipped away, so every layout,
 maximize and overview path inherits the rule.  A surface with no geometry goes exactly
-to X, Y with its whole buffer drawn.  A window with no node yet is left alone."
+to X, Y with its whole buffer drawn.  FRAME, when given, also supplies the rounded
+corner radii of the frame's inner border (D257).  A window with no node yet is left
+alone."
   (let ((node (cf:surface-scene-node window)))
     (when node
       (multiple-value-bind (offset-x offset-y) (window-geometry-offset window)
         (scene:set-node-position node (- x offset-x) (- y offset-y)))
-      (sync-window-geometry-clip window)))
+      (sync-window-geometry-clip window frame)))
   window)
 
-(defun place-window (window x y width height &key visible)
+(defun place-window (window x y width height &key visible frame)
   "Put WINDOW's window geometry at X, Y and ask its client to be WIDTH by HEIGHT.
 
 X and Y are where the window the person sees begins -- its window geometry, which a
@@ -569,7 +594,7 @@ knows this size is not asked again, which keeps a group switch from sending a co
 per window when nothing about the slot changed.  VISIBLE, when given, also sets the
 node's visibility, which is how a hidden tab and a hidden group are both expressed.
 Returns WINDOW."
-  (place-client-node window x y)
+  (place-client-node window x y frame)
   (let ((node (cf:surface-scene-node window)))
     (when (and node visible)
       (setf (scene:node-visible-p node) t)))
@@ -650,7 +675,7 @@ for a frame that has not been laid out yet."
   (let ((origin (frame-content-origin frame))
         (node (cf:surface-scene-node window)))
     (when (and origin node (not (window-grabbed-p node compositor)))
-      (place-client-node window (first origin) (second origin))))
+      (place-client-node window (first origin) (second origin) frame)))
   window)
 
 (defun workspace-visible-clients (workspace)
@@ -774,9 +799,10 @@ rectangle the frame was given."
             ;; has to make its neighbours invisible, not merely leave them alone.
             (if (member client visible :test #'eq)
                 (place-window client content-x content-y content-width content-height
-                              :visible t)
+                              :visible t :frame frame)
                 (progn
-                  (place-window client content-x content-y content-width content-height)
+                  (place-window client content-x content-y content-width content-height
+                                :frame frame)
                   (let ((node (cf:surface-scene-node client)))
                     (when node (setf (scene:node-visible-p node) nil)))))))))
     rects))

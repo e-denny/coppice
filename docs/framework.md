@@ -550,6 +550,11 @@ draws its picture or shadow through a deformed quad mesh instead of a bounding r
   shadow around a client-side decoration is not drawn over the frame's border or the window
   beside it.  The clip is intersected with a viewport's destination, and the node's opaque
   rectangles are clipped with it, so pixels that are not drawn cannot hide anything above them.
+  `buffer-node-clip-radii` adds four corner radii, in `(top-left top-right bottom-right
+  bottom-left)` layout pixels, for a rounded clip of the clip rectangle (or the whole layout
+  rectangle when `buffer-node-clip` is NIL); `collect-draw-items` turns the clip into a
+  device rounded shape and both renderers mask the buffer's corners, with opaque rectangles
+  trimmed by the corner squares so opaque culling never claims a hidden pixel (D257).
   The declaration is therefore also the size that is drawn, so a client that has not taken the
   size it was configured for is drawn smaller than its slot -- a configure is a request, and a
   compositor asks again on the commit that disagrees instead of trusting it to have been

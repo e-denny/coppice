@@ -95,7 +95,11 @@ x bits are undefined and OVER would blend them."
    ;; than a boolean, and only the geometry decides it -- the colour is composited
    ;; through the mask exactly as a rounded rectangle's is.
    (shadow-masks :initform (make-hash-table :test #'equal)
-                 :accessor renderer-shadow-masks))
+                 :accessor renderer-shadow-masks)
+   ;; Rounded client clip masks, keyed by the draw rectangle and the clip shape in
+   ;; its coordinates, so moving a window reuses the mask it already has.
+   (clip-masks :initform (make-hash-table :test #'equal)
+               :accessor renderer-clip-masks))
   (:documentation
    "The reference renderer: libpixman over whatever memory it is handed.
 
@@ -368,6 +372,125 @@ that has not changed size allocates nothing."
       (setf mask (make-rounded-mask width height radius thickness)
             (gethash key table) mask))
     mask))
+
+(defun rounded-corner-coverage (px py centre-x centre-y radius)
+  "Coverage of point PX, PY inside a quarter circle of RADIUS around CENTRE.
+
+PX and PY are pixel coordinates, and the result is 0 to 255 with the same half-pixel
+ramp ROUNDED-COVERAGE uses, so a clipped client corner blends against the frame's
+rounded background with the same edge as the border's own corner."
+  (let ((distance (sqrt (+ (expt (- px centre-x) 2)
+                           (expt (- py centre-y) 2)))))
+    (cond
+      ((<= distance (max 0d0 (- radius 0.5d0))) 255)
+      ((>= distance (+ radius 0.5d0)) 0)
+      (t (round (* 255 (+ 0.5 (- radius distance))))))))
+
+(defun make-clip-rounded-mask (draw-width draw-height clip-x clip-y clip-width clip-height
+                               tl tr br bl)
+  "The A8 coverage mask for a rounded clip inside a DRAW-WIDTH x DRAW-HEIGHT draw.
+
+CLIP-X, CLIP-Y, CLIP-WIDTH and CLIP-HEIGHT are the clip rectangle in the draw's
+coordinates; TL, TR, BR and BL its corner radii, in pixels.  The mask covers the whole
+draw, so the destination's source transform is left untouched, and only the clip
+rectangle's corner squares need per-pixel coverage: the rest of the rectangle is solid
+and outside it is transparent."
+  (let* ((stride (mask-stride draw-width))
+         (octets (make-array (* stride draw-height)
+                             :element-type '(unsigned-byte 8) :initial-element 0))
+         (limit (max 0 (floor (min clip-width clip-height) 2)))
+         (tl (max 0 (min tl limit)))
+         (tr (max 0 (min tr limit)))
+         (br (max 0 (min br limit)))
+         (bl (max 0 (min bl limit))))
+    (let ((x1 (max 0 clip-x)) (y1 (max 0 clip-y))
+          (x2 (min draw-width (+ clip-x clip-width)))
+          (y2 (min draw-height (+ clip-y clip-height))))
+      (loop for y from y1 below y2
+            do (fill octets 255 :start (+ (* y stride) x1) :end (+ (* y stride) x2))))
+    (flet ((write-pixel (x y coverage)
+             (when (and (<= 0 x (1- draw-width)) (<= 0 y (1- draw-height)))
+               (setf (aref octets (+ (* y stride) x)) coverage))))
+      (loop for dy below tl
+            do (loop for dx below tl
+                     do (write-pixel
+                         (+ clip-x dx) (+ clip-y dy)
+                         (rounded-corner-coverage (+ dx 0.5d0) (+ dy 0.5d0)
+                                                  (float tl 1d0) (float tl 1d0)
+                                                  (float tl 1d0)))))
+      (loop for dy below tr
+            do (loop for dx below tr
+                     for lx = (- clip-width 1 dx)
+                     do (write-pixel
+                         (+ clip-x lx) (+ clip-y dy)
+                         (rounded-corner-coverage (+ lx 0.5d0) (+ dy 0.5d0)
+                                                  (float (- clip-width tr) 1d0)
+                                                  (float tr 1d0) (float tr 1d0)))))
+      (loop for dy below br
+            for ly = (- clip-height 1 dy)
+            do (loop for dx below br
+                     for lx = (- clip-width 1 dx)
+                     do (write-pixel
+                         (+ clip-x lx) (+ clip-y ly)
+                         (rounded-corner-coverage (+ lx 0.5d0) (+ ly 0.5d0)
+                                                  (float (- clip-width br) 1d0)
+                                                  (float (- clip-height br) 1d0)
+                                                  (float br 1d0)))))
+      (loop for dy below bl
+            for ly = (- clip-height 1 dy)
+            do (loop for dx below bl
+                     for lx = dx
+                     do (write-pixel
+                         (+ clip-x lx) (+ clip-y ly)
+                         (rounded-corner-coverage (+ lx 0.5d0) (+ ly 0.5d0)
+                                                  (float bl 1d0)
+                                                  (float (- clip-height bl) 1d0)
+                                                  (float bl 1d0))))))
+    octets))
+
+(defun clip-rounded-mask (renderer draw-width draw-height clip-x clip-y
+                          clip-width clip-height tl tr br bl)
+  "The cached rounded clip mask of RENDERER for one draw's geometry.
+
+Creates the mask on first use; the coordinates are relative to the draw, so a window
+that moves keeps the same mask for as long as its size and corner shape are unchanged."
+  (let* ((table (renderer-clip-masks renderer))
+         (key (list draw-width draw-height clip-x clip-y clip-width clip-height
+                    tl tr br bl))
+         (mask (gethash key table)))
+    (unless mask
+      (when (>= (hash-table-count table) +rounded-mask-cache-size+)
+        (clrhash table))
+      (setf mask (make-clip-rounded-mask draw-width draw-height clip-x clip-y
+                                         clip-width clip-height tl tr br bl)
+            (gethash key table) mask))
+    mask))
+
+(defun composite-buffer-with-clip-mask (source mask width height target x y opacity)
+  "Composite SOURCE through rounded MASK over TARGET at X, Y.
+
+WIDTH and HEIGHT are the draw's device size; MASK covers exactly that rectangle.  OPACITY
+scales the mask's coverage before the OVER composite, so a fading rounded window keeps its
+corners transparent instead of painting its square buffer over the frame."
+  (let* ((stride (mask-stride width))
+         (octets (if (and (realp opacity) (< opacity 1))
+                     (let ((scaled (copy-seq mask))
+                           (scale (max 0d0 (min 1d0 (float opacity 1d0)))))
+                       (loop for index below (length scaled)
+                             do (setf (aref scaled index)
+                                      (round (* (aref scaled index) scale))))
+                       scaled)
+                     mask)))
+    (cffi:with-pointer-to-vector-data (pointer octets)
+      (let ((mask-image (%create-bits +format-a8+ width height pointer stride)))
+        (when (cffi:null-pointer-p mask-image)
+          (return-from composite-buffer-with-clip-mask nil))
+        (unwind-protect
+             (progn
+               (%composite32 +op-over+ source mask-image (target-image target)
+                             0 0 0 0 x y width height)
+               t)
+          (%image-unref mask-image))))))
 
 (defun composite-mask-colour (target mask width height x y argb)
   "Composite ARGB through the coverage MASK of WIDTH x HEIGHT at X, Y of TARGET.
@@ -720,7 +843,7 @@ differently across its opaque and translucent pixels."
 
 (defmethod composite-buffer ((target pixman-target) buffer &key (x 0) (y 0) width height
                                                              (transform 0) (filter :nearest)
-                                                             (opacity 1.0))
+                                                             (opacity 1.0) clip-rounded)
   "Draw BUFFER into the WIDTH x HEIGHT rectangle at X, Y of TARGET.
 
 X and Y are the destination's top-left corner and default to 0.  WIDTH and
@@ -732,7 +855,9 @@ FILTER is :NEAREST by default, and any other value selects bilinear sampling.
 Returns true when it drew, and NIL for a format this renderer cannot draw.
 
 Clipping is the target's job: pixman clips to the destination image and to its
-clip region, so a window hanging off the edge loses the part outside."
+clip region, so a window hanging off the edge loses the part outside.  CLIP-ROUNDED, when
+given, composites the buffer through a cached rounded coverage mask in the draw's own
+coordinates, so the corners stay round whatever the buffer scale or transform."
   (let ((image (buffer-image buffer)))
     (unless image
       (return-from composite-buffer nil))
@@ -748,13 +873,25 @@ clip region, so a window hanging off the edge loses the part outside."
                                    display-width display-height transform)
              (unless (eq filter :nearest)
                (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
-           (if (and (realp opacity) (< opacity 1))
-               (composite-with-opacity-mask
-                +op-over+ image (target-image target)
-                x y display-width display-height opacity)
-               (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
-                             image (cffi:null-pointer) (target-image target)
-                             0 0 0 0 x y display-width display-height))
+           (cond
+             (clip-rounded
+              (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
+                (let ((mask (clip-rounded-mask
+                             (target-renderer target)
+                             display-width display-height
+                             (- cx x) (- cy y) cw ch
+                             (round tl) (round tr) (round br) (round bl))))
+                  (composite-buffer-with-clip-mask
+                   image mask display-width display-height target
+                   x y opacity))))
+             ((and (realp opacity) (< opacity 1))
+              (composite-with-opacity-mask
+               +op-over+ image (target-image target)
+               x y display-width display-height opacity))
+             (t
+              (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
+                            image (cffi:null-pointer) (target-image target)
+                            0 0 0 0 x y display-width display-height)))
            t)
       (%image-unref image))))
 
@@ -764,15 +901,15 @@ clip region, so a window hanging off the edge loses the part outside."
 
 (defmethod composite-buffer ((target pixman-target) (buffer dmabuf-buffer)
                            &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                             (opacity 1.0))
+                             (opacity 1.0) clip-rounded)
   "Signal an error: a client dma-buf never reaches the reference renderer.
 
 The protocol half advertises zwp_linux_dmabuf_v1 only when the renderer can
 import, so a pixman session offers no dmabuf global and no client can make such a
 buffer.  This method exists so that the impossible case names itself instead of
 failing inside a pixman call written for shared memory.  X, Y, WIDTH, HEIGHT,
-TRANSFORM, FILTER and OPACITY are ignored."
-  (declare (ignore x y width height transform filter opacity))
+TRANSFORM, FILTER, OPACITY and CLIP-ROUNDED are ignored."
+  (declare (ignore x y width height transform filter opacity clip-rounded))
   (error "cf.render.pixman cannot draw a client dma-buf (~Dx~D, fourcc #x~8,'0X); ~
 this session must not advertise zwp_linux_dmabuf_v1"
          (buffer-pixel-width buffer) (buffer-pixel-height buffer)

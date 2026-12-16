@@ -6315,6 +6315,31 @@ the point of the fake is that nobody has to remember to pass anything."
             (ok (null (coppice::compositor-scratchpad-dim compositor))
                 "and removes it when the fade ends")))))))
 
+(deftest a-clients-rounded-clip-follows-the-frames-decoration
+  (with-coppice (compositor :width 400 :height 300 :workspace-count 1)
+    (apply-rule-config compositor
+                       "(set-decoration :border-width 2 :radius 8 :bar :always
+                                        :bar-height 20)")
+    (multiple-value-bind (surface) (fake-window compositor :title "rounded")
+      (coppice:apply-layout compositor)
+      (let ((node (cf:surface-scene-node surface)))
+        (ok (equal '(0 0 6 6) (scene:buffer-node-clip-radii node))
+            "a top bar leaves only the bottom client corners rounded")
+        (apply-rule-config compositor
+                           "(set-decoration :border-width 2 :radius 8 :bar :always
+                                            :bar-height 20 :bar-position :bottom)")
+        (ok (equal '(6 6 0 0) (scene:buffer-node-clip-radii node))
+            "a bottom bar rounds the top corners instead")
+        (apply-rule-config compositor
+                           "(set-decoration :border-width 2 :radius 8 :bar :never)")
+        (ok (equal '(6 6 6 6) (scene:buffer-node-clip-radii node))
+            "with no bar all four client corners follow the inner border radius")
+        (apply-rule-config compositor
+                           "(set-decoration :border-width 2 :radius 0 :bar :always
+                                            :bar-height 20)")
+        (ok (null (scene:buffer-node-clip-radii node))
+            "a square frame leaves the client's clip square")))))
+
 (deftest dragging-with-physics-deforms-the-window-and-settles
   (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
     (let ((now 0d0))

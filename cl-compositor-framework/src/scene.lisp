@@ -117,7 +117,13 @@ node."))
    ;; NIL for the whole buffer.  A compositor that draws a window's chrome sets
    ;; it to the window geometry the client declared, so the shadow a client-side
    ;; decoration paints outside its window is not drawn over the frame.
-   (clip :initarg :clip :initform nil :accessor buffer-node-clip))
+   (clip :initarg :clip :initform nil :accessor buffer-node-clip)
+   ;; The corner radii of the buffer's rounded clip, as (TOP-LEFT TOP-RIGHT
+   ;; BOTTOM-RIGHT BOTTOM-LEFT) in layout pixels, or NIL for square corners.
+   ;; They apply to CLIP's rectangle when one is set, or to the whole surface
+   ;; layout rectangle otherwise, so a client's pixels round off with its frame
+   ;; without the renderer needing a second node (D257).
+   (clip-radii :initarg :clip-radii :initform nil :accessor buffer-node-clip-radii))
   (:documentation
    "A mapped wl_surface, drawn from whatever buffer it currently has.
 
@@ -978,7 +984,10 @@ treats it as \"no surface takes this input\" rather than as a window."
   ;; A viewport-cropped item draws its whole buffer into an expanded rectangle
   ;; and is clipped to its destination; this is that destination in device
   ;; pixels, or NIL when no crop is in force.
-  viewport-clip)
+  viewport-clip
+  ;; The rounded clip of a buffer item, as (X Y WIDTH HEIGHT TL TR BR BL) in
+  ;; device pixels, or NIL for the square path (D257).
+  clip-rounded)
 
 (defun mesh-signature (mesh)
   "A structure EQUAL can compare for MESH, or NIL when there is no warp."
@@ -1013,6 +1022,7 @@ bitmap, which colour."
         (draw-item-blur item)
         (draw-item-opacity item)
         (mesh-signature (draw-item-mesh item))
+        (draw-item-clip-rounded item)
         (draw-item-user-clip item)))
 
 (declaim (inline scale-coordinate))
@@ -1169,6 +1179,48 @@ A zero width or height means they miss, which is a clip that draws nothing."
             (y2 (min (+ ay ah) (+ by bh))))
         (list x1 y1 (max 0 (- x2 x1)) (max 0 (- y2 y1)))))))
 
+(defun rect-subtract-box (rect cut)
+  "Return RECT minus CUT as a list of zero to four rectangles.
+
+RECT and CUT are (X Y WIDTH HEIGHT) in device pixels.  A disjoint CUT answers RECT
+unchanged; an overlapping one is split into the strips on its four sides, so the
+pieces cover exactly the part of RECT outside CUT with no overlap."
+  (destructuring-bind (rx ry rw rh) rect
+    (destructuring-bind (cx cy cw ch) cut
+      (let ((x1 (max rx cx)) (y1 (max ry cy))
+            (x2 (min (+ rx rw) (+ cx cw))) (y2 (min (+ ry rh) (+ cy ch))))
+        (if (or (>= x1 x2) (>= y1 y2))
+            (list rect)
+            (let ((pieces '()))
+              (when (< rx x1) (push (list rx ry (- x1 rx) rh) pieces))
+              (when (< x2 (+ rx rw)) (push (list x2 ry (- (+ rx rw) x2) rh) pieces))
+              (when (< ry y1) (push (list x1 ry (- x2 x1) (- y1 ry)) pieces))
+              (when (< y2 (+ ry rh))
+                (push (list x1 y2 (- x2 x1) (- (+ ry rh) y2)) pieces))
+              (nreverse pieces)))))))
+
+(defun rounded-clip-opaque-rects (rects clip-rounded)
+  "RECTS minus the corner squares of CLIP-ROUNDED that are rounded away.
+
+RECTS are opaque device rectangles already clipped to CLIP-ROUNDED's bounding box.
+Removing each rounded corner's square (not just the circular arc) is conservative: the
+result never claims a pixel the rounded clip hides, which is what opaque culling needs
+to be exact about the background."
+  (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
+    (let ((cuts (remove nil (list
+                             (when (plusp tl) (list cx cy tl tl))
+                             (when (plusp tr)
+                               (list (- (+ cx cw) tr) cy tr tr))
+                             (when (plusp br)
+                               (list (- (+ cx cw) br) (- (+ cy ch) br) br br))
+                             (when (plusp bl)
+                               (list cx (- (+ cy ch) bl) bl bl))))))
+      (let ((current rects))
+        (dolist (cut cuts current)
+          (setf current
+                (loop for rect in current
+                      append (rect-subtract-box rect cut))))))))
+
 (defun make-buffer-item (node surface x y scale &optional (opacity 1.0)
                                                    (scale-x 1.0) (scale-y 1.0))
   "Return a draw item for SURFACE drawn at X, Y, in device pixels.
@@ -1209,7 +1261,20 @@ the destination's coordinates."
                (draw-height (max 1 (round (* (scale-length layout-height scale) scale-y))))
                (clip (surface-clip-to-device node origin-x origin-y scale
                                             layout-width layout-height))
-               (viewport-clip clip))
+               (radii (buffer-node-clip-radii node))
+               (rounded-clip
+                 (let ((device-radii (and radii
+                                          (mapcar (lambda (radius)
+                                                    (scale-radius (max 0 radius) scale))
+                                                  radii))))
+                   (when (and device-radii (some #'plusp device-radii))
+                     (let ((base (or clip
+                                     (list origin-x origin-y
+                                           (scale-length layout-width scale)
+                                           (scale-length layout-height scale)))))
+                       (append base device-radii)))))
+               (clip-bounds (or clip (and rounded-clip (subseq rounded-clip 0 4))))
+               (viewport-clip clip-bounds))
           (when source
             (destructuring-bind (source-x source-y source-width source-height) source
               (let ((x-scale (/ layout-width source-width))
@@ -1224,8 +1289,8 @@ the destination's coordinates."
                               scale)
                       draw-width (max 1 (round (* full-width x-scale scale scale-x)))
                       draw-height (max 1 (round (* full-height y-scale scale scale-y)))
-                      viewport-clip (if clip
-                                        (rect-overlap clip
+                      viewport-clip (if clip-bounds
+                                        (rect-overlap clip-bounds
                                                       (list origin-x origin-y
                                                             (scale-length layout-width scale)
                                                             (scale-length layout-height scale)))
@@ -1249,13 +1314,18 @@ the destination's coordinates."
            ;; and the downscale is bilinear.
            :filter (scale-filter scale)
            :viewport-clip viewport-clip
+           :clip-rounded rounded-clip
            :opaque (if (and (>= opacity 1) (= scale-x 1.0) (= scale-y 1.0))
                        (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
-                         (if clip
-                             (loop for rect in rects
-                                   for overlap = (rect-overlap rect clip)
-                                   when (and (plusp (third overlap)) (plusp (fourth overlap)))
-                                     collect overlap)
+                         (when clip-bounds
+                           (setf rects
+                                 (loop for rect in rects
+                                       for overlap = (rect-overlap rect clip-bounds)
+                                       when (and (plusp (third overlap))
+                                                 (plusp (fourth overlap)))
+                                         collect overlap)))
+                         (if rounded-clip
+                             (rounded-clip-opaque-rects rects rounded-clip)
                              rects))
                        nil)
            :damage (if (and (= scale-x 1.0) (= scale-y 1.0))
@@ -1680,7 +1750,13 @@ is the single-output case and allocates nothing."
       (setf (draw-item-opaque item) (mapcar #'shift (draw-item-opaque item))
             (draw-item-damage item) (mapcar #'shift (draw-item-damage item))
             (draw-item-viewport-clip item) (let ((clip (draw-item-viewport-clip item)))
-                                            (and clip (shift clip))))))
+                                            (and clip (shift clip)))
+            (draw-item-clip-rounded item)
+            (let ((clip (draw-item-clip-rounded item)))
+              (and clip
+                   (list (+ (first clip) dx) (+ (second clip) dy)
+                         (third clip) (fourth clip)
+                         (fifth clip) (sixth clip) (seventh clip) (eighth clip)))))))
   item)
 
 (defun draw-item-intersects-rect-p (item x y width height)
@@ -2010,7 +2086,8 @@ returns."
                                   :height (draw-item-height item)
                                   :transform (draw-item-transform item)
                                   :filter (draw-item-filter item)
-                                  :opacity opacity))
+                                  :opacity opacity
+                                  :clip-rounded (draw-item-clip-rounded item)))
         (:rect
          (let ((mesh (draw-item-mesh item)))
            (when (plusp (draw-item-blur item))

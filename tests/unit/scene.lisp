@@ -567,6 +567,22 @@ cursor image."
       (ok (= #xFF0000FF (cf:frame-pixel compositor 8 8))
           "the upper rectangle is drawn over it"))))
 
+(deftest a-buffer-nodes-rounded-clip-reaches-its-draw-item
+  (let* ((scene (scene:make-scene 100 100 :scale 2))
+         (node (scene:scene-add-node
+                scene (scene:make-buffer-node
+                       (fake-surface :width 20 :height 10 :mapped-p t))
+                :x 5 :y 6)))
+    (setf (scene:buffer-node-clip node) '(0 0 20 10)
+          (scene:buffer-node-clip-radii node) '(2 2 2 2))
+    (let ((item (find node (scene:scene-draw-list scene)
+                      :key #'scene:draw-item-node)))
+      (ok (equal '(10 12 40 20 4 4 4 4)
+                 (scene:draw-item-clip-rounded item))
+          "the clip and corner radii are converted to device pixels")
+      (ok (equal '(10 12 40 20) (scene::draw-item-viewport-clip item))
+          "and the clip's bounding rectangle bounds the draw"))))
+
 (deftest a-meshed-chrome-node-carries-its-warp-into-the-draw-list
   (let* ((scene (scene:make-scene 100 100))
          (rect (scene:scene-add-node scene (scene:make-rect-node 20 10 #xFF112233)

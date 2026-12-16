@@ -684,6 +684,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:draw-item-source-height
    #:draw-item-cursor-p
    #:draw-item-mesh
+   #:draw-item-clip-rounded
    ;; The content damage a client reported for this frame's item, in device pixels
    #:draw-item-damage
    ;; Nodes
@@ -708,6 +709,7 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:make-buffer-node
    #:buffer-node-surface
    #:buffer-node-clip
+   #:buffer-node-clip-radii
    #:rect-node
    #:make-rect-node
    #:rect-node-color

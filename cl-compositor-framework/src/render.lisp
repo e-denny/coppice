@@ -932,7 +932,8 @@ a renderer without a rounded primitive keeps a visible border rather than none."
               (fill-rect target (- (+ x width) thickness) (+ y thickness) thickness
                          (- height (* 2 thickness)) argb :opacity opacity)))))))
 
-(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity)
+(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity
+                                                   clip-rounded)
   (:documentation
    "Draw a client's wl_shm BUFFER into the WIDTH x HEIGHT rectangle at X, Y.
 
@@ -940,7 +941,11 @@ X and Y default to 0.  WIDTH and HEIGHT default to the buffer's own size, the 1:
 case, so the ratio between them and the buffer is the client's buffer scale.
 TRANSFORM is a wl_output.transform value and FILTER is :NEAREST or :BILINEAR.  OPACITY,
 defaulting to one, multiplies the result for a node an animation is fading.
-Returns true when it drew, and NIL for a buffer format the renderer cannot draw."))
+CLIP-ROUNDED, when non-NIL, is a device-space rounded clip (X Y WIDTH HEIGHT TL TR BR BL)
+whose corner radii are in device pixels; the buffer is drawn only inside that shape, with
+the corners antialiased against the target, and parts outside its bounding rectangle are
+not drawn.  Returns true when it drew, and NIL for a buffer format the renderer cannot
+draw."))
 
 (defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height
                                                      filter opacity)

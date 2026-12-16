@@ -2167,7 +2167,7 @@ wears the active colours and, in a scrolling strip, the columns are laid out aro
                      (equal (slot-value animation 'key)
                             (list :layout-frame frame)))
                    (compositor-animations compositor))
-          (sync-window-geometry-clip surface)
+          (sync-window-geometry-clip surface frame)
           (progn
             (resync-frame-decoration frame)
             (resync-window-position surface frame compositor)))
