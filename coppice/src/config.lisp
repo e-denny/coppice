@@ -96,6 +96,8 @@ and the session keeps running."
         (compositor-cursor-size compositor) +cursor-size+
         (compositor-cursor-theme compositor) nil
         (compositor-lock-command compositor) nil
+        (compositor-xwayland-enabled compositor) nil
+        (compositor-xwayland-command compositor) nil
         (compositor-configured-outputs compositor) nil
         (compositor-region-definitions compositor) nil
         (compositor-region-splits compositor) nil

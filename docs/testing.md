@@ -67,12 +67,12 @@ ASDF. Assertions are Rove's own: `(ok FORM "description")` for a predicate, and
 `(ok (signals FORM 'condition-type))` for an expected error; a failure prints the test name,
 the assertion, its source location and the arguments' values.
 
-The scripts go through `wayland.test.runner`, which names the forty-three suites instead of
+The scripts go through `wayland.test.runner`, which names the forty-seven suites instead of
 letting Rove find them from the system. Rove's lookup maps each fasl back to its source, which
 only holds when the fasl is in ASDF's user cache; a build with a different output translation
 (a cold-cache check, a packager) would otherwise run zero suites and report success. The runner
 also fails when a named suite is missing or empty, so "green" always means the whole suite --
-1,286 tests at the time of writing -- ran.
+1,424 tests at the time of writing -- ran.
 
 `wayland.test.data-device` is the newest suite and the reason it exists is worth a sentence:
 GDK binds `wl_seat` only after it has seen `wl_compositor` **and** `wl_data_device_manager`
@@ -1031,6 +1031,22 @@ compiles all 69 files into throwaway packages without loading them (duplicate in
 versions across the corpus make loading unsafe, compiling is local), and the demo clause is
 skipped rather than failed when there is no `WAYLAND_DISPLAY` socket, so the gate runs
 headless apart from that one clause.
+
+A standalone phase-7 gate, **`scripts/syncobj-gate.sh`** (`scripts/syncobj-gate.lisp`),
+checks the DRM synchronization-object calls behind `linux-drm-syncobj-v1` on a render node:
+it creates a syncobj, exports and imports it, signals timeline points and waits on them,
+and destroys both handles, without taking DRM master or touching a mode.  A machine with no
+render node or no timeline-syncobj capability answers 77 (SKIP); the protocol state machine,
+commit errors, waits and releases are pinned by the `wayland.test.syncobj` unit suite.
+
+A second phase-7 gate, **`scripts/xwayland-gate.sh`** (`scripts/xwayland-gate.lisp`), runs a
+real `xwayland-satellite` against a headless coppice session and a real `xprop`: the session
+starts nothing until the client connects, the satellite's `-listenfd` descriptors reach
+Xwayland, `DISPLAY` is in a child's environment, killing the satellite triggers a supervised
+restart that serves a second `xprop`, and stopping the session removes the socket and lock.
+It reports 16 checks and answers 77 (SKIP) without `xwayland-satellite` or `xprop`; the unit
+suite `wayland.test.xwayland` pins the lock/socket allocation, on-demand launching, backoff,
+`DISPLAY` and configuration reload without touching `/tmp/.X11-unix`.
 
 ## 3. Wire codec
 

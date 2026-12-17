@@ -1,8 +1,9 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; xdg-shell version 1 on the server side: xdg_wm_base, xdg_surface,
-;;;; xdg_toplevel, xdg_positioner and xdg_popup.
+;;;; xdg-shell on the server side: xdg_wm_base, xdg_surface, xdg_toplevel,
+;;;; xdg_positioner and xdg_popup.  The implemented requests are version 1; the global is
+;;;; advertised at version 2, whose only addition is the tiled state values (D262).
 ;;;;
 ;;;; These objects are the state machine a client needs to put a window on screen,
 ;;;; and no more (docs/framework.md §6).  The handshake: get_xdg_surface,
@@ -29,7 +30,7 @@
 ;;;;
 ;;;; A request with no method is unimplemented, and the dispatch layer turns it
 ;;;; into wl_display.error implementation.  Decoration negotiation and the v3 popup
-;;;; requests are absent because the v1 global does not advertise them.
+;;;; requests are absent because the advertised version does not include them.
 
 (in-package #:wayland.server)
 
@@ -807,8 +808,8 @@ already acknowledged (pending: ~S)"
 TOPLEVEL is the role object, and SEAT the seat the client named, resolved, or NIL if
 it named something else.  The default does nothing, because grabbing is compositor
 policy.  A compositor that honors the request sends the matching `move' event to the
-client when the grab ends; that event is xdg-shell v5 and this global is v1, so there
-is nothing to send here.")
+client when the grab ends; that event is xdg-shell v5 and this global advertises v2,
+so there is nothing to send here.")
   (:method (surface toplevel serial seat)
     (declare (ignore surface toplevel serial seat))
     nil))

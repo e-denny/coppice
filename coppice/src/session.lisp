@@ -99,7 +99,7 @@ default that quietly drew nothing is what a console start used to get (D230)."
 ;;; Where the session's services look for it
 ;;; ---------------------------------------------------------------------------
 
-(defun publish-display-name (name)
+(defun publish-display-name (name &optional x-display)
   "Tell the user manager and D-Bus activation that this session is on display NAME.
 
 Anything started outside the compositor -- a portal, a passphrase prompter, a systemd
@@ -110,23 +110,28 @@ session, the parent.  That is a dialog belonging to this session opening on anot
 screen, and it is how a user manager comes to say WAYLAND_DISPLAY=wayland-0 while the
 session in front of a person is coppice-1.
 
-Both calls are best effort, and a missing command is skipped rather than signalled: a
-machine with no user manager, no session bus, or no DBUS-UPDATE-ACTIVATION-ENVIRONMENT
-has services that are addressed by hand, which is not a reason to refuse a session.  A
-command that is there and fails is one warning in the log, because the alternative is a
-session whose dialogs quietly appear on the other screen and no record of why.  Returns
-NAME."
-  (let ((assignment (format nil "WAYLAND_DISPLAY=~A" name)))
-    (dolist (command (list (list "systemctl" "--user" "set-environment" assignment)
-                           (list "dbus-update-activation-environment"
-                                 "--systemd" assignment)))
+X-DISPLAY, when given, is published as DISPLAY in the same assignment list, because a
+service that starts an X11 program reads its environment from the session bus rather
+than from this process.  Both calls are best effort, and a missing command is skipped
+rather than signalled: a machine with no user manager, no session bus, or no
+DBUS-UPDATE-ACTIVATION-ENVIRONMENT has services that are addressed by hand, which is
+not a reason to refuse a session.  A command that is there and fails is one warning in
+the log, because the alternative is a session whose dialogs quietly appear on the other
+screen and no record of why.  Returns NAME."
+  (let* ((words (append (list (format nil "WAYLAND_DISPLAY=~A" name))
+                        (when x-display
+                          (list (format nil "DISPLAY=~A" x-display)))))
+         (commands (list (append (list "systemctl" "--user" "set-environment") words)
+                         (append (list "dbus-update-activation-environment" "--systemd")
+                                 words))))
+    (dolist (command commands)
       (when (program-found-p (first command))
         (handler-case
             (uiop:run-program command :output nil :error-output nil
                                       :ignore-error-status t)
           (error (condition)
-            (srv:log-message :warn "session: ~A was not told about ~A: ~A"
-                             (first command) name condition)))))
+            (srv:log-message :warn "session: ~A was not told about ~{~A~^ ~}: ~A"
+                             (first command) words condition)))))
     name))
 
 ;;; ---------------------------------------------------------------------------
@@ -901,6 +906,9 @@ is missing, the seat is refused, or the screen cannot be programmed."
       ;; Loading the configuration is the one unbounded step between the guard's start
       ;; and the loop: a file that compiles for a while is progress, not a hang.
       (note-cycle session)
+      ;; A configuration may have enabled managed Xwayland; its sockets and DISPLAY must
+      ;; exist before startup hooks spawn programs, because those programs inherit them.
+      (sync-xwayland (session-compositor session))
       ;; Startup hooks run once the session can draw and its configuration is in force:
       ;; a hook that maps a window or reads a workspace should see both.
       (coppice.init:run-hooks coppice.init:*startup-hook* (session-compositor session))
@@ -947,6 +955,9 @@ its parent gets a new layout."
     ;; A lock client that has exited is noticed here, once per cycle, rather than when
     ;; the next lock is wanted: a lock screen that died has to be in the log.
     (supervise-lock-client compositor)
+    ;; The Xwayland satellite is supervised the same way, and a crash that happened while
+    ;; the compositor was busy is restarted on the first cycle whose backoff has elapsed.
+    (supervise-xwayland compositor)
     ;; And logind's signals are read here, for the same reason: a sleep or a lock request
     ;; that arrived while the compositor was drawing is acted on at the end of the cycle.
     (poll-logind-monitor compositor))
@@ -991,6 +1002,7 @@ twice finds the work already done."
       (ignore-errors (stop-eval-channel (session-eval-channel session)))
       (stop-config-watch session)
       (stop-logind-monitor compositor)
+      (ignore-errors (stop-xwayland compositor))
       (when input
         (ignore-errors (cf:stop-input input)))
       ;; The connector screens go first and the first screen last: it is the one

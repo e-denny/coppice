@@ -1092,6 +1092,17 @@ card would have been given.")
    #:+drm-format-mod-invalid+
    #:drm-import-dmabuf
    #:drm-release-dmabuf-import
+   ;; Synchronization objects: explicit sync's kernel calls
+   #:drm-syncobj-timeline-supported-p
+   #:drm-syncobj-create
+   #:drm-syncobj-export-fd
+   #:drm-syncobj-import-timeline
+   #:drm-syncobj-destroy-timeline
+   #:drm-syncobj-timeline-wait
+   #:drm-syncobj-timeline-signal
+   #:drm-syncobj-timeout-nsec
+   #:+cap-syncobj+
+   #:+cap-syncobj-timeline+
    #:+drm-format-mod-linear+
    #:drm-remove-framebuffer
    #:drm-destroy-dumb
@@ -1285,6 +1296,35 @@ card would have been given.")
    #:drm-sysfs-cards
    #:drm-sysfs-state
    #:drm-sysfs-driver-name))
+
+(defpackage #:cf.syncobj
+  (:use #:cl)
+  (:local-nicknames (#:drm #:cf.backend.drm)
+                    (#:render #:cf.render)
+                    (#:srv #:wayland.server))
+  (:documentation
+   "Explicit synchronization's framework half: linux-drm-syncobj-v1 over DRM.
+
+The protocol state machine lives in cl-wayland-server/src/sync-drm.lisp.  This
+module binds its four backend generics to the DRM device's syncobj calls, marks
+linux-dmabuf buffers as supporting explicit sync, and decides when a session
+advertises wp_linux_drm_syncobj_manager_v1: only when the renderer already
+offers linux-dmabuf (or the buffer type is unsupported and the global would
+promise nothing) and the card advertises timeline syncobjs.  A headless or
+nested session without a DRM descriptor does not advertise it.")
+  (:export
+   #:drm-syncobj-backend
+   #:make-drm-syncobj-backend
+   #:drm-syncobj-backend-device
+   #:drm-syncobj-backend-device-function
+   #:drm-syncobj-backend-current-device
+   #:drm-syncobj-handle
+   #:make-drm-syncobj-handle
+   #:drm-syncobj-handle-p
+   #:drm-syncobj-handle-device
+   #:drm-syncobj-handle-handle
+   #:ensure-syncobj-global
+   #:display-offers-interface-p))
 
 (defpackage #:cf.session
   (:use #:cl)
@@ -1849,7 +1889,8 @@ the INJECT-* calls stand in for an input device.")
                     (#:render #:cf.render)
                     (#:pix #:cf.render.pixman)
                     (#:srv #:wayland.server)
-                    (#:scene #:cf.scene))
+                    (#:scene #:cf.scene)
+                    (#:syncobj #:cf.syncobj))
   (:documentation
    "The card a seat hands out: a DRM output that lives through a VT switch
 (docs/framework.md §2).

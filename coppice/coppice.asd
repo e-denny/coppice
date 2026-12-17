@@ -44,12 +44,16 @@ and a control surface that is just the running Lisp image."
                ;; choosing the layout that divides one.
                (:file "src/groups")
                (:file "src/config")
+               (:file "src/lock")
+               (:file "src/spawn")
+               ;; Managed Xwayland: the X11 sockets, the satellite child and DISPLAY for
+               ;; children.  After LOCK/SPAWN, whose environment and program lookup it
+               ;; uses, and before INIT, whose load ends by applying its configuration.
+               (:file "src/xwayland")
                ;; The evaluated configuration: COPPICE-USER, its section macros' recording,
                ;; hooks and advice (D141).  After CONFIG, because it hands the forms it
                ;; collects to the checker, and before SESSION, which loads with it.
                (:file "src/init")
-               (:file "src/lock")
-               (:file "src/spawn")
                (:file "src/logind")
                ;; The control channel a script uses: forms over a Unix socket, evaluated at
                ;; a reactor safe point.  After CONFIG (a read-only channel asks the command

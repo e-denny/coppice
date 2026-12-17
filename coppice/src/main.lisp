@@ -245,7 +245,8 @@ ARGUMENTS defaults to the process command line.  Returns 0 after a normal stop o
               ;; services outside it to tell.
               (publish-display-name
                (srv:display-name
-                (cf:compositor-display (session-compositor session))))
+                (cf:compositor-display (session-compositor session)))
+               (xwayland-display (session-compositor session)))
               (install-stop-signals session)
               (format t "coppice: ~A session on ~A, ~Dx~D, ~D workspace~:P~%"
                       (string-downcase (symbol-name (session-mode session)))

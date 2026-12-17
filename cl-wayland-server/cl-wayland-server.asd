@@ -40,6 +40,7 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                (:file "src/cursor-shape")
                (:file "src/color-management")
                (:file "src/tearing-control")
+               (:file "src/sync-drm")
                (:file "src/seat")
                (:file "src/primary-selection")
                (:file "src/events")

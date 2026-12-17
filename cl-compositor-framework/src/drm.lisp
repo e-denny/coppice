@@ -322,6 +322,12 @@ without atomic commits.")
 (defconstant +cap-cursor-height+ 9)
 (defconstant +cap-async-page-flip+ 7)
 (defconstant +cap-atomic-async-page-flip+ #x15)
+;; DRM_CAP_SYNCOBJ and DRM_CAP_SYNCOBJ_TIMELINE: explicit synchronization needs
+;; the second, because timeline points are what linux-drm-syncobj names.
+(defconstant +cap-syncobj+ #x13)
+(defconstant +cap-syncobj-timeline+ #x14)
+(defconstant +drm-etimedout+ 110
+  "ETIMEDOUT: what DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT returns when the deadline passes.")
 
 (defconstant +property-immutable+ 1
   "DRM_MODE_PROP_IMMUTABLE: a property the kernel owns, which an atomic request must
@@ -460,6 +466,30 @@ call site."
 ;; the handle and the dma-buf can be released independently.
 (cffi:defcfun ("drmPrimeHandleToFD" %drm-prime-handle-to-fd) :int
   (fd :int) (handle :uint32) (flags :uint32) (prime-fd :pointer))
+
+;; DRM synchronization objects.  A syncobj is a kernel object, an fd is the way
+;; another process names it, and a timeline point is a 64-bit value on it.  The
+;; libdrm helpers are plain C ABI calls with no struct layout to transcribe, which
+;; is why explicit sync needs no Rust shim (D261): the fd import, wait and signal
+;; calls go straight through these CFFI stubs.
+(cffi:defcfun ("drmSyncobjCreate" %drm-syncobj-create) :int
+  (fd :int) (flags :uint32) (handle :pointer))
+
+(cffi:defcfun ("drmSyncobjDestroy" %drm-syncobj-destroy) :int
+  (fd :int) (handle :uint32))
+
+(cffi:defcfun ("drmSyncobjHandleToFD" %drm-syncobj-handle-to-fd) :int
+  (fd :int) (handle :uint32) (obj-fd :pointer))
+
+(cffi:defcfun ("drmSyncobjFDToHandle" %drm-syncobj-fd-to-handle) :int
+  (fd :int) (obj-fd :int) (handle :pointer))
+
+(cffi:defcfun ("drmSyncobjTimelineWait" %drm-syncobj-timeline-wait) :int
+  (fd :int) (handles :pointer) (points :pointer) (num-handles :uint)
+  (timeout-nsec :int64) (flags :uint) (first-signaled :pointer))
+
+(cffi:defcfun ("drmSyncobjTimelineSignal" %drm-syncobj-timeline-signal) :int
+  (fd :int) (handles :pointer) (points :pointer) (num-handles :uint))
 
 (cffi:defcfun ("drmModeDestroyDumbBuffer" %drm-mode-destroy-dumb-buffer) :int
   (fd :int) (handle :uint32))
@@ -2060,6 +2090,48 @@ ioctl's flag for a tearable flip."))
 One read(2) can hold several events, so what is not consumed is kept on the device; a
 partial record at the end of a read is kept as octets and prepended to the next one."))
 
+(defgeneric drm-syncobj-timeline-supported-p (device)
+  (:documentation
+   "True when DEVICE's driver exports timeline synchronization objects.
+
+Both DRM_CAP_SYNCOBJ and DRM_CAP_SYNCOBJ_TIMELINE must be set: linux-drm-syncobj
+uses timeline points, which a binary-syncobj-only driver cannot honour."))
+
+(defgeneric drm-syncobj-create (device &key signaled)
+  (:documentation
+   "Create a synchronization object on DEVICE and return its handle.
+
+SIGNALED-P asks for the initial binary fence to be signalled, which is what a
+gate or test wants for a timeline it will only read; a compositor's client
+timelines arrive already made through DRM-SYNCOBJ-IMPORT-TIMELINE."))
+
+(defgeneric drm-syncobj-export-fd (device handle)
+  (:documentation
+   "Return a new descriptor naming syncobj HANDLE on DEVICE, for a test or gate."))
+
+(defgeneric drm-syncobj-import-timeline (device descriptor)
+  (:documentation
+   "Import DESCRIPTOR's DRM syncobj as a timeline handle on DEVICE.
+
+Returns the handle number.  The descriptor is the client's and stays open; the
+caller closes its own copy after this returns."))
+
+(defgeneric drm-syncobj-destroy-timeline (device handle)
+  (:documentation
+   "Destroy syncobj HANDLE on DEVICE; returns true when the kernel took it."))
+
+(defgeneric drm-syncobj-timeline-wait (device handle point &key timeout-ms)
+  (:documentation
+   "Wait until timeline HANDLE on DEVICE reaches POINT.
+
+TIMEOUT-MS (default 1000) is a relative limit converted to the absolute monotonic
+nanosecond deadline the kernel ioctl takes.  Returns true when the point is
+reached and NIL when the deadline passes; other kernel refusals signal DRM-ERROR."))
+
+(defgeneric drm-syncobj-timeline-signal (device handle point)
+  (:documentation
+   "Signal timeline POINT on HANDLE; returns true when the kernel took it."))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The contract
 ;;; ---------------------------------------------------------------------------
@@ -2153,6 +2225,94 @@ from: three references to one allocation, released separately."))
     (when (minusp (%drm-close-buffer-handle (device-fd device) handle))
       (drm-failed 'drmCloseBufferHandle :path (drm-device-path device))))
   handle)
+
+;;; ---------------------------------------------------------------------------
+;;; DRM synchronization objects
+;;; ---------------------------------------------------------------------------
+
+(defmethod drm-syncobj-timeline-supported-p ((device drm-device))
+  "True when DEVICE advertises both syncobjs and timeline syncobjs."
+  (and (drm-device-open-p device)
+       (let ((fd (drm-device-fd device)))
+         (and (plusp (capability fd +cap-syncobj+))
+              (plusp (capability fd +cap-syncobj-timeline+))))))
+
+(defmethod drm-syncobj-create ((device drm-device) &key signaled)
+  "Create a syncobj on DEVICE and return its handle."
+  (cffi:with-foreign-object (handle :uint32)
+    (setf (cffi:mem-ref handle :uint32) 0)
+    (let ((result (%drm-syncobj-create (device-fd device)
+                                       (if signaled 1 0) handle)))
+      (when (minusp result)
+        (drm-failed 'drmSyncobjCreate :errno (result-errno result)
+                                     :path (drm-device-path device))))
+    (cffi:mem-ref handle :uint32)))
+
+(defmethod drm-syncobj-export-fd ((device drm-device) handle)
+  "Return a descriptor naming syncobj HANDLE on DEVICE."
+  (cffi:with-foreign-object (fd :int)
+    (setf (cffi:mem-ref fd :int) -1)
+    (let ((result (%drm-syncobj-handle-to-fd (device-fd device) handle fd)))
+      (when (minusp result)
+        (drm-failed 'drmSyncobjHandleToFD :errno (result-errno result)
+                                           :path (drm-device-path device))))
+    (cffi:mem-ref fd :int)))
+
+(defmethod drm-syncobj-import-timeline ((device drm-device) descriptor)
+  "Import DESCRIPTOR as a timeline syncobj handle on DEVICE."
+  (cffi:with-foreign-object (handle :uint32)
+    (setf (cffi:mem-ref handle :uint32) 0)
+    (let ((result (%drm-syncobj-fd-to-handle (device-fd device) descriptor handle)))
+      (when (minusp result)
+        (drm-failed 'drmSyncobjFDToHandle :errno (result-errno result)
+                                          :path (drm-device-path device))))
+    (cffi:mem-ref handle :uint32)))
+
+(defmethod drm-syncobj-destroy-timeline ((device drm-device) handle)
+  "Destroy syncobj HANDLE on DEVICE."
+  (let ((result (%drm-syncobj-destroy (device-fd device) handle)))
+    (when (minusp result)
+      (drm-failed 'drmSyncobjDestroy :errno (result-errno result)
+                                     :path (drm-device-path device))))
+  t)
+
+(defun drm-syncobj-timeout-nsec (timeout-ms)
+  "The absolute CLOCK_MONOTONIC nanosecond deadline TIMEOUT-MS from now.
+
+DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT's timeout is absolute, not relative: a small
+relative value like 1000 lands in the past and is refused as EINVAL instead of
+waiting.  The conversion is one pure function so the unit tests can pin that."
+  (round (+ (* (ffi:monotonic-seconds) 1d9)
+            (* timeout-ms 1d6))))
+
+(defmethod drm-syncobj-timeline-wait ((device drm-device) handle point
+                                      &key (timeout-ms 1000))
+  "Wait for HANDLE to reach POINT, up to TIMEOUT-MS; true when reached."
+  (cffi:with-foreign-objects ((handles :uint32) (points :uint64)
+                              (first :uint32))
+    (setf (cffi:mem-ref handles :uint32) handle
+          (cffi:mem-ref points :uint64) point
+          (cffi:mem-ref first :uint32) 0)
+    (let* ((deadline (drm-syncobj-timeout-nsec timeout-ms))
+           (result (%drm-syncobj-timeline-wait (device-fd device)
+                                               handles points 1 deadline 0 first)))
+      (cond
+        ((zerop result) t)
+        ((= (result-errno result) +drm-etimedout+) nil)
+        (t (drm-failed 'drmSyncobjTimelineWait :errno (result-errno result)
+                                                 :path (drm-device-path device)))))))
+
+(defmethod drm-syncobj-timeline-signal ((device drm-device) handle point)
+  "Signal timeline POINT on HANDLE; true when the kernel took it."
+  (cffi:with-foreign-objects ((handles :uint32) (points :uint64))
+    (setf (cffi:mem-ref handles :uint32) handle
+          (cffi:mem-ref points :uint64) point)
+    (let ((result (%drm-syncobj-timeline-signal (device-fd device)
+                                                handles points 1)))
+      (when (minusp result)
+        (drm-failed 'drmSyncobjTimelineSignal :errno (result-errno result)
+                                               :path (drm-device-path device))))
+    t))
 
 (defgeneric drm-add-framebuffer2 (device &key width height fourcc handle pitch offset modifier)
   (:documentation

@@ -467,6 +467,10 @@ bookkeeping.  A check passes NIL and removes the hooks it installed when it retu
           (coppice:sync-usable-area compositor)
           (cf:arrange-layer-surfaces compositor)
           (coppice:refresh-layer-layout compositor)
+          ;; The file has run: a reload that omitted SET-XWAYLAND must turn off a
+          ;; supervisor the previous file started, while one that named the same
+          ;; settings kept it running throughout.
+          (coppice::sync-xwayland compositor)
           compositor)
       (config-error (condition)
         (ignore-errors (clear-extension *extension-context*))
@@ -495,6 +499,7 @@ compositor, or NIL and the CONFIG-ERROR.  The compositor is closed before return
   (let* ((directory (format nil "/tmp/coppice-check-~D-~D/"
                             (get-universal-time) (random 1000000)))
          (coppice:*compositor* coppice:*compositor*)
+         (coppice::*xwayland-defer* t)
          (compositor nil))
     (ensure-directories-exist directory)
     (unwind-protect

@@ -218,6 +218,13 @@ Alt for both.  Ctrl is the layer the nested map has always used for a nudge.")
      "CLUTTER_BACKEND" "wayland"              ; the GNOME-era toolkits
      "ELECTRON_OZONE_PLATFORM_HINT" "auto")   ; Electron's own way of saying "prefer Wayland"
 
+;;; Xwayland.  When xwayland-satellite is installed, the compositor owns the X11 socket,
+;;; starts the satellite only when an X client first connects, and gives children DISPLAY;
+;;; a crash is restarted without a key or a manual launch.  Remove this block to leave X11
+;;; to the environment the session inherited.
+(when (program-found-p "xwayland-satellite")
+  (set-xwayland :enabled t))
+
 ;;; The pointer gesture.  A modifier and the left button drag a floating window, resize it
 ;;; from an edge or corner, or move a region split's line; Super is the default, and a
 ;;; session nested inside a compositor that takes Super names another one instead.

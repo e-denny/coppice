@@ -92,6 +92,7 @@
 (defconstant +o-wronly+ 1)
 (defconstant +o-rdwr+ 2)
 (defconstant +o-creat+ #x40)
+(defconstant +o-excl+ #x80)
 (defconstant +o-cloexec+ #x80000)
 ;; flock(2): LOCK_EX | LOCK_NB.  The lock is advisory and belongs to the open
 ;; file description, so two servers in one image (a nested compositor, a test
@@ -388,25 +389,33 @@ Xwayland or a spawned client."
 ;;; Connecting
 ;;; ---------------------------------------------------------------------------
 
-(defun fill-sockaddr-un (address path operation)
+(defun fill-sockaddr-un (address path operation &key abstract)
   "Write PATH into ADDRESS as an AF_UNIX address and return the address length.
 
 ADDRESS points at a struct sockaddr_un.  OPERATION names the caller in the
-condition report.  Signals IO-ERROR with ENAMETOOLONG when PATH does not fit
-in sun_path."
-  (let ((path-field (cffi:foreign-slot-pointer address '(:struct sockaddr-un) 'path)))
+condition report.  With ABSTRACT true PATH is an abstract name and the address
+length is the family field plus the leading NUL and the name; otherwise PATH is
+a filesystem path and the length is the whole struct.  Signals IO-ERROR with
+ENAMETOOLONG when PATH does not fit in sun_path."
+  (let ((path-field (cffi:foreign-slot-pointer address '(:struct sockaddr-un) 'path))
+        (octets-length 0))
     (setf (cffi:foreign-slot-value address '(:struct sockaddr-un) 'family) +af-unix+)
     (cffi:with-foreign-string (octets path)
-      (let ((octets-length (%strlen octets)))
-        (when (>= octets-length +unix-path-max+)
-          (error 'io-error :operation operation :errno +enametoolong+))
-        ;; A byte loop rather than memcpy: at most 108 octets, and the NUL
-        ;; must be copied too, because WITH-FOREIGN-OBJECT does not zero the
-        ;; path array.
-        (loop for index from 0 to octets-length
-              do (setf (cffi:mem-aref path-field :char index)
-                       (cffi:mem-aref octets :char index))))))
-  (cffi:foreign-type-size '(:struct sockaddr-un)))
+      (setf octets-length (%strlen octets))
+      (when (>= (+ octets-length (if abstract 1 0)) +unix-path-max+)
+        (error 'io-error :operation operation :errno +enametoolong+))
+      ;; A byte loop rather than memcpy: at most 108 octets, and the NUL
+      ;; must be copied too, because WITH-FOREIGN-OBJECT does not zero the
+      ;; path array.  An abstract name starts with a NUL of its own.
+      (when abstract
+        (setf (cffi:mem-aref path-field :char 0) 0))
+      (loop for index from 0 to octets-length
+            do (setf (cffi:mem-aref path-field :char (+ index (if abstract 1 0)))
+                     (cffi:mem-aref octets :char index))))
+    (if abstract
+        (+ (cffi:foreign-slot-offset '(:struct sockaddr-un) 'path)
+           1 octets-length)
+        (cffi:foreign-type-size '(:struct sockaddr-un)))))
 
 (defun connect-unix-socket (path &key (nonblocking t))
   "Connect to the AF_UNIX stream socket at PATH; return a close-on-exec
@@ -448,15 +457,17 @@ use UIOP:DELETE-FILE-IF-EXISTS, which already treats a missing file as success."
     (syscall-failed 'chmod (errno)))
   path)
 
-(defun listen-unix-socket (path &key (backlog 32) (mode #o700))
+(defun listen-unix-socket (path &key (backlog 32) (mode #o700) abstract)
   "Create a listening AF_UNIX stream socket at PATH and return its descriptor.
 
 BACKLOG (default 32) is passed to listen(2).  The descriptor is non-blocking
 and close-on-exec from the moment it exists, so neither accept nor exec can leak
 it.  MODE (default #o700) is applied to the socket file with chmod(2), as
 libwayland does: fchmod does not work on sockets, and the runtime directory is a
-per-user 0700 directory, which is what makes the by-path call safe.  On any
-failure the descriptor is closed before the condition is signalled."
+per-user 0700 directory, which is what makes the by-path call safe.  When
+ABSTRACT is true PATH names an abstract socket and no file is created, so MODE
+is ignored.  On any failure the descriptor is closed before the condition is
+signalled."
   (let ((fd (%retry-on-eintr
              (lambda () (%socket +af-unix+
                                  (logior +sock-stream+ +sock-cloexec+ +sock-nonblock+)
@@ -466,12 +477,13 @@ failure the descriptor is closed before the condition is signalled."
     (handler-case
         (progn
           (cffi:with-foreign-object (address '(:struct sockaddr-un))
-            (let ((length (fill-sockaddr-un address path 'bind)))
+            (let ((length (fill-sockaddr-un address path 'bind :abstract abstract)))
               (when (minusp (%retry-on-eintr (lambda () (%bind fd address length))))
                 (syscall-failed 'bind (errno)))))
           (when (minusp (%listen fd backlog))
             (syscall-failed 'listen (errno)))
-          (chmod-path path mode)
+          (unless abstract
+            (chmod-path path mode))
           fd)
       (error (condition)
         (close-fd fd)
@@ -520,21 +532,67 @@ IO-ERROR on failure."
   "This process's effective uid, for the SO_PEERCRED policy check."
   (%geteuid))
 
-(defun dup-fd (fd)
-  "Return a close-on-exec duplicate of FD.
+(defun dup-fd (fd &key (cloexec t))
+  "Return a duplicate of FD, close-on-exec unless CLOEXEC is false.
 
 Pools duplicate the descriptor the client sent, so that closing the received
-one cannot pull the mapping out from under them."
+one cannot pull the mapping out from under them.  Setting CLOEXEC false is for
+a descriptor a child is meant to inherit -- a listening socket passed to
+Xwayland -- and the flag is cleared explicitly because dup(2) does not promise
+it either way."
   (let ((copy (%retry-on-eintr (lambda () (%dup fd)))))
     (when (minusp copy)
       (syscall-failed 'dup (errno)))
     ;; F_DUPFD_CLOEXEC would set the flag atomically; F_SETFD is the portable
     ;; pair and this is not a hot path.
-    (when (minusp (%fcntl copy +f-setfd+ +fd-cloexec+))
+    (when (minusp (%fcntl copy +f-setfd+ (if cloexec +fd-cloexec+ 0)))
       (let ((error-number (errno)))
         (close-fd copy)
         (syscall-failed 'fcntl error-number)))
     copy))
+
+(defun set-fd-blocking (fd)
+  "Clear O_NONBLOCK on FD and return FD.
+
+The listening sockets the compositor watches are non-blocking so epoll never
+blocks on them; a duplicate handed to Xwayland is made blocking again, because
+the X server accepts on it as it would on any listener it created itself."
+  (let ((flags (%fcntl fd +f-getfl+ 0)))
+    (when (minusp flags)
+      (syscall-failed 'fcntl (errno)))
+    (when (minusp (%fcntl fd +f-setfl+ (logand flags (lognot +o-nonblock+))))
+      (syscall-failed 'fcntl (errno))))
+  fd)
+
+(defun create-exclusive-file (path text &key (mode #o444))
+  "Create PATH with O_CREAT|O_EXCL and write TEXT; return true or NIL if it exists.
+
+This is the atomic name claim an X display lock needs: two servers racing for
+one display both call this, one creates the file and the other is answered NIL.
+MODE (default #o444) is applied with chmod(2) after writing, and the file is
+removed again if the write fails so a failed claim does not look taken."
+  (let ((fd (%retry-on-eintr
+             (lambda () (%open path (logior +o-wronly+ +o-creat+ +o-excl+
+                                              +o-cloexec+)
+                               mode)))))
+    (cond
+      ((>= fd 0)
+       (handler-case
+           (progn
+             (cffi:with-foreign-string (buffer text)
+               (let ((length (length text)))
+                 (let ((written (write-from-pointer fd buffer length)))
+                   (unless (= written length)
+                     (syscall-failed 'write +eagain+)))))
+             (close-fd fd)
+             (chmod-path path mode)
+             t)
+         (error (condition)
+           (close-fd fd)
+           (ignore-errors (uiop:delete-file-if-exists path))
+           (error condition))))
+      ((= (errno) +eexist+) nil)
+      (t (syscall-failed 'open (errno))))))
 
 (defun map-file (fd length &key (offset 0) (protection +prot-read+) (private nil))
   "Map LENGTH octets of FD and return the foreign pointer.

@@ -568,6 +568,24 @@ transitions and error replies the protocol requires.")
                 #:+wp-tearing-control-manager-v1-error-tearing-control-exists+
                 #:+wp-tearing-control-v1-presentation-hint-vsync+
                 #:+wp-tearing-control-v1-presentation-hint-async+)
+  ;; Explicit synchronization: the manager, timeline and surface objects.  The
+  ;; protocol state machine and backend contract live in SYNC-DRM.LISP.
+  (:import-from #:linux-drm-syncobj-v1
+                #:wp-linux-drm-syncobj-manager-v1.destroy
+                #:wp-linux-drm-syncobj-manager-v1.get-surface
+                #:wp-linux-drm-syncobj-manager-v1.import-timeline
+                #:wp-linux-drm-syncobj-timeline-v1.destroy
+                #:wp-linux-drm-syncobj-surface-v1.destroy
+                #:wp-linux-drm-syncobj-surface-v1.set-acquire-point
+                #:wp-linux-drm-syncobj-surface-v1.set-release-point
+                #:+wp-linux-drm-syncobj-manager-v1-error-surface-exists+
+                #:+wp-linux-drm-syncobj-manager-v1-error-invalid-timeline+
+                #:+wp-linux-drm-syncobj-surface-v1-error-no-surface+
+                #:+wp-linux-drm-syncobj-surface-v1-error-unsupported-buffer+
+                #:+wp-linux-drm-syncobj-surface-v1-error-no-buffer+
+                #:+wp-linux-drm-syncobj-surface-v1-error-no-acquire-point+
+                #:+wp-linux-drm-syncobj-surface-v1-error-no-release-point+
+                #:+wp-linux-drm-syncobj-surface-v1-error-conflicting-points+)
   ;; Idle inhibition.  Its objects are in OBJECTS.LISP and the state machine in
   ;; IDLE-INHIBIT.LISP; the policy that would use it belongs to the compositor.
   (:import-from #:idle-inhibit-unstable-v1
@@ -1591,6 +1609,43 @@ transitions and error replies the protocol requires.")
    #:surface-tearing-commit
    #:forget-surface-tearing-control
    #:+tearing-control-version+
+   ;; Explicit synchronization: the protocol objects, the timeline backend
+   ;; contract, the surface hooks and the frame-time wait/release calls.
+   #:wp-linux-drm-syncobj-manager-v1
+   #:wp-linux-drm-syncobj-timeline-v1
+   #:wp-linux-drm-syncobj-surface-v1
+   #:wp-linux-drm-syncobj-manager-v1-backend
+   #:wp-linux-drm-syncobj-timeline-v1-timeline
+   #:wp-linux-drm-syncobj-surface-v1-surface
+   #:surface-syncobj-surface
+   #:surface-pending-sync-acquire
+   #:surface-pending-sync-release
+   #:surface-sync-acquire-point
+   #:surface-sync-release-point
+   #:syncobj-point
+   #:syncobj-point-timeline
+   #:syncobj-point-point
+   #:syncobj-point-waited-p
+   #:syncobj-point-signaled-p
+   #:syncobj-timeline
+   #:syncobj-timeline-backend
+   #:syncobj-timeline-handle
+   #:syncobj-timeline-references
+   #:syncobj-import-timeline
+   #:syncobj-destroy-timeline
+   #:syncobj-wait-timeline
+   #:syncobj-signal-timeline
+   #:syncobj-timeline-handles-identical-p
+   #:syncobj-buffer-supported-p
+   #:add-syncobj-manager-global
+   #:surface-sync-check-commit
+   #:surface-sync-commit
+   #:surface-sync-buffer-released
+   #:surface-sync-release-pending-p
+   #:ensure-surface-sync-acquire
+   #:forget-surface-syncobj
+   #:+drm-syncobj-version+
+   #:+syncobj-wait-timeout-ms+
    ;; Globals: what the compositor offers, and the bind that hands it out.
    #:global
    #:global-name

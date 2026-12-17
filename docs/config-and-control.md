@@ -224,6 +224,7 @@ There is no schema, no reader and no checker.  Each component has a setter, and 
 | motion: curve names, effect names, defaults and per-event tables | `(set-animations &rest OPTIONS)`, `(define-curve NAME SPEC)`, `(define-effect NAME &rest OPTIONS)` |
 | the session's spacing | `(set-gaps &rest OPTIONS)` |
 | the idle policy | `(set-idle-policy &rest OPTIONS)` |
+| managed Xwayland | `(set-xwayland &rest OPTIONS)` |
 | the keyboard | `(set-keyboard &rest OPTIONS)` |
 | the pointer | `(set-pointer &rest OPTIONS)` |
 | the pointer's picture | `(set-cursor &rest OPTIONS)` |
@@ -274,6 +275,7 @@ Nothing evaluates a value at a different time from ordinary Lisp: `(set-default-
 
 (set-idle-policy :timeout 300 :blank 600
                  :lock-command '("swaylock" "-c" "101010"))
+(set-xwayland :enabled t)
 (set-keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 (set-pointer :accel-speed 0.2 :accel-profile :adaptive :natural-scroll t
              :focus-follows-mouse t :focus-delay 0.15)
@@ -418,7 +420,7 @@ its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CON
 
 | To | Call | Package |
 |---|---|---|
-| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `define-effect`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
+| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `define-effect`, `set-gaps`, `set-idle-policy`, `set-xwayland`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
 | react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
 | load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
@@ -649,8 +651,25 @@ means the program cannot run:
 ```
 
 The session's own `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are set last, so a file cannot
-point a child at the wrong socket by accident.  A program started from another terminal --
-not by this session -- does not see them.
+point a child at the wrong socket by accident; when managed Xwayland is enabled the session's
+`DISPLAY` is appended after them too.  A program started from another terminal -- not by this
+session -- does not see them.
+
+**`SET-XWAYLAND` runs X11 through `xwayland-satellite` on demand (D12, D262).**  `:ENABLED t`
+creates the X11 listening socket and display lock, gives every program this session starts
+`DISPLAY=:N`, and starts `xwayland-satellite` only when an X client first connects; the
+satellite receives the listening descriptors as `-listenfd` arguments.  `:COMMAND` replaces the
+program and arguments as a list of words, defaulting to `("xwayland-satellite")`.  A satellite
+that exits is logged and restarted with an exponential backoff, so a broken installation does
+not become a fork loop; turning the setting off, omitting it on a reload, or stopping the
+session terminates the child and removes the socket and lock.  The built-in defaults leave it
+off; the shipped configuration enables it when `xwayland-satellite` is found on `PATH`.  A
+configuration check evaluates the setter without opening a socket or claiming a display.
+
+```lisp
+(set-xwayland :enabled t)                     ; or :enabled nil to turn it off
+(set-xwayland :enabled t :command '("/usr/local/bin/xwayland-satellite"))
+```
 
 **The session's own environment is inherited, and it is smaller on a VT (D233).**  A session
 started by a login manager gets what the session manager arranged; one started from a text
@@ -666,8 +685,9 @@ manager.
 
 The same variable a session *is* travels the other way.  Once the Wayland socket is bound,
 the session tells the user manager and the D-Bus activation environment that
-`WAYLAND_DISPLAY` is its own name, because the services on the other side -- a portal, a
-password prompter, any bus-activated program -- read *that* copy, not the session's.  The
+`WAYLAND_DISPLAY` is its own name (and, when managed Xwayland is enabled, also
+`DISPLAY=:N`), because the services on the other side -- a portal, a passphrase prompter, any
+bus-activated program -- read *that* copy, not the session's.  The
 launcher cannot do it, since coppice chooses the socket name; a session that skips it
 leaves those services addressing the compositor it was nested in, or the one on the VT it
 was started from, which is how a dialog belonging to this session opens on the other one.

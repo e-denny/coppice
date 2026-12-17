@@ -48,7 +48,7 @@ empty `.asd` per system; `protocols/` populated with pinned XML.
 - [x] timerfd timers with nearest-deadline timeout computation; repeating timers
 - [x] eventfd wakeups + command queue (for threads, REPL and the control channel later)
 - [x] signalfd for `SIGCHLD`/`SIGTERM`/`SIGUSR1`; `SIGPIPE` ignored
-      (`SB-CHILD`-style reaping is wired up with `xwayland-satellite` in phase 6)
+      (SBCL's process objects reap children; coppice's Xwayland supervisor uses them, D262)
 - [x] idle callbacks; dispatch-order tests
 - [ ] re-entrancy guard is tested; the 50 ms watchdog log and the per-cycle dispatch
       budget arrive with the connection layer that can attribute a slow cycle
@@ -226,7 +226,8 @@ compositor is open below.
       (serial bookkeeping, `invalid_serial`, `unconfigured_buffer`, `already_constructed`,
       `defunct_role_object`)
 - [x] `xdg_toplevel` configure size/states, title, app_id, min/max, close
-      (`configure_bounds`/`wm_capabilities` wait for a version bump; the global is v1)
+      (`configure_bounds`/`wm_capabilities` wait for a higher version; the global is v2,
+      whose only addition is the tiled state values, D262)
 - [x] `move`/`resize` requests with serial validation, and grabs behind them (phase 3d, D33)
 - [x] `set_activated` driving a configure with the `activated` state (focus and click-to-focus
       call `set-toplevel-activated`, and the gate asserts the state array either way)
@@ -980,9 +981,32 @@ Session
       follows the real retrace on a VT output.  Hardware exercise of VRR on a real panel and
       the async-flip capability of a specific driver remain a manual card run; the unit and
       protocol tests cover the state machine, property discovery and flag plumbing.
-- [ ] explicit sync (`linux-drm-syncobj-v1`) — likely the first Rust shim (D4)
-- [ ] Xwayland: supervise `xwayland-satellite` (needs `xdg-shell` + `wp-viewporter`, both
-      above), `-listenfd` on-demand activation, `DISPLAY` for children, crash restart
+- [x] explicit sync (`linux-drm-syncobj-v1`) (D261).
+      The protocol's state machine in `cl-wayland-server/src/sync-drm.lisp` implements
+      `wp_linux_drm_syncobj_manager_v1` version 1, imported timelines with reference-counted
+      handles, and one surface object per wl_surface; acquire and release points are
+      double-buffered and validated at `wl_surface.commit` with the XML's six error codes,
+      `conflicting_points` included.  The DRM backend in `cf.backend.drm` calls libdrm's
+      timeline syncobj helpers through CFFI (no Rust shim was needed), and `cf.syncobj`
+      binds them, marks linux-dmabuf buffers supported and advertises the manager only when
+      both linux-dmabuf and timeline syncobjs are available.  A committed acquire point is
+      waited once per commit before the frame samples the buffer; the release point is
+      signalled once the buffer is released, after the renderer finishes when a frame has
+      one pending.  `scripts/syncobj-gate.sh` exercises create/export/import/signal/wait on
+      a render node (9 checks).  Known limits: the wait is a bounded CPU wait rather than
+      an EGL native-fence wait, two separate imports of one client syncobj are not
+      detected as the same timeline for `conflicting_points`, and a VT switch leaves old
+      timeline handles inert rather than re-importing them.
+- [x] Xwayland: supervise `xwayland-satellite` (needs `xdg-shell` + `wp-viewporter`, both
+      above), `-listenfd` on-demand activation, `DISPLAY` for children, crash restart (D262).
+      The compositor claims an X11 display lock and binds the filesystem and abstract
+      sockets, passes them to `xwayland-satellite` as `-listenfd` file descriptors, and
+      starts the satellite only when an X client first connects; a `(set-xwayland :enabled t)`
+      setter controls it, children get `DISPLAY` (also published with `WAYLAND_DISPLAY`),
+      a crashed satellite is restarted with backoff, and stopping or disabling releases the
+      socket and lock.  `xdg_wm_base` is advertised at version 2, the minimum the satellite
+      binds; `scripts/xwayland-gate.sh` exercises the real satellite and `xprop` on demand,
+      after a crash and through teardown (16 checks).
 - [ ] input methods (`text-input`, `input-method`), tablet, gestures, pointer constraints
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
 - [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)

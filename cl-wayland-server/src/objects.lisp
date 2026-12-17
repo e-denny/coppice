@@ -415,7 +415,17 @@ output can change while a client is bound to it."))
    (pending-presentation-hint :initform :vsync
                               :accessor surface-pending-presentation-hint)
    (presentation-hint-pending-p :initform nil
-                                :accessor surface-presentation-hint-pending-p))
+                                :accessor surface-presentation-hint-pending-p)
+   ;; Explicit synchronization (wp_linux_drm_syncobj_v1): the one surface object
+   ;; this surface may have, its double-buffered acquire and release points,
+   ;; and the points belonging to the current commit.  A point is a timeline
+   ;; handle plus a value; the pending pair is validated and moved to current
+   ;; by SURFACE-SYNC-COMMIT.
+   (syncobj-surface :initform nil :accessor surface-syncobj-surface)
+   (pending-sync-acquire :initform nil :accessor surface-pending-sync-acquire)
+   (pending-sync-release :initform nil :accessor surface-pending-sync-release)
+   (sync-acquire-point :initform nil :accessor surface-sync-acquire-point)
+   (sync-release-point :initform nil :accessor surface-sync-release-point))
   (:documentation
    "wl_surface: the pending/current double buffer of everything a client draws.
 
@@ -1714,3 +1724,42 @@ objects and their hints survive, as the protocol requires."))
 
 SURFACE is NIL once the wl_surface dies or the object is destroyed, which makes
 the object inert; the hint itself lives on the surface's double-buffered slots."))
+
+;;; ---------------------------------------------------------------------------
+;;; Explicit synchronization
+;;;
+;;; wp_linux_drm_syncobj_manager_v1, timeline and surface objects.  The state
+;;; machine is SYNC-DRM.lisp; the timeline handle itself belongs to the backend
+;;; the manager global was registered with, so this layer never touches DRM.
+;;; ---------------------------------------------------------------------------
+
+(defclass wp-linux-drm-syncobj-manager-v1 (resource)
+  ((backend :initarg :backend :initform nil
+            :accessor wp-linux-drm-syncobj-manager-v1-backend))
+  (:documentation
+   "wp_linux_drm_syncobj_manager_v1: the factory global for explicit sync.
+
+BACKEND is the DRM (or recording) implementation of the timeline calls.  The
+manager may be destroyed while its timeline and surface objects stay alive, so
+each object copies what it needs rather than keeping a link back to it."))
+
+(defclass wp-linux-drm-syncobj-timeline-v1 (resource)
+  ((timeline :initarg :timeline :initform nil
+             :accessor wp-linux-drm-syncobj-timeline-v1-timeline))
+  (:documentation
+   "wp_linux_drm_syncobj_timeline_v1: one client's imported DRM syncobj timeline.
+
+TIMELINE is the reference-counted handle wrapper from SYNC-DRM.LISP.  Destroying
+the resource drops one reference; timeline points set by surface objects keep
+their own reference so the handle outlives the resource until those points are
+replaced or released, as the protocol requires."))
+
+(defclass wp-linux-drm-syncobj-surface-v1 (resource)
+  ((surface :initarg :surface :initform nil
+            :accessor wp-linux-drm-syncobj-surface-v1-surface))
+  (:documentation
+   "wp_linux_drm_syncobj_surface_v1: the per-surface explicit-sync object.
+
+SURFACE is NIL once the wl_surface dies, which makes requests on the object
+report no_surface.  The pending and committed points live on the wl_surface,
+double-buffered with its other state."))

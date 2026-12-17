@@ -63,6 +63,7 @@
     wayland.test.output-protocols
     wayland.test.color-management
     wayland.test.tearing-control
+    wayland.test.syncobj
     wayland.test.viewporter
     wayland.test.subsurface
     wayland.test.damage-buffer
@@ -76,6 +77,7 @@
     wayland.test.coppice
     wayland.test.windows
     wayland.test.config
+    wayland.test.xwayland
     wayland.test.eval-channel)
   "The test packages, in dependency order.  Each names one file's suite.")
 

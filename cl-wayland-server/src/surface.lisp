@@ -78,6 +78,42 @@ belongs to it.  The default returns NIL.")
     (declare (ignore surface))
     nil))
 
+(defgeneric surface-sync-check-commit (surface)
+  (:documentation
+   "Check SURFACE's pending explicit-sync points against its commit.
+
+Called from APPLY-SURFACE-COMMIT before the pending buffer becomes current, so
+every wp_linux_drm_syncobj_surface_v1 protocol error is raised at the commit
+that violates it and leaves the surface's previous state intact.  The default
+does nothing, which is right for a surface with no syncobj object.  Returns NIL.")
+  (:method (surface)
+    (declare (ignore surface))
+    nil))
+
+(defgeneric surface-sync-commit (surface attached-p)
+  (:documentation
+   "Make SURFACE's pending explicit-sync points current at commit.
+
+ATTACHED-P is true when this commit carried wl_surface.attach, including an
+attach of NIL (an unmap).  A commit that attaches a buffer drops the previous
+commit's points and moves the pending pair to current; a commit that attaches
+nothing leaves the current points in place.  The default returns NIL.")
+  (:method (surface attached-p)
+    (declare (ignore surface attached-p))
+    nil))
+
+(defgeneric surface-sync-buffer-released (surface)
+  (:documentation
+   "SURFACE has finished using its current buffer.
+
+Called when the compositor releases the surface's current buffer and when a
+commit replaces the buffer, so an explicit sync release point is signalled at
+the first moment the client may safely reuse the pixels.  The default does
+nothing.  Returns NIL.")
+  (:method (surface)
+    (declare (ignore surface))
+    nil))
+
 (defgeneric surface-committed (surface damage)
   (:documentation
    "Called when SURFACE's pending state has become current.
@@ -348,6 +384,7 @@ no-op, and then the return value is NIL; otherwise it is whatever RELEASE-BUFFER
 returned."
   (let ((buffer (surface-current-buffer surface)))
     (when buffer
+      (surface-sync-buffer-released surface)
       (release-buffer buffer))))
 
 (defmethod wl-surface.set-buffer-transform ((surface surface) transform)
@@ -580,9 +617,11 @@ SURFACE."
         (damage (nreverse (surface-pending-damage surface)))
         (shell (surface-shell-surface surface)))
     ;; The role gets its veto before anything becomes visible: an xdg_surface
-    ;; refuses a buffer attached before its first configure was acked.
+    ;; refuses a buffer attached before its first configure was acked.  Explicit
+    ;; sync validates its points here too, before a bad commit changes anything.
     (when shell
       (surface-shell-check-commit shell surface))
+    (surface-sync-check-commit surface)
     (when attached-p
       (let ((old (surface-current-buffer surface))
             (new (surface-pending-buffer surface)))
@@ -601,8 +640,12 @@ SURFACE."
         ;; buffer that *was* presented has been released already and this is a
         ;; no-op.
         (when (and old (not (eq old new)))
+          (surface-sync-buffer-released surface)
           (unretain-buffer old)
-          (release-buffer old))))
+          (release-buffer old))
+        (surface-sync-commit surface t)))
+    (unless attached-p
+      (surface-sync-commit surface nil))
     (setf (surface-pending-damage surface) nil)
     ;; The buffer-coordinate damage becomes current here, alongside the state that
     ;; says how to read it.  The compositor converts it after this returns.

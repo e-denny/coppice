@@ -102,6 +102,49 @@
         (ok (not truncated))
         (ok (not eof) "EAGAIN is not end of stream")))))
 
+(deftest create-exclusive-file-refuses-an-existing-path
+  (let* ((directory (format nil "/tmp/cl-wayland-test-~D-~D/"
+                            (get-universal-time) (random 1000000)))
+         (path (merge-pathnames "claim" directory)))
+    (ensure-directories-exist path)
+    (unwind-protect
+         (progn
+           (ok (ffi:create-exclusive-file (namestring path) "first" :mode #o444)
+               "the first caller creates the file")
+           (ok (not (ffi:create-exclusive-file (namestring path) "second" :mode #o444))
+               "a second caller is refused without changing it")
+           (ok (string= "first" (uiop:read-file-string path))
+               "and the first caller's contents stand"))
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
+(deftest an-abstract-socket-binds-without-a-file
+  (let* ((name (format nil "/tmp/cl-wayland-test-abstract-~D-~D"
+                       (get-universal-time) (random 1000000)))
+         (fd nil))
+    (unwind-protect
+         (progn
+           (setf fd (ffi:listen-unix-socket name :abstract t :backlog 4))
+           (ok (integerp fd) "binding an abstract name returns a descriptor")
+           (ok (signals (ffi:listen-unix-socket name :abstract t :backlog 4)
+                        'ffi:io-error)
+               "a second bind of the same abstract name is refused")
+           (ok (not (probe-file name))
+               "no filesystem entry is made for an abstract socket"))
+      (when fd (ffi:close-fd fd)))))
+
+(deftest dup-fd-can-keep-a-descriptor-inheritable
+  (multiple-value-bind (writer reader) (ffi:make-socket-pair)
+    (let ((copy (ffi:dup-fd writer :cloexec nil)))
+      (unwind-protect
+           (progn
+             (ok (integerp copy) "the duplicate exists")
+             (ok (not (ffi:fd-cloexec-p copy))
+                 "and has no close-on-exec flag for a child to inherit")
+             (ok (ffi:fd-cloexec-p writer) "while the original keeps its flag"))
+        (ffi:close-fd copy)
+        (ffi:close-fd reader)
+        (ffi:close-fd writer)))))
+
 (deftest pump-dispatches-whole-messages
   (with-socket-pair (writer reader)
     (let ((input (io:make-input-buffer :capacity 256))

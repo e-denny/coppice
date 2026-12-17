@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Edgar Denny
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-.PHONY: check test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus first-frame render perf switcher drm drm-modeset drm-tinywl drm-demo input xkb tinywl screenshot soak gate clean
+.PHONY: check test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus first-frame render perf switcher drm drm-modeset drm-tinywl drm-demo syncobj xwayland input xkb tinywl screenshot soak gate clean
 
 check: test fuzz fuzz-client loads purity server c-probe frame xdg seat scene grab nested popup focus first-frame render screenshot perf switcher drm drm-modeset drm-tinywl input xkb tinywl
 
@@ -113,6 +113,17 @@ drm-tinywl:
 # The same path as an animation: 300 frames of double-buffered flipping.
 drm-demo:
 	./scripts/drm-demo.sh
+
+# Explicit sync's kernel path: create, export, import, signal and wait a DRM
+# syncobj timeline on a render node; no master and no mode set.  Skips (77) with
+# no render node or no timeline-syncobj capability.
+syncobj:
+	./scripts/syncobj-gate.sh
+
+# Xwayland: a real xwayland-satellite started on demand by a headless session, a
+# real X client (xprop), crash restart and teardown.  Skips (77) without the tools.
+xwayland:
+	./scripts/xwayland-gate.sh
 
 # Input: the seat this session is already inside, every event node libinput can
 # open, and an evdev code through the decoder into a real compositor.  Nothing is

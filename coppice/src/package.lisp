@@ -167,6 +167,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-animation-easing
    #:set-gaps
    #:set-idle-policy
+   #:set-xwayland
    #:set-keyboard
    #:set-pointer
    #:set-cursor
@@ -260,6 +261,22 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:compositor-lock-launcher
    #:compositor-lock-process
    #:compositor-lock-process-locked-p
+   ;; managed Xwayland: the socket, the satellite child and DISPLAY for children
+   #:xwayland-display
+   #:xwayland-environment
+   #:launch-xwayland-program
+   #:supervise-xwayland
+   #:stop-xwayland
+   #:start-xwayland-process
+   #:make-xwayland-supervisor
+   #:xwayland-process-alive-p
+   #:xwayland-process-exit-code
+   #:xwayland-terminate-process
+   #:compositor-xwayland-enabled
+   #:compositor-xwayland-command
+   #:compositor-xwayland-launcher
+   #:compositor-xwayland-supervisor
+   #:compositor-xwayland-display
    ;; logind: the session manager's sleep and lock signals
    #:start-logind-monitor
    #:poll-logind-monitor
@@ -561,6 +578,7 @@ on a VT -- and START/STOP own the lifetime of both.")
                 #:define-effect
                 #:set-gaps
                 #:set-idle-policy
+                #:set-xwayland
                 #:set-keyboard
                 #:set-pointer
                 #:set-cursor
@@ -583,6 +601,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:define-effect
    #:set-gaps
    #:set-idle-policy
+   #:set-xwayland
    #:set-keyboard
    #:set-pointer
    #:set-cursor

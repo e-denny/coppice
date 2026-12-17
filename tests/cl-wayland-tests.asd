@@ -77,6 +77,7 @@
                              (:file "output-protocols")
                              (:file "color-management")
                              (:file "tearing-control")
+                             (:file "syncobj")
                              (:file "viewporter")
                              (:file "subsurface")
                              (:file "damage-buffer")
@@ -90,6 +91,7 @@
                              (:file "coppice")
                              (:file "windows")
                              (:file "config")
+                             (:file "xwayland")
                              (:file "eval-channel"))))
   ;; The perform body is read while this file is loaded, long before the runner
   ;; is on the system, so its symbols are looked up by name.

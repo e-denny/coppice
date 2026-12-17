@@ -188,6 +188,16 @@ WORKSPACE-COUNT must be positive.  Returns the output."
    ;; the real one starts a child, which a unit-test image must not do.
    (lock-command :initform nil :accessor compositor-lock-command)
    (lock-launcher :initform nil :accessor compositor-lock-launcher)
+   ;; Managed Xwayland: whether the configuration asked for it, the satellite command,
+   ;; the launcher seam and the running supervisor with its sockets and child
+   ;; (XWAYLAND.lisp).  The DISPLAY value is kept separately because every child's
+   ;; environment and the published session environment read it without reaching into
+   ;; the supervisor.
+   (xwayland-enabled :initform nil :accessor compositor-xwayland-enabled)
+   (xwayland-command :initform nil :accessor compositor-xwayland-command)
+   (xwayland-launcher :initform nil :accessor compositor-xwayland-launcher)
+   (xwayland-supervisor :initform nil :accessor compositor-xwayland-supervisor)
+   (xwayland-display :initform nil :accessor compositor-xwayland-display)
    ;; The running lock client, or NIL.  Kept so that a second request while the first is
    ;; starting is refused, and so that an exit is noticed exactly once.
    (lock-process :initform nil :accessor compositor-lock-process)

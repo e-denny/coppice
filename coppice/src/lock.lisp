@@ -66,16 +66,29 @@ started with --runtime-dir hands its client the same directory it is using."
     (list (format nil "WAYLAND_DISPLAY=~A" (srv:display-name display))
           (format nil "XDG_RUNTIME_DIR=~A" directory))))
 
+(defun xwayland-environment (compositor)
+  "The environment word that points a child at COMPOSITOR's X11 display, or NIL.
+
+The compositor owns the X11 listening socket and its display number while managed
+Xwayland is enabled; a child gets DISPLAY only when there is such a display to point
+at, so a session with Xwayland off inherits whatever DISPLAY it was started with."
+  (let ((display (and compositor (compositor-xwayland-display compositor))))
+    (when display
+      (list (format nil "DISPLAY=~A" display)))))
+
 (defun spawn-environment (compositor)
   "The environment words a program started for COMPOSITOR is given, as a list of strings.
 
-The session's own two variables come last, so a configuration that sets WAYLAND_DISPLAY by
+The session's own variables come last, so a configuration that sets WAYLAND_DISPLAY by
 mistake still gets a client that connects to this session, and every variable
-SET-ENVIRONMENT-VARIABLES names comes before them.  A compositor that never called the
-setter answers just the two, which is what every spawn had before it existed."
+SET-ENVIRONMENT-VARIABLES names comes before them.  With managed Xwayland enabled the
+child also gets this session's DISPLAY after those, for the same reason.  A compositor
+that never called the setter answers just the session's two variables, which is what
+every spawn had before the setters existed."
   (append (loop for (name . value) in (compositor-environment compositor)
                 collect (format nil "~A=~A" name value))
-          (lock-client-environment compositor)))
+          (lock-client-environment compositor)
+          (xwayland-environment compositor)))
 
 (defun current-spawn-environment ()
   "The environment words for a program started now, or NIL outside a session.

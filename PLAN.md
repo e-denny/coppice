@@ -296,7 +296,9 @@ it, moved and resized by mouse.
 grabs —, 3e — the client library and the nested backend —, the exit slice, `cl-tinywl` — and
 3f — `xdg_popup` + `xdg_positioner` — met; a nested window on a foreign compositor is what is
 left of the phase):**
-`xdg-shell` v1 is implemented in `cl-wayland-server/src/xdg-shell.lisp`: `xdg_wm_base`
+`xdg-shell` requests at v1 are implemented in `cl-wayland-server/src/xdg-shell.lisp`, with
+the global advertised at v2 for the tiled state values `xwayland-satellite` needs (D262):
+`xdg_wm_base`
 (ping/pong, `defunct_surfaces`), `xdg_surface` (initial configure after the first commit,
 serial bookkeeping, `ack_configure`, `invalid_serial`, `defunct_role_object`,
 `already_constructed`, window geometry, `unconfigured_buffer`), and `xdg_toplevel`
@@ -1118,7 +1120,7 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `wl_compositor` v4, `damage_buffer` | 3 | landed (D178); swaylock, waybar and swaybg bind it |
 | `wl_seat`, `wl_pointer`, `wl_keyboard` | 3 | v11, incl. frame events |
 | `wl_touch` | 4 | with touch input |
-| `xdg-shell` | 3 | v7; popups/grab polish in 6 |
+| `xdg-shell` | 3 | v7 XML, global advertised at v2 (tiled states, needed by `xwayland-satellite`); popups/grab polish in 6 |
 | `wl_data_device_manager` | 6 | clipboard/DnD |
 | `wl_fixes` | 6 | optional |
 | `xdg-decoration` | 6 | server-side decorations for sane clients |
@@ -1133,7 +1135,7 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `ext-session-lock` | 6 | lock screens |
 | `wlr-output-management` | 6 | display config tools |
 | `linux-dmabuf` | 5 | with GL renderer |
-| `linux-drm-syncobj-v1` | 7 | explicit sync |
+| `linux-drm-syncobj-v1` | 7 | v1 landed (D261), explicit sync over DRM timeline syncobjs; advertise gate on dmabuf + timeline capability, CPU acquire wait and release signal |
 | `pointer-constraints`, `relative-pointer` | 7 | games |
 | `tablet`, `pointer-gestures` | 7 | |
 | `text-input`, `input-method` | 7 | IME |
@@ -1185,7 +1187,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4, gestures/tablets 7 |
 | input methods | no | 7 | |
 | pointer lock/confinement | no | 7 | |
-| Xwayland (on demand) | yes, once `viewporter` lands | 6 tail | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rest is process supervision |
+| Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); coppice owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |
 | layer shell, session lock, screencopy | yes | 6 | |
 | screen sharing via portal | yes (screencopy) | 6 | |
 | live-reloaded config with diagnostics | yes | 6 | s-expressions (D11), see `docs/config-and-control.md` |

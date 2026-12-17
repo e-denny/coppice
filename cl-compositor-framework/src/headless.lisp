@@ -975,9 +975,11 @@ global stays at version 3 rather than naming a device that does not exist."
                                :scanout-formats scanout-formats
                                :scanout-device scanout-device
                                :main-device main-device)
+    ;; xdg_wm_base version 2 adds only the tiled_left/right/top/bottom state values,
+    ;; with no new request or event; xwayland-satellite 0.8 requires at least 2.
     (srv:add-global display
                                :interface "xdg_wm_base"
-                               :version 1
+                               :version 2
                                :resource-class 'srv:xdg-wm-base
                                :bind (lambda (resource)
                                        (setf (compositor-shells compositor)
@@ -3064,6 +3066,7 @@ output's target at that output's scale.  A surface that spans two outputs is dra
 both and gets one release and one frame callback, not two."
   (let ((scene (compositor-scene compositor))
         (surfaces '())
+        (painted '())
         (target nil))
     ;; The compositor decides whether an output draws a pointer image; the scene draws
     ;; what it is told.  Two questions are projected onto the scene here rather than
@@ -3093,33 +3096,40 @@ both and gets one release and one frame callback, not two."
     (sync-subsurface-nodes compositor)
     ;; The tree is final now, so each output reads one list for both its damage and its
     ;; draw: they cannot disagree about what that output's frame contains.
-    (let ((painted '()))
-      (dolist (output (compositor-outputs compositor))
-        (multiple-value-bind (drawn frame-target)
-            (render-output-frame compositor output)
-          (when frame-target (push output painted))
-          (when (eq output (compositor-primary-output compositor))
-            (setf target frame-target))
-          (dolist (surface drawn)
-            (pushnew surface surfaces :test #'eq))))
-      ;; The clients' damage is consumed for the outputs that painted it, and only for
-      ;; those.  An output that could not draw -- a nested session whose parent has not
-      ;; released a buffer yet -- has painted nothing, so nothing has been paid: the
-      ;; surfaces still owe it, and clearing their damage here throws a client's repaint
-      ;; away with no frame left that knows about it.  A menu whose highlight moved
-      ;; during that window then keeps the old highlight for ever, which is a stale patch
-      ;; a full repaint does not have (D220).  The frame also stays due, so the callback
-      ;; that frees a buffer draws it instead of waiting for the client to change
-      ;; something else.
-      (if (null painted)
-          (setf (compositor-dirty-p compositor) t)
-          (progn
-            (dolist (output painted)
-              (scene:scene-consume-damage (output-last-items output)))
-            (setf (compositor-dirty-p compositor) nil))))
+    (dolist (output (compositor-outputs compositor))
+      (multiple-value-bind (drawn frame-target)
+          (render-output-frame compositor output)
+        (when frame-target (push output painted))
+        (when (eq output (compositor-primary-output compositor))
+          (setf target frame-target))
+        (dolist (surface drawn)
+          (pushnew surface surfaces :test #'eq))))
+    ;; The clients' damage is consumed for the outputs that painted it, and only for
+    ;; those.  An output that could not draw -- a nested session whose parent has not
+    ;; released a buffer yet -- has painted nothing, so nothing has been paid: the
+    ;; surfaces still owe it, and clearing their damage here throws a client's repaint
+    ;; away with no frame left that knows about it.  A menu whose highlight moved
+    ;; during that window then keeps the old highlight for ever, which is a stale patch
+    ;; a full repaint does not have (D220).  The frame also stays due, so the callback
+    ;; that frees a buffer draws it instead of waiting for the client to change
+    ;; something else.
+    (if (null painted)
+        (setf (compositor-dirty-p compositor) t)
+        (progn
+          (dolist (output painted)
+            (scene:scene-consume-damage (output-last-items output)))
+          (setf (compositor-dirty-p compositor) nil)))
     ;; The pixels are in the targets now, so the clients may have their buffers back --
     ;; before the frame callbacks, so a client that redraws on the callback already
     ;; knows which buffer is free.  A double-buffered client deadlocks without this.
+    ;; An explicit-sync release point is only truthful once the GPU has finished
+    ;; reading the client's buffer; when any drawn surface has one waiting, finish the
+    ;; target first, and pay that wait only on frames that actually use explicit sync.
+    (when (some #'srv:surface-sync-release-pending-p surfaces)
+      (dolist (output painted)
+        (let ((target (output-target output)))
+          (when target
+            (ignore-errors (render:flush-target target))))))
     (dolist (surface surfaces)
       (srv:release-surface-buffer surface)
       (srv:surface-presented surface)
@@ -3198,6 +3208,13 @@ nothing, which is what the framework itself owns."
            (full (eq damage :full))
            (empty (and (not full) (render:region-empty-p damage)))
            (drawn '()))
+      ;; Explicit synchronization waits once per committed point, before any
+      ;; renderer samples the surface's buffer -- compositing and direct scanout
+      ;; both read from this same draw list.
+      (dolist (item scene-items)
+        (let ((surface (scene:draw-item-surface item)))
+          (when (and surface (eq :buffer (scene:draw-item-kind item)))
+            (srv:ensure-surface-sync-acquire surface))))
       (let ((draw-start (ffi:monotonic-seconds))
             (renderer (compositor-renderer compositor)))
         (unless empty

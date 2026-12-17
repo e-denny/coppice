@@ -40,7 +40,7 @@ decomposition is the part worth copying.
 | `cf.types.compositor`, `.surface`, `.region` | `wlr_compositor`, `wlr_surface` | 2 | core protocol objects + surface state machine; advertised at version 4, so `damage_buffer` is converted at commit and a buffer a surface still shows outlives its resource (D178) |
 | `cf.types.output` | `wlr_output` protocol side | 2 | `wl_output`, `zxdg_output_v1` |
 | `cf.types.seat`, `.cursor` | `wlr_seat`, `wlr_cursor` | 3 | focus, capabilities, pointer/keyboard/touch, cursor |
-| `cf.types.xdg-shell` | `wlr_xdg_shell` | 3 | policy over the v1 state machine in `cl-wayland-server`; popups and positioners in 3f (D44) |
+| `cf.types.xdg-shell` | `wlr_xdg_shell` | 3 | policy over the v1 state machine in `cl-wayland-server`; popups and positioners in 3f (D44); the global is advertised at v2, whose only addition is the tiled state values xwayland-satellite requires (D262) |
 | `cf.types.subcompositor` | `wlr_subcompositor` | 3 | the state machine and commit rule are `cl-wayland-server/src/subcompositor.lisp` (D177); the scene gathers a surface's sub-surfaces around its node every frame, so a window's place stays the compositor's |
 | `cf.types.layer-shell` | `wlr_layer_shell_v1` | 6 | panels, notifications, exclusive zones; the state machine is `cl-wayland-server/src/layer-shell.lisp`, the placement policy `cf.backend.headless`'s `src/layer-shell.lisp`, with the two policy seams a compositor answers -- `effective-layer`, `effective-exclusive-zone` and `layer-surface-hidden-p` (D180, D189) |
 | `cf.types.data-device` | `wlr_data_device_manager` | 6 | the v3 protocol (selection + DnD) lives in `cl-wayland-server/src/data-device.lisp` and is published by the compositor (D64); primary selection and data-control are beside it in `primary-selection.lisp` and `data-control.lisp` (D165), sharing one source interface; a drawn drag icon is still phase 6 |
@@ -51,9 +51,10 @@ decomposition is the part worth copying.
 | `cf.types.activation`, `.foreign-toplevel`, `.output-management`, `.idle-inhibit`, `.shortcuts-inhibit` | same | 6 | desktop integration |
 | `cf.types.color` | `wlr_color_management` / output colour metadata | 7 | `wp_color_manager_v1` state machine in `cl-wayland-server/src/color-management.lisp`, the framework's output description and preference hooks in `src/color.lisp`, and the renderer's gamut/transfer tone mapping in `cf.render` (D259); the DRM connector's `HDR_OUTPUT_METADATA`/`Colorspace` programming is still open |
 | `cf.types.tearing` | `wlr_tearing_control` / output VRR | 7 | `wp_tearing_control_manager_v1` state machine in `cl-wayland-server/src/tearing-control.lisp`, output `adaptive-sync-p` metadata and its backend hook in `src/tearing.lisp`, and asynchronous flips through `drm-scanout-present`'s `:async-p` (D260) |
-| `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime`, `.syncobj` | same | 7 | |
+| `cf.types.syncobj` | `wlr_linux_drm_syncobj_v1` | 7 | `wp_linux_drm_syncobj_manager_v1` state machine in `cl-wayland-server/src/sync-drm.lisp`, DRM timeline calls in `cf.backend.drm` and the backend/advertise gate in `src/syncobj.lisp` (D261) |
+| `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime` | same | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
-| (none) | `wlr_xwayland` | 6 tail | deliberately absent: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12) |
+| (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and coppice supervises it on demand in `src/xwayland.lisp` (D262) |
 
 ## 2. Backends
 
@@ -478,6 +479,16 @@ better than magic, so the default is a flag, and autocreate is a convenience wra
   asked for `:async`. A VT presenter reads that flag and passes `:async-p` to the DRM flip,
   which adds the driver's asynchronous-flip flag on both the atomic and legacy paths. The
   presentation feedback's `vsync` flag follows the same answer on a real retrace.
+- **Explicit sync** (D261). `wp_linux_drm_syncobj_manager_v1` is offered only when the
+  session has both a `zwp_linux_dmabuf_v1` path and a card whose driver advertises
+  `DRM_CAP_SYNCOBJ_TIMELINE`. Each surface may have one `wp_linux_drm_syncobj_surface_v1`;
+  its acquire and release points are double-buffered, validated at `wl_surface.commit`
+  with the XML's `unsupported_buffer`, `no_buffer`, `no_acquire_point`,
+  `no_release_point` and `conflicting_points` errors, and attached to the current
+  commit. `render-output-frame` waits on a committed acquire point once before the
+  renderer samples the buffer; `render-frame` finishes the target when a drawn surface
+  has a release point pending and `release-surface-buffer` signals the release point
+  once, so the client hears it only after the compositor is done with that commit.
 
 ## 4. Scene graph
 
@@ -897,7 +908,7 @@ focus stack, cursor shapes and touch are still ahead.*
 These are the modules where "looks done" and "correct" diverge most, so the contracts are
 written down and tested:
 
-**xdg-shell** — *v1 implemented in phase 3, in `cl-wayland-server/src/xdg-shell.lisp`.* The
+**xdg-shell** — *v1 requests implemented in phase 3, in `cl-wayland-server/src/xdg-shell.lisp`, with the global advertised at version 2 (D262).* The
 protocol state machine lives with the protocol, next to `wl_surface` and `wl_shm`, because it is
 wire semantics and every compositor built on the server needs it; `cf.types.xdg-shell` is the
 part still to come, and it will hold *policy* (map/unmap events, layout, activation) as a
@@ -941,8 +952,8 @@ subclass that specialises the same hooks. What is implemented:
   compositor that draws frames uses it to lay them out again. The mode in force is kept on
   the toplevel next to the requested one, so the drawing side follows the answer rather than
   the request.
-- **Popups and positioners** are implemented at version 1, which is what the global
-  advertises. `get_popup` copies the positioner's rules (so the client may reuse or destroy the
+- **Popups and positioners** are implemented at version 1; the global advertises version 2
+  for the tiled state values only, with no newer request supported. `get_popup` copies the positioner's rules (so the client may reuse or destroy the
   positioner at once), refuses an incomplete one (`invalid_positioner`), a parent with no role
   or the popup's own surface (`invalid_popup_parent`), and a second role
   (`already_constructed`). The placement arithmetic is pure (`positioner-place`): anchor point,
@@ -961,8 +972,9 @@ subclass that specialises the same hooks. What is implemented:
   the release of a press it was not sent. Escape dismisses (the keyboard half of the dialog in
   `xdg_popup.grab`), and a grab is refused — and therefore the popup dismissed — when its serial
   is not one this display issued.
-- **Not yet**: `reposition` and reactive positioning (v3+, so the global stays at v1),
-  decoration negotiation, configure bounds and `wm_capabilities` (v4/v5).  A popup whose parent
+- **Not yet**: `reposition` and reactive positioning (v3+, so the request is refused and the
+  version ceiling remains 2), decoration negotiation, configure bounds and `wm_capabilities`
+  (v4/v5).  A popup whose parent
   is supplied by another protocol is supported for the layer shell: `zwlr_layer_surface_v1.get_popup`
   adopts it and `popup-parent-surface` gives placement the layer surface's wl_surface.
 - `move`/`resize` requests start grabs only if the serial is valid and the surface has focus.
@@ -1031,6 +1043,28 @@ passes that decision to the DRM flip as `:async-p`.  Whether the card accepts an
 asynchronous flip is queried from `DRM_CAP_ASYNC_PAGE_FLIP` (legacy) or
 `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` (atomic); a refused async flip falls back to a normal
 flip and stops being asked for on that scanout.
+
+**linux-drm-syncobj-v1** (D261): explicit synchronization for linux-dmabuf buffers.
+`cl-wayland-server/src/sync-drm.lisp` owns `wp_linux_drm_syncobj_manager_v1` version 1,
+`wp_linux_drm_syncobj_timeline_v1` and `wp_linux_drm_syncobj_surface_v1`: timeline import
+closes the request descriptor, raises `invalid_timeline` when the backend refuses it, and
+reference-counts the timeline handle so destroying the resource does not unset committed
+points; one surface object per wl_surface makes a second `get_surface` raise
+`surface_exists`; and `set_acquire_point`/`set_release_point` fill a pending pair that
+commit validation checks (a shm buffer is `unsupported_buffer`, a point without a buffer
+is `no_buffer`, a dmabuf without both points is `no_acquire_point`/`no_release_point`,
+and equal points on one timeline are `conflicting_points`). The backend contract is four
+generics: import, destroy, wait and signal. `cf.backend.drm` implements them with
+libdrm's `drmSyncobj*` helpers -- plain C ABI calls, so no Rust shim was needed -- and
+`cf.syncobj` binds them to a DRM device, marks linux-dmabuf buffers as supported and
+`ensure-syncobj-global` advertises the manager only when linux-dmabuf and timeline
+syncobjs both exist. A VT backend resolves its current device on each call so a reopened
+card does not receive a stale handle number. The acquire wait is a bounded CPU wait
+(1000 ms) before the frame is drawn or flipped; the release point is signalled when the
+surface's buffer is released, after the renderer finishes any explicit-sync frame. Known
+limits: two separate imports of the same client syncobj are not compared as one timeline
+for `conflicting_points`, and explicit sync uses a CPU wait rather than an EGL native
+fence.
 
 **xdg-output, fractional-scale and viewporter**: one geometry slice.  `xdg-output`
 describes an output's logical rectangle and name; the state is kept on the `wl_output`
@@ -1320,4 +1354,5 @@ call, anything the compositor can do interactively is scriptable, and vice versa
   compositor-owned objects, so two compositors (or a test and a session) can coexist in one
   image.
 - `wlr_xwayland`'s XWM → an external, well-scoped process that needs two protocols we
-  implement anyway (D12).
+  implement anyway (D12); coppice owns the display lock, the X11 listening sockets, the
+  on-demand satellite supervision and `DISPLAY` (D262).

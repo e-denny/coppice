@@ -141,8 +141,10 @@ mis-sized msghdr leaks descriptors without any call reporting it.")
    #:fd-open-p
    #:fd-cloexec-p
    #:set-fd-nonblocking
+   #:set-fd-blocking
    #:memfd-create
    #:dup-fd
+   #:create-exclusive-file
    #:map-file
    #:unmap-file
    #:mapped-octets

@@ -2490,6 +2490,13 @@ belongs to.  Returns COMPOSITOR."
             (headless:output-adaptive-sync-hook state) adaptive-hook)
       (when (headless:output-adaptive-sync-p state)
         (funcall adaptive-hook t)))
+    ;; Explicit sync is offered once the session has a card that supports it and a
+    ;; dma-buf path to attach the points to.  The device function lets a VT switch
+    ;; reopen the card without replacing the global clients already bound.
+    (syncobj:ensure-syncobj-global
+     (headless:compositor-display compositor)
+     (vt-output-device output)
+     :device-function (lambda () (vt-output-device output)))
     (multiple-value-bind (preparer presenter repairer)
         (make-vt-frame-hooks output :frame-log frame-log :state state)
       (let ((power (lambda (compositor on-p)

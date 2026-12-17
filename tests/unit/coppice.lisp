@@ -5760,6 +5760,26 @@ the point of the fake is that nobody has to remember to pass anything."
       (setf (uiop:getenv "PATH") saved)
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
+(deftest publishing-includes-the-x-display-when-given
+  (let* ((directory (make-test-directory))
+         (path (string-right-trim "/" directory))
+         (log (namestring (merge-pathnames "calls.log" directory)))
+         (saved (uiop:getenv "PATH")))
+    (unwind-protect
+         (progn
+           (write-fake-command directory "systemctl" log)
+           (write-fake-command directory "dbus-update-activation-environment" log)
+           (setf (uiop:getenv "PATH") path)
+           (ok (equal "coppice-5" (coppice::publish-display-name "coppice-5" ":7"))
+               "the name is answered back")
+           (let ((calls (call-log directory)))
+             (ok (search "--user set-environment WAYLAND_DISPLAY=coppice-5 DISPLAY=:7" calls)
+                 "the user manager learns both this session's Wayland and X display")
+             (ok (search "--systemd WAYLAND_DISPLAY=coppice-5 DISPLAY=:7" calls)
+                 "and so does the D-Bus activation environment")))
+      (setf (uiop:getenv "PATH") saved)
+      (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
+
 (deftest publishing-skips-commands-that-are-not-there
   (let* ((directory (make-test-directory))
          (path (string-right-trim "/" directory))
