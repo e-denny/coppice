@@ -1051,8 +1051,8 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
 
 (defmethod render:composite-buffer ((target recording-target) buffer
                                     &key x y width height transform filter opacity
-                                      clip-rounded)
-  (declare (ignore buffer transform filter opacity clip-rounded))
+                                      clip-rounded color-transform)
+  (declare (ignore buffer transform filter opacity clip-rounded color-transform))
   (push (list :composite-buffer x y width height) (recording-target-calls target))
   target)
 
@@ -1314,6 +1314,139 @@ GUARD-LENGTH): GUARD names the page in front of the target and GUARD-LENGTH its 
              (ok (not (= pixel #xFF000000)) "and the black background shows through")
              (ok (<= 120 (ldb (byte 8 16) pixel) 136)
                  "at about half intensity")))
+      (render:destroy-target target))))
+
+;;; ---------------------------------------------------------------------------
+;;; Named effects: a registry, a CPU reference and a scene node's effect
+;;; ---------------------------------------------------------------------------
+
+(deftest named-effects-are-registered-and-validated
+  (ok (render:find-effect :pixelate) "a built-in preset resolves by keyword")
+  (ok (render:find-effect "wave") "and by string, normalised to the same keyword")
+  (ok (member :swirl (render:effect-names)) "the name list includes the presets")
+  (ok (null (render:find-effect :no-such-effect)) "an unknown name resolves to NIL")
+  (unwind-protect
+       (progn
+         (ok (eq :test-glow (render:define-effect :test-glow
+                              :glsl "void main() {}" :description "test preset"))
+             "a configuration can register a name")
+         (let ((effect (render:find-effect :test-glow)))
+           (ok effect "and find it again")
+           (ok (string= "void main() {}" (render:effect-glsl effect)))
+           (ok (string= "test preset" (render:effect-description effect))))
+         (ok (signals (render:define-effect :bad :glsl 42))
+             "a non-string shader is refused")
+         (ok (signals (render:define-effect :bad :pixel 42))
+             "a non-function pixel reference is refused"))
+    (render:clear-custom-effects))
+  (ok (null (render:find-effect :test-glow))
+      "clearing custom effects forgets the configuration's names")
+  (ok (render:find-effect :pixelate) "and leaves the shipped presets in place"))
+
+(deftest an-effect-warps-the-rectangle-it-is-given
+  (let ((target (render:make-target 32 32)))
+    (unwind-protect
+         (progn
+           (render:fill-target target #xFF000000)
+           (render:fill-rect target 0 0 12 32 #xFFFFFFFF)
+           (let ((before (render:target-octets-copy target)))
+             (ok (null (render:apply-effect target :pixelate 0 0 32 32 :progress 0d0))
+                 "progress zero is the identity and draws nothing")
+             (ok (equalp before (render:target-octets-copy target))
+                 "leaving every pixel alone"))
+           (ok (render:apply-effect target :pixelate 0 0 32 32 :progress 1d0)
+               "the pixelate preset transforms the rectangle")
+           (ok (= #xFF000000 (render:target-pixel target 11 0))
+               "a block centre across the white edge samples black")
+           (ok (= #xFFFFFFFF (render:target-pixel target 0 0))
+               "a pixel well inside a block keeps its colour")
+           ;; Wave moves the vertical edge somewhere, and leaves a black pixel far away.
+           (render:fill-target target #xFF000000)
+           (render:fill-rect target 0 0 16 32 #xFFFFFFFF)
+           (let ((before (render:target-octets-copy target)))
+             (ok (render:apply-effect target :wave 0 0 32 32 :progress 1d0)
+                 "the wave preset draws")
+             (ok (not (equalp before (render:target-octets-copy target)))
+                 "and moves the edge"))
+           ;; An effect with only a shader has no CPU half: the reference renderer
+           ;; leaves the picture unchanged rather than refusing the frame.
+           (render:fill-target target #xFF000000)
+           (render:fill-rect target 0 0 12 32 #xFFFFFFFF)
+           (let ((before (render:target-octets-copy target)))
+             (render:define-effect :gpu-only :glsl "void main() {}")
+             (ok (null (render:apply-effect target :gpu-only 0 0 32 32 :progress 1d0))
+                 "a shader-only effect has no CPU reference")
+             (ok (equalp before (render:target-octets-copy target))
+                 "so pixman draws the picture unchanged")
+             (render:clear-custom-effects)))
+      (render:destroy-target target))))
+
+(deftest a-clipped-effect-leaves-pixels-outside-its-clip-alone
+  (let ((target (render:make-target 32 32))
+        (region (render:make-region)))
+    (unwind-protect
+         (progn
+           (render:fill-target target #xFF000000)
+           (render:fill-rect target 0 0 12 32 #xFFFFFFFF)
+           (render:region-add region 0 0 4 32)
+           (render:target-set-clip target region)
+           (render:apply-effect target :pixelate 0 0 32 32 :progress 1d0)
+           (ok (= #xFFFFFFFF (render:target-pixel target 11 0))
+               "the block that would change x=11 is outside the clip and untouched")
+           (render:target-clear-clip target)
+           (render:fill-rect target 0 0 4 32 #xFF0000FF)
+           (render:target-set-clip target region)
+           (render:apply-effect target :pixelate 0 0 32 32 :progress 1d0)
+           (ok (= #xFF0000FF (render:target-pixel target 0 0))
+               "and the clipped part is the part the effect writes"))
+      (render:destroy-region region)
+      (render:destroy-target target))))
+
+(deftest a-scene-node-effect-reaches-its-picture-item
+  (let* ((scene (scene:make-scene 16 16))
+         (octets (make-array (* 4 16 16) :element-type '(unsigned-byte 8)
+                                              :initial-element 0))
+         (node (scene:make-image-node octets 16 16))
+         (target (render:make-target 16 16))
+         (group (make-instance 'scene:tree-node)))
+    (unwind-protect
+         (progn
+           (setf (scene:node-parent node) group
+                 (scene:node-children group) (list node))
+           (scene:scene-add-node scene group)
+           ;; Left seven columns white, the rest black.
+           (dotimes (y 16)
+             (dotimes (x 7)
+               (let ((base (* 4 (+ x (* y 16)))))
+                 (setf (aref octets base) 255
+                       (aref octets (+ base 1)) 255
+                       (aref octets (+ base 2)) 255
+                       (aref octets (+ base 3)) 255))))
+           (setf (scene:scene-cursor-visible-p scene) nil)
+           (render:fill-target target #xFF000000)
+           (scene:scene-render scene target)
+           (ok (= #xFFFFFFFF (render:target-pixel target 6 0))
+               "without an effect the picture is drawn as it is")
+           (setf (scene:node-effect node) :pixelate
+                 (scene:node-effect-progress node) 1d0)
+           (let* ((items (scene:scene-draw-list scene))
+                  (item (find node items :key #'scene:draw-item-node)))
+             (ok (eq :pixelate (scene:draw-item-effect item))
+                 "the node's effect reaches its draw item")
+             (ok (= 1d0 (scene:draw-item-effect-progress item))))
+           (render:fill-target target #xFF000000)
+           (scene:scene-render scene target)
+           (ok (= #xFF000000 (render:target-pixel target 6 0))
+               "and the effect changes the rendered pixels")
+           ;; An effect on a group is inherited by the leaves that draw a picture.
+           (setf (scene:node-effect node) nil
+                 (scene:node-effect group) :wave
+                 (scene:node-effect-progress group) 0.5d0)
+           (let ((items (scene:scene-draw-list scene)))
+             (ok (eq :wave (scene:draw-item-effect
+                            (find node items :key #'scene:draw-item-node))))
+             (ok (= 0.5d0 (scene:draw-item-effect-progress
+                           (find node items :key #'scene:draw-item-node))))))
       (render:destroy-target target))))
 
 ;;; ---------------------------------------------------------------------------

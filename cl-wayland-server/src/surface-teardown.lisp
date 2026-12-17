@@ -26,6 +26,8 @@ be presented.  Returns NIL."
   (forget-surface-idle-inhibitors surface)
   (forget-surface-presentation-feedbacks surface)
   (forget-surface-fractional-scale surface)
+  (forget-surface-color-management surface)
+  (forget-surface-tearing-control surface)
   (forget-surface-viewport surface)
   ;; A sub-surface is a role, but one whose wl_subsurface object may outlive the
   ;; surface: it is made inert rather than destroyed.  A surface that was a parent

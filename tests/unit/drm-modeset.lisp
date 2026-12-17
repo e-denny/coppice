@@ -220,8 +220,10 @@ one the table never mentions."
   (values))
 
 (defmethod drm:drm-queue-page-flip ((device recording-screen-device)
-                                    crtc-id framebuffer-id user-data)
-  (push (list :flip crtc-id framebuffer-id user-data) (recording-calls device))
+                                    crtc-id framebuffer-id user-data
+                                    &key async-p)
+  (push (list :flip crtc-id framebuffer-id user-data :async-p async-p)
+        (recording-calls device))
   (when (recording-flip-error device)
     (error 'drm:drm-error :operation :queue-page-flip
                           :errno (recording-flip-error-errno device)
@@ -1116,7 +1118,9 @@ always pads, so a target built from width x 4 would shear."))
   (values))
 
 (defmethod drm:drm-queue-page-flip ((device pixel-screen-device)
-                                    crtc-id framebuffer-id user-data)
+                                    crtc-id framebuffer-id user-data
+                                    &key async-p)
+  (declare (ignore async-p))
   (call-next-method)
   (setf (pixel-last-flip-user-data device) user-data)
   (values))
@@ -2775,7 +2779,9 @@ COMPOSITOR supplies the scene, and its size replaces the fake card's mode."
   (:documentation "A card that refuses one flip -- the direct one -- and takes the next."))
 
 (defmethod drm:drm-queue-page-flip ((device refusing-flip-screen-device)
-                                    crtc-id framebuffer-id user-data)
+                                    crtc-id framebuffer-id user-data
+                                    &key async-p)
+  (declare (ignore async-p))
   (if (plusp (refuse-next-flips device))
       (progn (decf (refuse-next-flips device))
              (error 'drm:drm-error :operation 'drmModePageFlip
@@ -4444,3 +4450,141 @@ scanout programs the CRTC atomically."
         (render:destroy-target target)
         (render:destroy-region debt)
         (render:destroy-region damage)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Tearing control and adaptive sync
+;;; ---------------------------------------------------------------------------
+;;
+;; An asynchronous flip is the same flip with one more flag; whether the driver
+;; takes it is its own capability, and the flip path must pass the flag through
+;; both the legacy ioctl and the atomic commit.  Adaptive sync is a connector (or
+;; CRTC) property named VRR_ENABLED discovered through the property cache, never
+;; an assumed id; the unit tests check both lookups and that a legacy scanout
+;; refuses the request with a reason instead of pretending it was programmed.
+
+(deftest an-async-presentation-flip-carries-the-flag-and-a-sync-one-does-not
+  (let* ((device (new-screen-device :events (list (flip-event :user-data 1)
+                                                  (flip-event :sequence 11
+                                                              :user-data 2))))
+         (scanout (drm:drm-open-scanout device)))
+    (unwind-protect
+         (progn
+           (drm:drm-scanout-present scanout (drm:drm-scanout-buffer scanout 1))
+           (drm:drm-scanout-present scanout (drm:drm-scanout-buffer scanout 0)
+                                    :async-p t)
+           (let ((flips (find-calls device :flip)))
+             (ok (= 2 (length flips)))
+             (ok (null (getf (nthcdr 4 (first flips)) :async-p))
+                 "an ordinary frame asks for a vsync flip")
+             (ok (eq t (getf (nthcdr 4 (second flips)) :async-p))
+                 "a tearing-control frame sets the asynchronous flag")))
+      (drm:drm-close-scanout scanout))))
+
+(defclass crtc-only-vrr-device (recording-screen-device)
+  ()
+  (:documentation "A card whose connector has no VRR property and whose CRTC does."))
+
+(defmethod drm:drm-object-properties ((device crtc-only-vrr-device)
+                                       object-id object-type)
+  "The connector exposes CRTC_ID only; the CRTC also exposes VRR_ENABLED."
+  (declare (ignore object-id))
+  (incf (recording-property-reads device))
+  (if (= object-type drm::+drm-mode-object-connector+)
+      (list (cons 1 60))
+      (list (cons 2 7))))
+
+(deftest adaptive-sync-property-is-discovered-on-connector-or-crtc
+  (let ((device (new-screen-device)))
+    (setf (gethash 1 (drm::drm-device-property-detail-cache device))
+          '(:id 1 :name "VRR_ENABLED" :flags 0 :enums nil)
+          (gethash 2 (drm::drm-device-property-detail-cache device))
+          '(:id 2 :name "CRTC_ID" :flags 0 :enums nil))
+    (multiple-value-bind (object-id object-type name)
+        (drm:drm-vrr-property device 7 33)
+      (ok (= 7 object-id) "a connector VRR_ENABLED is found on the connector")
+      (ok (= drm::+drm-mode-object-connector+ object-type))
+      (ok (string= "VRR_ENABLED" name))))
+  (let ((device (make-instance 'crtc-only-vrr-device
+                               :fd 5 :path "fake" :driver-name "vkms"
+                               :inventory (make-inventory))))
+    (setf (gethash 1 (drm::drm-device-property-detail-cache device))
+          '(:id 1 :name "CRTC_ID" :flags 0 :enums nil)
+          (gethash 2 (drm::drm-device-property-detail-cache device))
+          '(:id 2 :name "VRR_ENABLED" :flags 0 :enums nil))
+    (multiple-value-bind (object-id object-type name)
+        (drm:drm-vrr-property device 7 33)
+      (ok (= 33 object-id) "a CRTC fallback is found on the CRTC")
+      (ok (= drm::+drm-mode-object-crtc+ object-type))
+      (ok (string= "VRR_ENABLED" name))))
+  (let ((device (new-screen-device)))
+    (setf (gethash 1 (drm::drm-device-property-detail-cache device))
+          '(:id 1 :name "CRTC_ID" :flags 0 :enums nil)
+          (gethash 2 (drm::drm-device-property-detail-cache device))
+          '(:id 2 :name "FB_ID" :flags 0 :enums nil))
+    (ok (null (drm:drm-vrr-property device 7 33))
+        "no VRR property anywhere answers NIL, not an assumed id")))
+
+(deftest a-legacy-scanout-refuses-adaptive-sync-with-a-reason
+  (let* ((device (new-screen-device))
+         (scanout (drm:drm-open-scanout device)))
+    (unwind-protect
+         (progn
+           (ok (not (drm:drm-scanout-adaptive-sync-p scanout)))
+           (ok (not (drm:drm-scanout-set-adaptive-sync scanout t))
+               "there is no VRR property to set without atomic commits")
+           (ok (search "atomic" (drm:drm-scanout-adaptive-sync-note scanout))
+               "and the refusal names the missing path")
+           ;; Even claiming atomic, a card with no VRR_ENABLED property is refused
+           ;; before any commit is built.
+           (setf (drm:drm-scanout-atomic-p scanout) t)
+           (setf (gethash 1 (drm::drm-device-property-detail-cache device))
+                 '(:id 1 :name "CRTC_ID" :flags 0 :enums nil)
+                 (gethash 2 (drm::drm-device-property-detail-cache device))
+                 '(:id 2 :name "FB_ID" :flags 0 :enums nil))
+           (drm:drm-forget-properties device)
+           (ok (not (drm:drm-scanout-set-adaptive-sync scanout t)))
+           (ok (search "VRR_ENABLED" (drm:drm-scanout-adaptive-sync-note scanout))))
+      (drm:drm-close-scanout scanout))))
+
+(deftest a-scanout-knows-when-its-device-allows-async-flips
+  (let* ((device (new-screen-device))
+         (scanout (drm:drm-open-scanout device)))
+    (unwind-protect
+         (ok (not (drm:drm-scanout-async-flip-available-p scanout))
+             "the recording descriptor advertises no async flip capability")
+      (drm:drm-close-scanout scanout))))
+
+(deftest a-tearing-control-surface-reaches-an-async-flip-on-the-vt
+  (with-vt-frames (output compositor :width 200 :height 150)
+    (let* ((surface (client-surface compositor
+                                    (make-client-buffer 200 150 #xFF204060)))
+           (device (vt:vt-output-device output))
+           (scanout (vt:vt-output-scanout output))
+           (primary (cf:compositor-primary-output compositor)))
+      (ok (cf:output-vertical-retrace-p primary)
+          "installing the VT hooks marks the output as having a real retrace")
+      (setf (drm:drm-scanout-async-flip-available-p scanout) t
+            (srv:surface-presentation-hint surface) :async)
+      (cf:render-frame compositor)
+      (let ((flip (find-call device :flip)))
+        (ok (and flip (eq t (getf (nthcdr 4 flip) :async-p)))
+            "an async surface makes the frame an asynchronous flip")
+        (ok (not (srv:presentation-vsync-p surface))
+            "and the presentation is not claimed to be vsync'd"))
+      (setf (srv:surface-presentation-hint surface) :vsync)
+      (cf:inject-pointer-motion compositor 20 20)
+      (cf:render-frame compositor)
+      (let ((flips (find-calls device :flip)))
+        (ok (and flips (null (getf (nthcdr 4 (car (last flips))) :async-p)))
+            "a vsync surface asks for an ordinary flip again")))))
+
+(deftest the-adaptive-sync-setter-reaches-the-vt-output
+  (with-vt-frames (output compositor :width 200 :height 150)
+    (let ((primary (cf:compositor-primary-output compositor)))
+      (cf:set-output-adaptive-sync primary t)
+      (ok (cf:output-adaptive-sync-p primary)
+          "the framework output records the request")
+      (ok (vt:vt-output-adaptive-sync-p output)
+          "the VT output remembers it for a VT switch")
+      (ok (stringp (vt:vt-output-adaptive-sync-note output))
+          "and a legacy recording card explains why it was not programmed"))))

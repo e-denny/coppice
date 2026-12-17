@@ -146,6 +146,20 @@ function allowed to free per-client state (docs/architecture.md §7)."))
    ;; The session lock that is currently in force, or NIL.  One lock at a time
    ;; is the compositor's decision, and this slot is where it is recorded.
    (session-lock :initform nil :accessor display-session-lock)
+   ;; The wp_color_management_output_v1 objects alive on this display.  They belong
+   ;; to the display rather than to a manager because the manager may be destroyed
+   ;; while they stay alive, and a changed output description has to reach every one
+   ;; of them.
+   (color-outputs :initform nil :accessor display-color-outputs)
+   ;; output key -> the wp-image-description record currently cached for that
+   ;; output.  A record has a stable identity for as long as the description is
+   ;; unchanged, which is what lets clients de-duplicate preferred descriptions.
+   (color-output-records :initform (make-hash-table :test #'eql)
+                         :accessor display-color-output-records)
+   ;; Surfaces that have at least one wp_color_management_surface_feedback_v1
+   ;; object.  A surface need not be committed yet, so this list is the
+   ;; server's own; it is where an output change finds feedback to notify.
+   (color-feedback-surfaces :initform nil :accessor display-color-feedback-surfaces)
    (closed-p :initform nil :accessor display-closed-p))
   (:documentation
    "The server: a listening socket, the clients connected to it, the globals it
@@ -376,7 +390,32 @@ output can change while a client is bound to it."))
                               :accessor surface-pending-subsurfaces-below)
    (pending-subsurfaces-above :initform nil
                               :accessor surface-pending-subsurfaces-above)
-   (subsurfaces-pending-p :initform nil :accessor surface-subsurfaces-pending-p))
+   (subsurfaces-pending-p :initform nil :accessor surface-subsurfaces-pending-p)
+   ;; Colour management (wp_color_manager_v1): the one wp_color_management_surface_v1
+   ;; object this surface may have, the wp_color_management_surface_feedback_v1
+   ;; objects made for it, and the double-buffered image description and rendering
+   ;; intent.  An image description is a record, not the protocol object, because
+   ;; setting one copies the description and the client may destroy its object
+   ;; immediately.  NIL means the compositor's sRGB default.
+   (color-surface :initform nil :accessor surface-color-surface)
+   (color-feedbacks :initform nil :accessor surface-color-feedbacks)
+   (color-image-description :initform nil :accessor surface-image-description)
+   (color-render-intent :initform nil :accessor surface-render-intent)
+   (pending-color-image-description :initform nil
+                                    :accessor surface-pending-image-description)
+   (pending-color-image-description-p :initform nil
+                                      :accessor surface-pending-image-description-p)
+   (pending-color-render-intent :initform nil
+                                :accessor surface-pending-render-intent)
+   ;; Tearing control (wp_tearing_control_v1): the one object this surface may
+   ;; have, and the double-buffered presentation hint.  NIL is the protocol's
+   ;; default, and the pending copy is made current by SURFACE-TEARING-COMMIT.
+   (tearing-control :initform nil :accessor surface-tearing-control)
+   (presentation-hint :initform :vsync :accessor surface-presentation-hint)
+   (pending-presentation-hint :initform :vsync
+                              :accessor surface-pending-presentation-hint)
+   (presentation-hint-pending-p :initform nil
+                                :accessor surface-presentation-hint-pending-p))
   (:documentation
    "wl_surface: the pending/current double buffer of everything a client draws.
 
@@ -1561,3 +1600,117 @@ The primary selection is focus-gated, so the client that lost focus is told its
 offer is gone and the client that gained focus is given the current one.  The
 method lives in PRIMARY-SELECTION.LISP; SEAT.LISP calls it after the keyboard
 enter and leave events are out.  Returns NIL."))
+
+;;; ---------------------------------------------------------------------------
+;;; Colour management
+;;;
+;;; wp_color_manager_v1, its output and surface handles, the image-description
+;;; objects and the parametric creator.  The protocol state machine lives in
+;;; COLOR-MANAGEMENT.LISP; these classes hold the per-object slots it needs.
+;;; ---------------------------------------------------------------------------
+
+(defclass wp-color-manager-v1 (resource)
+  ())
+
+(defclass wp-color-management-output-v1 (resource)
+  ((key :initarg :key :initform nil :accessor wp-color-management-output-v1-key)
+   (output :initarg :output :initform nil
+           :accessor wp-color-management-output-v1-output))
+  (:documentation
+   "wp_color_management_output_v1: one client's handle on an output's colour description.
+
+KEY identifies the output behind the handle independently of the wl_output resource,
+which the client may destroy while this object stays alive."))
+
+(defclass wp-color-management-surface-v1 (resource)
+  ((surface :initarg :surface :initform nil
+            :accessor wp-color-management-surface-v1-surface))
+  (:documentation
+   "wp_color_management_surface_v1: one surface's colour management handle.
+
+SURFACE is NIL once the wl_surface dies or the handle is destroyed, which is what
+makes the object inert."))
+
+(defclass wp-color-management-surface-feedback-v1 (resource)
+  ((surface :initarg :surface :initform nil
+            :accessor wp-color-management-surface-feedback-v1-surface))
+  (:documentation
+   "wp_color_management_surface_feedback_v1: asks for a surface's preferred image
+description.  SURFACE is NIL when the object is inert."))
+
+(defclass wp-image-description-v1 (resource)
+  ((record :initarg :record :initform nil :accessor wp-image-description-v1-record)
+   (ready-p :initarg :ready-p :initform nil :accessor wp-image-description-v1-ready-p)
+   (failed-p :initform nil :accessor wp-image-description-v1-failed-p)
+   (allow-information-p :initarg :allow-information-p :initform nil
+                        :accessor wp-image-description-v1-allow-information-p))
+  (:documentation
+   "wp_image_description_v1: an immutable description of pixel colour encoding.
+
+RECORD is the shared description value; READY-P is true once the ready event has
+been sent.  ALLOW-INFORMATION-P records whether get_information is legal for the
+request that created this object."))
+
+(defclass wp-image-description-creator-params-v1 (resource)
+  ((tf-set-p :initform nil :accessor creator-params-tf-set-p)
+   (tf-name :initform nil :accessor creator-params-tf-name)
+   (tf-power :initform nil :accessor creator-params-tf-power)
+   (primaries-set-p :initform nil :accessor creator-params-primaries-set-p)
+   (primaries-name :initform nil :accessor creator-params-primaries-name)
+   (primaries :initform nil :accessor creator-params-primaries)
+   (luminances-set-p :initform nil :accessor creator-params-luminances-set-p)
+   (min-lum :initform nil :accessor creator-params-min-lum)
+   (max-lum :initform nil :accessor creator-params-max-lum)
+   (reference-lum :initform nil :accessor creator-params-reference-lum)
+   (mastering-primaries-set-p :initform nil
+                              :accessor creator-params-mastering-primaries-set-p)
+   (mastering-primaries :initform nil :accessor creator-params-mastering-primaries)
+   (mastering-luminance-set-p :initform nil
+                              :accessor creator-params-mastering-luminance-set-p)
+   (mastering-min-lum :initform nil :accessor creator-params-mastering-min-lum)
+   (mastering-max-lum :initform nil :accessor creator-params-mastering-max-lum)
+   (max-cll :initform nil :accessor creator-params-max-cll)
+   (max-cll-set-p :initform nil :accessor creator-params-max-cll-set-p)
+   (max-fall :initform nil :accessor creator-params-max-fall)
+   (max-fall-set-p :initform nil :accessor creator-params-max-fall-set-p)))
+
+(defclass wp-image-description-info-v1 (resource)
+  ())
+
+(defclass wp-image-description-reference-v1 (resource)
+  ((record :initarg :record :initform nil
+           :accessor wp-image-description-reference-v1-record)
+   (allow-information-p :initarg :allow-information-p :initform t
+                        :accessor wp-image-description-reference-v1-allow-information-p))
+  (:documentation
+   "wp_image_description_reference_v1: a reference to an image-description record.
+
+This protocol creates no reference objects itself; another protocol may, and
+get_image_description turns one back into a wp_image_description_v1."))
+
+;;; ---------------------------------------------------------------------------
+;;; Tearing control
+;;;
+;;; wp_tearing_control_manager_v1 and wp_tearing_control_v1.  The protocol state
+;;; machine lives in TEARING-CONTROL.LISP; the surface owns the hint because it
+;;; is double-buffered with the surface's other state.
+;;; ---------------------------------------------------------------------------
+
+(defclass wp-tearing-control-manager-v1 (resource)
+  ((objects :initform nil :accessor wp-tearing-control-manager-v1-objects))
+  (:documentation
+   "wp_tearing_control_manager_v1: the global that makes per-surface tearing objects.
+
+The manager remembers the objects it made so destroying it can unlink them; the
+objects and their hints survive, as the protocol requires."))
+
+(defclass wp-tearing-control-v1 (resource)
+  ((manager :initarg :manager :initform nil
+            :accessor wp-tearing-control-v1-manager)
+   (surface :initarg :surface :initform nil
+            :accessor wp-tearing-control-v1-surface))
+  (:documentation
+   "wp_tearing_control_v1: one surface's request for asynchronous presentation.
+
+SURFACE is NIL once the wl_surface dies or the object is destroyed, which makes
+the object inert; the hint itself lives on the surface's double-buffered slots."))

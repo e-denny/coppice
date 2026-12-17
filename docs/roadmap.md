@@ -956,14 +956,30 @@ Session
 - [x] animated borders, unfocused dimming, dialog shades and scratchpad backdrops
       (D252)
 - [x] rounded client clipping (D257)
-- [ ] other scene effects (shader effect registry, etc.)
+- [x] other scene effects: named shader effect registry and presets (D258)
 - [x] animation framework: curves (Bézier, spring, named), per-event tables,
       workspace, overview, window, minimize, focus and layer transitions (D251, D252)
 - [x] per-node scale transforms and layout move/resize animations (D252, D253)
 - [x] workspace `:reveal` wipe, renderer mesh warp and shadow lattice deformation (D253)
 - [x] drag physics: elastic sheet over window content with clamped tuning (D252, D253)
-- [ ] HDR: colour management protocol, output metadata, tone mapping
-- [ ] VRR / adaptive sync, tearing control
+- [x] HDR: colour management protocol, output metadata, tone mapping (D259).
+      `wp_color_manager_v1` version 3 (parametric descriptions, predefined Windows
+      scRGB/BT.2100, output and surface handles, feedback and info events), output colour
+      descriptions exposed and changeable on framework outputs, and reference/GLES2
+      gamut and transfer tone mapping through a per-item colour transform.  The DRM
+      backend does not yet program the connector's `HDR_OUTPUT_METADATA` blob or
+      `Colorspace` property, and coppice has no configuration setter for an output's
+      description; both are backend/config follow-ups to this slice.
+- [x] VRR / adaptive sync, tearing control (D260).
+      `wp_tearing_control_manager_v1` and `wp_tearing_control_v1` (one object per surface,
+      double-buffered vsync/async hint, destroy reverts at the next commit), `adaptive-sync-p`
+      on framework outputs with a live setter and a VT backend hook that programs the
+      connector's `VRR_ENABLED` property, `:adaptive-sync` on `configure-output`, and
+      asynchronous flips through `drm-scanout-present` on both the atomic and legacy paths
+      with a fallback when the driver refuses one.  The presentation feedback's vsync flag
+      follows the real retrace on a VT output.  Hardware exercise of VRR on a real panel and
+      the async-flip capability of a specific driver remain a manual card run; the unit and
+      protocol tests cover the state machine, property discovery and flag plumbing.
 - [ ] explicit sync (`linux-drm-syncobj-v1`) — likely the first Rust shim (D4)
 - [ ] Xwayland: supervise `xwayland-satellite` (needs `xdg-shell` + `wp-viewporter`, both
       above), `-listenfd` on-demand activation, `DISPLAY` for children, crash restart

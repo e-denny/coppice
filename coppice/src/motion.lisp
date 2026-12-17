@@ -37,30 +37,48 @@ grab's own motion is the animation and a second one would fight it.")
 ;;; ---------------------------------------------------------------------------
 
 (defun capture-node-states (nodes)
-  "NODES as a list of (NODE X Y SCALE-X SCALE-Y OPACITY) records."
+  "NODES as (NODE X Y SCALE-X SCALE-Y OPACITY EFFECT EFFECT-PROGRESS) records."
   (loop for node in nodes
         when node
           collect (list node
                         (scene:node-x node) (scene:node-y node)
                         (scene:node-scale-x node) (scene:node-scale-y node)
-                        (scene:node-opacity node))))
+                        (scene:node-opacity node)
+                        (scene:node-effect node)
+                        (scene:node-effect-progress node))))
 
 (defun restore-node-states (states)
-  "Put every node in STATES back to the geometry and scale it was captured with."
+  "Put every node in STATES back to the geometry, scale, opacity and effect captured."
   (dolist (state states)
-    (destructuring-bind (node x y scale-x scale-y opacity) state
+    (destructuring-bind (node x y scale-x scale-y opacity effect effect-progress) state
       (scene:set-node-position node x y)
       (setf (scene:node-scale-x node) scale-x
             (scene:node-scale-y node) scale-y
-            (scene:node-opacity node) opacity))))
+            (scene:node-opacity node) opacity
+            (scene:node-effect node) effect
+            (scene:node-effect-progress node) effect-progress))))
 
 (defun set-states-opacity (states alpha)
   "Set every node in STATES to its captured opacity multiplied by ALPHA."
   (let ((alpha (max 0d0 (min 1d0 (float alpha 1d0)))))
     (dolist (state states)
-      (destructuring-bind (node x y scale-x scale-y opacity) state
-        (declare (ignore x y scale-x scale-y))
+      (destructuring-bind (node x y scale-x scale-y opacity effect effect-progress) state
+        (declare (ignore x y scale-x scale-y effect effect-progress))
         (setf (scene:node-opacity node) (max 0d0 (min 1d0 (* opacity alpha))))))))
+
+(defun set-states-effect (states effect alpha)
+  "Set every node in STATES to EFFECT at strength ALPHA 0..1, if EFFECT is non-NIL.
+
+A transition that names an effect fades it toward identity as its progress reaches
+one, so the settled window is drawn through no shader at all."
+  (when (and effect (not (eq effect :none)))
+    (let ((alpha (max 0d0 (min 1d0 (float alpha 1d0)))))
+      (dolist (state states)
+        (destructuring-bind (node x y scale-x scale-y opacity old-effect old-progress)
+            state
+          (declare (ignore x y scale-x scale-y opacity old-effect old-progress))
+          (setf (scene:node-effect node) effect
+                (scene:node-effect-progress node) alpha))))))
 
 (defun apply-states-transform (states target-rect current-rect)
   "Place every node in STATES so its target position scales from TARGET-RECT to CURRENT-RECT.
@@ -74,8 +92,8 @@ stretch together; the node's own scale and opacity are left at their captured va
       (let* ((sx (/ (float tw 1d0) (max 1 fw)))
              (sy (/ (float th 1d0) (max 1 fh))))
         (dolist (state states)
-          (destructuring-bind (node x y scale-x scale-y opacity) state
-            (declare (ignore opacity))
+          (destructuring-bind (node x y scale-x scale-y opacity effect effect-progress) state
+            (declare (ignore opacity effect effect-progress))
             (scene:set-node-position node
                                      (+ tx (* (- x fx) sx))
                                      (+ ty (* (- y fy) sy)))
@@ -194,8 +212,9 @@ rectangle and the opacity."
       (event-animation-timing compositor :windows-in)
     (when active
       (let ((style (event-style compositor :windows-in))
+            (effect (event-effect compositor :windows-in))
             (rect (or rect (frame-visual-rect frame compositor))))
-        (unless (or (eq style :none) (null rect))
+        (unless (or (null rect) (and (eq style :none) (null effect)))
           (let* ((nodes (frame-visual-nodes frame))
                  (states (capture-node-states nodes))
                  (scale (if (eq style :zoom) 0.8d0 (event-scale compositor :windows-in))))
@@ -211,7 +230,8 @@ rectangle and the opacity."
                              (window-style-frame style rect progress t scale
                                                  :slide-distance +window-slide-distance+)
                            (apply-states-transform states rect current)
-                           (set-states-opacity states alpha)))
+                           (set-states-opacity states alpha))
+                         (set-states-effect states effect (- 1d0 progress)))
                :finish (lambda ()
                          (restore-node-states states))))))))))
 
@@ -312,9 +332,10 @@ them back at the end (D253).  Returns the animation, or NIL when neither table i
                                           (max 1 (round (lerp oh nh resize-progress))))))))
                          (apply-states-transform chrome-states new-rect current)
                          (when client-state
-                           (destructuring-bind (node x y scale-x scale-y opacity)
+                           (destructuring-bind (node x y scale-x scale-y opacity
+                                                effect effect-progress)
                                client-state
-                             (declare (ignore opacity))
+                             (declare (ignore opacity effect effect-progress))
                              (destructuring-bind (nx ny nw nh) new-rect
                                (declare (ignore nw nh))
                                (destructuring-bind (cx cy cw ch) current
@@ -693,6 +714,7 @@ the window on a minimize and is redrawn by the layout on a restore."
         (event-animation-timing compositor :windows-minimize)
       (when active
         (let* ((node (cf:surface-scene-node window))
+               (effect (event-effect compositor :windows-minimize))
                (target (minimized-target-rect compositor window frame frame-rect)))
           (when node
             (cancel-animation compositor (list :minimize window))
@@ -708,7 +730,8 @@ the window on a minimize and is redrawn by the layout on a restore."
                                          (lerp-rect target frame-rect progress)))
                                (alpha (if hiding-p (- 1d0 progress) progress)))
                            (apply-states-transform states frame-rect rect)
-                           (set-states-opacity states alpha)))
+                           (set-states-opacity states alpha)
+                           (set-states-effect states effect (- 1d0 progress))))
                :finish (lambda ()
                          (restore-node-states states)
                          (when hiding-p
@@ -737,6 +760,7 @@ because the frame's chrome stays with the tabs."
       (when active
         (let* ((frame (window-frame surface compositor))
                (style (event-style compositor :windows-out))
+               (effect (event-effect compositor :windows-out))
                (rect (frame-visual-rect frame compositor))
                (node (cf:surface-scene-node surface))
                (deco (frame-decoration-nodes frame))
@@ -744,7 +768,7 @@ because the frame's chrome stays with the tabs."
                        (append (list node)
                                (frame-decoration-node-list frame))
                        :test #'eq)))
-          (when (and rect nodes (not (eq style :none))
+          (when (and rect nodes (not (and (eq style :none) (null effect)))
                      (scene:node-visible-p node))
             (cancel-animation compositor (list :window-out surface))
             ;; Take the nodes out of the framework's and the frame's hands: the
@@ -764,11 +788,15 @@ because the frame's chrome stays with the tabs."
                              (window-style-frame style rect (- 1d0 progress) t scale
                                                  :slide-distance +window-slide-distance+)
                            (apply-states-transform states rect current)
-                           (set-states-opacity states alpha)))
+                           (set-states-opacity states alpha))
+                         (set-states-effect states effect (- 1d0 progress)))
                :finish (lambda ()
                          (dolist (owned states)
-                           (destructuring-bind (owned-node x y scale-x scale-y opacity) owned
-                             (declare (ignore x y scale-x scale-y opacity))
+                           (destructuring-bind (owned-node x y scale-x scale-y opacity
+                                                old-effect old-progress)
+                               owned
+                             (declare (ignore x y scale-x scale-y opacity
+                                              old-effect old-progress))
                              (scene:scene-remove-node owned-node)))
                          (restore-node-states states))))))))))
 

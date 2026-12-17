@@ -55,6 +55,43 @@ appended to the line when it is a non-empty string.  A failed check increments
 (defun formats-for (formats fourcc)
   (cdr (assoc fourcc formats)))
 
+(defun make-gate-shm-buffer (width height fill)
+  "Return a real wl_shm buffer of WIDTH x HEIGHT filled with premultiplied FILL."
+  (let* ((stride (* 4 width))
+         (size (* stride height))
+         (fd (wayland.ffi:memfd-create "render-gles2-gate"))
+         (mapping (progn (wayland.ffi:set-file-size fd size)
+                         (wayland.ffi:map-file
+                          fd size
+                          :protection (logior wayland.ffi:+prot-read+
+                                              wayland.ffi:+prot-write+))))
+         (pool (make-instance 'wayland.server:shm-pool :client nil :id 20
+                                                            :interface nil :version 1
+                                                            :fd fd :size size))
+         (buffer (make-instance 'wayland.server:shm-buffer :pool pool :offset 0
+                                                             :width width :height height
+                                                             :stride stride :format 0)))
+    (setf (wayland.server:shm-pool-mapping pool) mapping)
+    (loop for y below height
+          do (loop for x below width
+                   for offset = (+ (* y stride) (* x 4))
+                   do (setf (cffi:mem-aref mapping :unsigned-char offset)
+                            (ldb (byte 8 0) fill)
+                            (cffi:mem-aref mapping :unsigned-char (+ offset 1))
+                            (ldb (byte 8 8) fill)
+                            (cffi:mem-aref mapping :unsigned-char (+ offset 2))
+                            (ldb (byte 8 16) fill)
+                            (cffi:mem-aref mapping :unsigned-char (+ offset 3))
+                            (ldb (byte 8 24) fill))))
+    buffer))
+
+(defun channel-distance (a b)
+  "The largest per-channel 8-bit difference between two 0xAARRGGBB words."
+  (let ((max 0))
+    (dolist (shift '(0 8 16 24) max)
+      (setf max (max max (abs (- (ldb (byte 8 shift) a)
+                                 (ldb (byte 8 shift) b))))))))
+
 (defun main ()
   (let ((before (wayland-mappings)))
     (format t "render-gles2-gate: the GPU renderer's context (phase 5, D69)~%")
@@ -167,7 +204,76 @@ appended to the line when it is a non-empty string.  A failed check increments
                              "and its middle is left alone")
                       (check (= #xFF000000 (cf.render:target-pixel target 8 8))
                              "as is a corner outside the band"))
+                 (cf.render:destroy-target target)))
+             ;; Named effects: the rectangle is copied offscreen and drawn back through
+             ;; the effect's shader.  Progress zero is the identity, a built-in preset
+             ;; moves the edge the way the reference renderer defines it, and a
+             ;; configuration's custom GLSL compiles and draws.
+             (let ((target (cf.render:make-target 32 32 :renderer renderer)))
+               (unwind-protect
+                    (progn
+                      (cf.render:fill-target target #xFF000000)
+                      (cf.render:fill-rect target 0 0 12 32 #xFFFFFFFF)
+                      (cf.render:flush-target target)
+                      (let ((baseline (cf.render:target-octets-copy target)))
+                        (check (null (cf.render:apply-effect target :pixelate 0 0 32 32
+                                                             :progress 0.0))
+                               "an effect at progress zero draws nothing")
+                        (check (equalp baseline (cf.render:target-octets-copy target))
+                               "and leaves every pixel alone")
+                        (check (cf.render:apply-effect target :pixelate 0 0 32 32
+                                                       :progress 1.0)
+                               "a built-in effect draws")
+                        (cf.render:flush-target target)
+                        (check (not (equalp baseline
+                                            (cf.render:target-octets-copy target)))
+                               "and changes the rectangle at full strength")
+                        (check (= #xFF000000 (cf.render:target-pixel target 11 0))
+                               "its block quantiser agrees with pixman's reference"
+                               (format nil "#x~8,'0X"
+                                       (cf.render:target-pixel target 11 0))))
+                      (cf.render:fill-target target #xFF000000)
+                      (cf.render:fill-rect target 0 0 12 32 #xFFFFFFFF)
+                      (cf.render:define-effect
+                       :gate-mirror
+                       :glsl "precision mediump float;
+ varying vec2 v_texcoord;
+ uniform sampler2D texture_sampler;
+ uniform vec2 uv_origin;
+ uniform vec2 uv_scale;
+ void main() {
+     vec2 uv = vec2(1.0 - v_texcoord.x, v_texcoord.y);
+     gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+ }")
+                      (check (cf.render:apply-effect target :gate-mirror 0 0 32 32
+                                                     :progress 1.0)
+                             "a custom GLSL effect compiles and draws")
+                      (cf.render:flush-target target)
+                      (check (= #xFFFFFFFF (cf.render:target-pixel target 31 0))
+                             "and its shader moves the white edge to the other side"))
+                 (cf.render:clear-custom-effects)
                  (cf.render:destroy-target target))))
+             ;; Colour management: a PQ/BT.2020 buffer drawn through the GPU's
+             ;; colour-transform shader must agree with the seam's CPU reference.
+             (let* ((target (cf.render:make-target 8 8 :renderer renderer))
+                    (buffer (make-gate-shm-buffer 8 8 #xFF405060))
+                    (hdr (wayland.server:color-description-windows-bt2100))
+                    (srgb (wayland.server:color-description-srgb))
+                    (transform (cf.render:color-transform-for hdr srgb))
+                    (expected (cf.render:transform-argb-pixel #xFF405060 transform)))
+               (unwind-protect
+                    (progn
+                      (cf.render:fill-target target #xFF000000)
+                      (check (cf.render:composite-buffer target buffer :x 0 :y 0
+                                                                  :width 8 :height 8
+                                                                  :color-transform transform)
+                             "the GPU colour-transform shader draws a client buffer")
+                      (cf.render:flush-target target)
+                      (let ((got (cf.render:target-pixel target 4 4)))
+                        (check (<= (channel-distance got expected) 2)
+                               "its PQ/BT.2020 to sRGB pixel agrees with the CPU reference"
+                               (format nil "GPU #x~8,'0X, CPU #x~8,'0X" got expected))))
+                 (cf.render:destroy-target target)))
         (cf.render.gles2:close-gles2-renderer renderer))
       ;; A compositor restarts; opening twice must work and closing twice must be
       ;; harmless, or the second session starts on a dead driver.

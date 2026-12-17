@@ -933,7 +933,7 @@ a renderer without a rounded primitive keeps a visible border rather than none."
                          (- height (* 2 thickness)) argb :opacity opacity)))))))
 
 (defgeneric composite-buffer (target buffer &key x y width height transform filter opacity
-                                                   clip-rounded)
+                                                   clip-rounded color-transform)
   (:documentation
    "Draw a client's wl_shm BUFFER into the WIDTH x HEIGHT rectangle at X, Y.
 
@@ -944,8 +944,10 @@ defaulting to one, multiplies the result for a node an animation is fading.
 CLIP-ROUNDED, when non-NIL, is a device-space rounded clip (X Y WIDTH HEIGHT TL TR BR BL)
 whose corner radii are in device pixels; the buffer is drawn only inside that shape, with
 the corners antialiased against the target, and parts outside its bounding rectangle are
-not drawn.  Returns true when it drew, and NIL for a buffer format the renderer cannot
-draw."))
+not drawn.  COLOR-TRANSFORM, when non-NIL, is a COLOR-TRANSFORM mapping the buffer's
+image description to the output's; both renderers apply the same transfer and gamut
+conversion and tone-map into the output's luminance range.  Returns true when it drew,
+and NIL for a buffer format the renderer cannot draw."))
 
 (defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height
                                                      filter opacity)
@@ -1093,6 +1095,570 @@ The default method draws the unwarped bounding box through FILL-SHADOW-RECT.")
     (multiple-value-bind (x y box-width box-height) (mesh-bounds points)
       (fill-shadow-rect target x y box-width box-height radius blur argb
                         :opacity opacity))))
+
+;;; ---------------------------------------------------------------------------
+;;; Named effects: a shader and a CPU reference behind one name
+;;; ---------------------------------------------------------------------------
+;;
+;; An effect is a named post-processing pass over a rectangle a frame has just drawn:
+;; it reads the pixels already on the target, moves each one to a new place (or colours
+;; it differently), and replaces the rectangle through the target's clip.  The seam owns
+;; the registry because the same name must mean the same thing to the reference pixman
+;; renderer and to GLES2; a compositor asks for `:wave` by name and never writes a shader.
+;;
+;; Each entry carries a GLSL ES 1.00 fragment shader and, for the reference renderer, a
+;; Lisp function of the same UV warp.  A configuration may register a GLSL-only effect;
+;; pixman has no shader compiler and leaves the picture unchanged for it, the same choice
+;; blur makes for a renderer without an offscreen pass.  The built-in presets carry both
+;; halves so the reference renderer and the GPU agree on what each name draws.
+;;
+;; The shader contract is deliberately small: `v_texcoord` runs from (0,0) at the
+;; rectangle's top-left to (1,1) at its bottom-right; `uv_origin` and `uv_scale` map that
+;; logical square to the sampler's actual texture coordinates; `progress` runs 0..1, with
+;; 0 the identity and 1 the effect at full strength; `size` is the rectangle in device
+;; pixels; `texel_size` is its reciprocal; and `texture_sampler` holds the pixels as they
+;; were before the pass.  A fragment shader samples
+;; `texture2D(texture_sampler, uv_origin + uv * uv_scale)` and writes a premultiplied
+;; colour.
+
+(defstruct (effect (:constructor %make-effect (name description glsl pixel-function)))
+  "One named effect: what it is called, its shader and its CPU reference."
+  name
+  description
+  glsl
+  pixel-function)
+
+(defvar *effect-registry* (make-hash-table :test #'eq)
+  "Named effects, keyed by their normalised keyword name.")
+
+(defun normalize-effect-name (name)
+  "NAME -- a symbol or string -- as the keyword the registry keys on."
+  (and name (intern (string-upcase (string name)) :keyword)))
+
+(defun define-effect (name &key glsl pixel description)
+  "Register the effect NAME with GLSL source and/or a CPU pixel function.
+
+NAME is a symbol or string, normalised to a keyword.  GLSL, when given, is a GLSL ES
+1.00 fragment shader following the contract at the top of this section; PIXEL, when
+given, is a function of (U V PROGRESS WIDTH HEIGHT) returning the source UV to sample,
+as two values.  A renderer uses PIXEL when it has no shader compiler and GLSL when it
+does, so
+an entry with both draws the same shape on both renderers.  DESCRIPTION is optional
+prose for a configuration's help.  Defining an existing name replaces it and returns the
+normalised keyword."
+  (let ((key (normalize-effect-name name)))
+    (unless key
+      (error "an effect needs a name, not ~S" name))
+    (when (and glsl (not (stringp glsl)))
+      (error "effect ~S: :glsl must be a string or NIL, not ~S" name glsl))
+    (when (and pixel (not (functionp pixel)))
+      (error "effect ~S: :pixel must be a function or NIL, not ~S" name pixel))
+    (setf (gethash key *effect-registry*)
+          (%make-effect key (or description "") glsl pixel))
+    key))
+
+(defun find-effect (name)
+  "The EFFECT called NAME, or NIL when no effect has that name."
+  (let ((key (normalize-effect-name name)))
+    (and key (gethash key *effect-registry*))))
+
+(defun effect-names ()
+  "Every registered effect name, sorted, as a list of keywords."
+  (sort (loop for key being the hash-keys of *effect-registry* collect key)
+        #'string< :key #'symbol-name))
+
+(defun identity-effect-pixel (u v progress width height)
+  "The identity warp: PROGRESS does not move (U, V)."
+  (declare (ignore progress width height))
+  (values u v))
+
+(defun pixelate-effect-pixel (u v progress width height)
+  "Block-quantise the picture by an amount that grows with PROGRESS."
+  (let* ((cells (max 1d0 (floor (+ 1d0 (* progress (min width height) (/ 1d0 4d0))))))
+         (cell-u (/ (+ (floor (* u cells)) 0.5d0) cells))
+         (cell-v (/ (+ (floor (* v cells)) 0.5d0) cells)))
+    (values (+ u (* progress (- cell-u u)))
+            (+ v (* progress (- cell-v v))))))
+
+(defun wave-effect-pixel (u v progress width height)
+  "Slide each row horizontally by a sine wave whose amplitude grows with PROGRESS."
+  (declare (ignore width height))
+  (let ((shift (* progress 0.06d0 (sin (* v 6.2831853d0 3.0d0)))))
+    (values (max 0d0 (min 1d0 (+ u shift))) v)))
+
+(defun ripple-effect-pixel (u v progress width height)
+  "Push pixels toward or away from the centre by a radial sine, scaled by PROGRESS."
+  (declare (ignore width height))
+  (let* ((du (- u 0.5d0))
+         (dv (- v 0.5d0))
+         (radius (sqrt (+ (* du du) (* dv dv))))
+         (scale (+ 1d0 (* progress 0.18d0 (sin (* radius 36.0d0))))))
+    (values (max 0d0 (min 1d0 (+ 0.5d0 (* du scale))))
+            (max 0d0 (min 1d0 (+ 0.5d0 (* dv scale)))))))
+
+(defun swirl-effect-pixel (u v progress width height)
+  "Rotate pixels around the centre by an angle that falls off with radius."
+  (declare (ignore width height))
+  (let* ((du (- u 0.5d0))
+         (dv (- v 0.5d0))
+         (radius (sqrt (+ (* du du) (* dv dv))))
+         (angle (* progress 3.0d0 (max 0d0 (- 1d0 (* radius 1.6d0)))))
+         (cosine (cos angle))
+         (sine (sin angle)))
+    (values (max 0d0 (min 1d0 (+ 0.5d0 (- (* du cosine) (* dv sine)))))
+            (max 0d0 (min 1d0 (+ 0.5d0 (+ (* du sine) (* dv cosine))))))))
+
+(defparameter *none-effect-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+void main() {
+    gl_FragColor = texture2D(texture_sampler, uv_origin + v_texcoord * uv_scale);
+}
+")
+
+(defparameter *pixelate-effect-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+uniform vec2 size;
+uniform float progress;
+void main() {
+    float cells = max(floor(1.0 + progress * min(size.x, size.y) / 4.0), 1.0);
+    vec2 cell = (floor(v_texcoord * cells) + 0.5) / cells;
+    vec2 uv = mix(v_texcoord, cell, progress);
+    gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+}
+")
+
+(defparameter *wave-effect-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+uniform float progress;
+void main() {
+    float shift = progress * 0.06 * sin(v_texcoord.y * 6.2831853 * 3.0);
+    vec2 uv = vec2(clamp(v_texcoord.x + shift, 0.0, 1.0), v_texcoord.y);
+    gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+}
+")
+
+(defparameter *ripple-effect-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+uniform float progress;
+void main() {
+    vec2 d = v_texcoord - vec2(0.5);
+    float r = length(d);
+    float k = 1.0 + progress * 0.18 * sin(r * 36.0);
+    vec2 uv = clamp(vec2(0.5) + d * k, 0.0, 1.0);
+    gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+}
+")
+
+(defparameter *swirl-effect-shader* "
+precision mediump float;
+varying vec2 v_texcoord;
+uniform sampler2D texture_sampler;
+uniform vec2 uv_origin;
+uniform vec2 uv_scale;
+uniform float progress;
+void main() {
+    vec2 d = v_texcoord - vec2(0.5);
+    float r = length(d);
+    float angle = progress * 3.0 * max(0.0, 1.0 - r * 1.6);
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 uv = clamp(vec2(0.5) + vec2(d.x * c - d.y * s, d.x * s + d.y * c),
+                    0.0, 1.0);
+    gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+}
+")
+
+(defparameter *builtin-effect-specs*
+  (list (list :none "the identity pass" *none-effect-shader*
+              #'identity-effect-pixel)
+        (list :pixelate "quantise the picture into growing blocks"
+              *pixelate-effect-shader* #'pixelate-effect-pixel)
+        (list :wave "slide rows with a sine wave" *wave-effect-shader*
+              #'wave-effect-pixel)
+        (list :ripple "push pixels radially with a sine ripple"
+              *ripple-effect-shader* #'ripple-effect-pixel)
+        (list :swirl "twist the picture around its centre" *swirl-effect-shader*
+              #'swirl-effect-pixel))
+  "The effects the framework ships, as (NAME DESCRIPTION SHADER PIXEL-FUNCTION).")
+
+(defun register-builtin-effects ()
+  "Put the shipped effects back into the registry."
+  (dolist (spec *builtin-effect-specs*)
+    (destructuring-bind (name description shader pixel) spec
+      (define-effect name :description description :glsl shader :pixel pixel)))
+  nil)
+
+(defun clear-custom-effects ()
+  "Forget every effect a configuration registered, leaving the built-ins.
+
+A reload resets the registry to the same shipped names rather than dropping them, so a
+configuration file sees the presets it started with and its own DEFINE-EFFECT forms
+register again as the file is read."
+  (setf *effect-registry* (make-hash-table :test #'eq))
+  (register-builtin-effects))
+
+(register-builtin-effects)
+
+(defgeneric apply-effect (target name x y width height &key progress)
+  (:documentation
+   "Apply the named effect NAME to the WIDTH x HEIGHT rectangle at X, Y of TARGET.
+
+TARGET already holds the pixels the effect transforms; they are read as they stood
+before the call and written back through TARGET's clip, so a damaged or covered region
+is not written outside its clip.  PROGRESS runs 0..1: zero is the identity and one is
+the effect at full strength.  The effect is resolved by name in the seam's registry; an
+unknown name, an effect with no implementation for this renderer, or zero progress leaves
+the pixels alone and returns NIL.  Returns true when the region was transformed.")
+  (:method (target name x y width height &key (progress 1.0))
+    (declare (ignore target name x y width height progress))
+    nil))
+
+
+;;; ---------------------------------------------------------------------------
+;;; Colour transformation and tone mapping
+;;; ---------------------------------------------------------------------------
+;;
+;; A client may attach a wp_image_description_v1 to its surface: the encoding the
+;; pixels in its buffer are in.  An output has a description of its own, and the
+;; renderer maps one to the other.  The common case -- sRGB on both sides -- is
+;; the identity and takes none of this path.  When descriptions differ the seam
+;; computes one COLOR-TRANSFORM: a 3x3 linear-light matrix from the source
+;; primaries to the output primaries, both transfer curves, and the two luminance
+;; ranges.  The CPU reference and the GLES2 shader implement the same equations,
+;; so a frame drawn by either renderer agrees.
+;;
+;; The transfer functions are electrical-to-optical decoded to linear light
+;; relative to each description's reference white.  Reference white is the
+;; anchor: signal level reference_lum in the source maps to reference_lum in the
+;; output, regardless of the two descriptions' different reference luminances.
+;; For an SDR output whose maximum luminance equals its reference white this
+;; leaves no headroom above reference white, so HDR content above it clips at
+;; white; an HDR output with max_lum > reference_lum keeps that headroom and is
+;; encoded through its own transfer function.  Gamut conversion is the
+;; primaries matrix, computed from the protocol's CIE 1931 xy coordinates.
+
+(defstruct (color-transform
+            (:constructor %make-color-transform
+                (source output matrix source-mode output-mode
+                        source-gamma output-gamma source-ref source-max
+                        output-ref output-max)))
+  "How to map pixels from SOURCE's description to OUTPUT's description."
+  source
+  output
+  ;; Row-major 3x3 linear-RGB matrix from source primaries to output primaries.
+  matrix
+  source-mode
+  output-mode
+  source-gamma
+  output-gamma
+  source-ref
+  source-max
+  output-ref
+  output-max)
+
+(defun color-mode-for-description (description)
+  "Return (values MODE GAMMA) for transferring DESCRIPTION's signal values.
+
+MODE is one of :SRGB, :POWER, :LINEAR, :PQ, :HLG or :WINDOWS-SCRGB.  GAMMA is the
+exponent for :POWER and NIL otherwise."
+  (let ((kind (wayland.server:color-description-kind description))
+        (name (wayland.server:color-description-transfer-name description))
+        (power (wayland.server:color-description-transfer-power description)))
+    (cond
+      ((eq kind :windows-scrgb) (values :windows-scrgb nil))
+      ((eq name :compound-power-2-4) (values :srgb nil))
+      ((eq name :ext-linear) (values :linear nil))
+      ((eq name :gamma22) (values :power 2.2d0))
+      ((eq name :gamma28) (values :power 2.8d0))
+      ((eq name :bt1886) (values :power 2.4d0))
+      ((eq name :st2084-pq) (values :pq nil))
+      ((eq name :hlg) (values :hlg nil))
+      ((and power (plusp power))
+       (values :power (/ (coerce power 'double-float) 10000d0)))
+      (t (values :linear nil)))))
+
+(defun color-mode-integer (mode)
+  "The shader's integer code for colour transfer MODE."
+  (ecase mode
+    (:srgb 0)
+    (:power 1)
+    (:linear 2)
+    (:pq 3)
+    (:hlg 4)
+    (:windows-scrgb 5)))
+
+(defun mat3-multiply (a b)
+  "Multiply two row-major 3x3 matrices, returning a row-major list of nine doubles."
+  (flet ((at (m r c) (nth (+ (* r 3) c) m)))
+    (loop for r below 3 append
+          (loop for c below 3 collect
+                (+ (* (at a r 0) (at b 0 c))
+                   (* (at a r 1) (at b 1 c))
+                   (* (at a r 2) (at b 2 c)))))))
+
+(defun mat3-inverse (m)
+  "The inverse of row-major 3x3 matrix M, or NIL when M is singular."
+  (flet ((at (r c) (nth (+ (* r 3) c) m)))
+    (let* ((a (at 0 0)) (b (at 0 1)) (c (at 0 2))
+           (d (at 1 0)) (e (at 1 1)) (f (at 1 2))
+           (g (at 2 0)) (h (at 2 1)) (i (at 2 2))
+           (det (+ (* a (- (* e i) (* f h)))
+                   (* b (- (* f g) (* d i)))
+                   (* c (- (* d h) (* e g))))))
+      (when (zerop det)
+        (return-from mat3-inverse nil))
+      (let ((inv (/ 1d0 det)))
+        (list (* inv (- (* e i) (* f h)))
+              (* inv (- (* c h) (* b i)))
+              (* inv (- (* b f) (* c e)))
+              (* inv (- (* f g) (* d i)))
+              (* inv (- (* a i) (* c g)))
+              (* inv (- (* c d) (* a f)))
+              (* inv (- (* d h) (* e g)))
+              (* inv (- (* b g) (* a h)))
+              (* inv (- (* a e) (* b d))))))))
+
+(defun primaries-rgb-to-xyz (primaries)
+  "The 3x3 row-major matrix taking linear RGB in PRIMARIES to CIE 1931 XYZ.
+
+PRIMARIES is eight protocol integers: red x/y, green x/y, blue x/y, white x/y,
+each multiplied by one million."
+  ;; CIE 1931 XYZ primaries have y = 0 for two primaries, so the RGB-to-XYZ
+  ;; matrix is the identity by definition rather than a ratio to compute.
+  (when (equal primaries '(1000000 0 0 1000000 0 0 333333 333333))
+    (return-from primaries-rgb-to-xyz
+      (list 1d0 0d0 0d0 0d0 1d0 0d0 0d0 0d0 1d0)))
+  (destructuring-bind (rx ry gx gy bx by wx wy) primaries
+    (flet ((coord (value) (/ (coerce value 'double-float) 1000000d0)))
+      (let* ((rx (coord rx)) (ry (coord ry))
+             (gx (coord gx)) (gy (coord gy))
+             (bx (coord bx)) (by (coord by))
+             (wx (coord wx)) (wy (coord wy))
+             ;; Normalised XYZ of each primary, with Y = 1.
+             (xr (/ rx ry)) (yr 1d0) (zr (/ (- 1d0 rx ry) ry))
+             (xg (/ gx gy)) (yg 1d0) (zg (/ (- 1d0 gx gy) gy))
+             (xb (/ bx by)) (yb 1d0) (zb (/ (- 1d0 bx by) by))
+             (white (list (/ wx wy) 1d0 (/ (- 1d0 wx wy) wy)))
+             (p (list xr xg xb yr yg yb zr zg zb))
+             (pinv (mat3-inverse p)))
+        (unless pinv
+          (error "colour primaries are singular: ~S" primaries))
+        (let* ((sr (+ (* (nth 0 pinv) (first white))
+                      (* (nth 1 pinv) (second white))
+                      (* (nth 2 pinv) (third white))))
+               (sg (+ (* (nth 3 pinv) (first white))
+                      (* (nth 4 pinv) (second white))
+                      (* (nth 5 pinv) (third white))))
+               (sb (+ (* (nth 6 pinv) (first white))
+                      (* (nth 7 pinv) (second white))
+                      (* (nth 8 pinv) (third white)))))
+          (list (* sr xr) (* sg xg) (* sb xb)
+                (* sr yr) (* sg yg) (* sb yb)
+                (* sr zr) (* sg zg) (* sb zb)))))))
+
+(defun primaries-color-matrix (source-primaries output-primaries)
+  "The row-major linear-RGB matrix from SOURCE-PRIMARIES to OUTPUT-PRIMARIES."
+  (let ((source (primaries-rgb-to-xyz source-primaries))
+        (output-inverse (mat3-inverse (primaries-rgb-to-xyz output-primaries))))
+    (unless output-inverse
+      (error "output colour primaries are singular: ~S" output-primaries))
+    (mat3-multiply output-inverse source)))
+
+(defun color-transform-for (source output)
+  "The COLOR-TRANSFORM from SOURCE's description to OUTPUT's, or NIL if identical.
+
+SOURCE and OUTPUT are COLOR-DESCRIPTION values, or NIL for the sRGB default.  Two
+equal descriptions need no transform and answer NIL, which keeps every ordinary
+frame on the renderer's fast path with byte-identical pixels."
+  (let ((source (or source (wayland.server:color-description-srgb)))
+        (output (or output (wayland.server:color-description-srgb))))
+    (when (wayland.server:color-description-equal-p source output)
+      (return-from color-transform-for nil))
+    (multiple-value-bind (source-mode source-gamma) (color-mode-for-description source)
+      (multiple-value-bind (output-mode output-gamma) (color-mode-for-description output)
+        (let ((source-primaries (wayland.server:color-description-primaries source))
+              (output-primaries (wayland.server:color-description-primaries output)))
+          (%make-color-transform
+           source output
+           (primaries-color-matrix source-primaries output-primaries)
+           source-mode output-mode
+           source-gamma output-gamma
+           (coerce (wayland.server:color-description-reference-lum source) 'double-float)
+           (coerce (wayland.server:color-description-max-lum source) 'double-float)
+           (coerce (wayland.server:color-description-reference-lum output) 'double-float)
+           (coerce (wayland.server:color-description-max-lum output) 'double-float)))))))
+
+(defun st2084-eotf (value)
+  "SMPTE ST 2084 EOTF for a normalised signal VALUE in 0..1.
+
+Returns relative luminance where 1 is 10000 cd/m2; the result is clamped to the
+defined domain so an out-of-range code value has a finite answer."
+  (let* ((v (max 0d0 (min 1d0 value)))
+         (m1 (/ 2610d0 16384d0))
+         (m2 (/ (* 2523d0 128d0) 4096d0))
+         (c1 (/ 3424d0 4096d0))
+         (c2 (/ (* 2413d0 32d0) 4096d0))
+         (c3 (/ (* 2392d0 32d0) 4096d0))
+         (p (expt v (/ 1d0 m2)))
+         (numerator (max 0d0 (- p c1)))
+         (denominator (max 1d-9 (- c2 (* c3 p)))))
+    (expt (/ numerator denominator) (/ 1d0 m1))))
+
+(defun st2084-oetf (luminance)
+  "SMPTE ST 2084 inverse EOTF for normalised LUMINANCE (1 = 10000 cd/m2)."
+  (let* ((y (max 0d0 luminance))
+         (m1 (/ 2610d0 16384d0))
+         (m2 (/ (* 2523d0 128d0) 4096d0))
+         (c1 (/ 3424d0 4096d0))
+         (c2 (/ (* 2413d0 32d0) 4096d0))
+         (c3 (/ (* 2392d0 32d0) 4096d0))
+         (p (expt y m1)))
+    (expt (/ (+ c1 (* c2 p)) (+ 1d0 (* c3 p))) m2)))
+
+(defun hlg-inverse-oetf (value)
+  "ARIB STD-B67 / BT.2100 HLG inverse OETF for a signal VALUE in 0..1."
+  (let ((v (max 0d0 (min 1d0 value))))
+    (if (<= v 0.5d0)
+        (/ (* v v) 3d0)
+        (let ((a 0.17883277d0) (b 0.28466892d0) (c 0.55991073d0))
+          (/ (+ (exp (/ (- v c) a)) b) 12d0)))))
+
+(defun hlg-oetf (linear)
+  "ARIB STD-B67 / BT.2100 HLG OETF for scene LINEAR in 0..1."
+  (let ((l (max 0d0 (min 1d0 linear))))
+    (if (<= l (/ 1d0 12d0))
+        (sqrt (* 3d0 l))
+        (let ((a 0.17883277d0) (b 0.28466892d0) (c 0.55991073d0))
+          (+ (* a (log (- (* 12d0 l) b))) c)))))
+
+(defun decode-color-transfer (value mode gamma reference-lum max-lum)
+  "Decode signal VALUE through MODE to linear light relative to REFERENCE-LUM.
+
+GAMMA is the power exponent for :POWER, REFERENCE-LUM the description's reference
+white in cd/m2 and MAX-LUM its peak.  Returns a double-float."
+  (let ((v (max 0d0 (min 1d0 (coerce value 'double-float)))))
+    (case mode
+      (:srgb
+       (if (<= v 0.04045d0)
+           (/ v 12.92d0)
+           (expt (/ (+ v 0.055d0) 1.055d0) 2.4d0)))
+      (:power (if (< value 0d0)
+                  (- (expt (- v) gamma))
+                  (expt v gamma)))
+      (:linear v)
+      (:pq (/ (* 10000d0 (st2084-eotf v)) reference-lum))
+      (:hlg (/ (* max-lum (hlg-inverse-oetf v)) reference-lum))
+      (:windows-scrgb (/ (* 80d0 v) reference-lum)))))
+
+(defun encode-color-transfer (value mode gamma reference-lum max-lum)
+  "Encode linear VALUE (relative to REFERENCE-LUM) through MODE to a signal 0..1."
+  (let* ((v (coerce value 'double-float))
+         (positive (max 0d0 v)))
+    (case mode
+      (:srgb
+       (if (<= positive 0.0031308d0)
+           (* positive 12.92d0)
+           (- (* 1.055d0 (expt positive (/ 1d0 2.4d0))) 0.055d0)))
+      (:power
+       (if (< v 0d0)
+           (- (expt (- v) (/ 1d0 gamma)))
+           (expt positive (/ 1d0 gamma))))
+      (:linear v)
+      (:pq
+       (let ((normalised (/ (* positive reference-lum) 10000d0)))
+         (st2084-oetf (max 0d0 (min 1d0 normalised)))))
+      (:hlg
+       (hlg-oetf (max 0d0 (min 1d0 (/ (* positive reference-lum) max-lum)))))
+      (:windows-scrgb (/ (* positive reference-lum) 80d0)))))
+
+(defun transform-linear-colour (transform r g b)
+  "Map linear RGB relative to the source reference white through TRANSFORM.
+
+Returns three values: linear RGB relative to the output reference white, clamped
+to the output's representable range."
+  (let* ((m (color-transform-matrix transform))
+         (rr (+ (* (nth 0 m) r) (* (nth 1 m) g) (* (nth 2 m) b)))
+         (gg (+ (* (nth 3 m) r) (* (nth 4 m) g) (* (nth 5 m) b)))
+         (bb (+ (* (nth 6 m) r) (* (nth 7 m) g) (* (nth 8 m) b)))
+         (limit (/ (color-transform-output-max transform)
+                   (color-transform-output-ref transform))))
+    (flet ((clamp (v) (max 0d0 (min limit v))))
+      (values (clamp rr) (clamp gg) (clamp bb)))))
+
+(defun color-transform-signature (transform)
+  "A value EQUAL can compare for TRANSFORM, or NIL when there is none."
+  (when transform
+    (list (color-transform-matrix transform)
+          (color-transform-source-mode transform)
+          (color-transform-output-mode transform)
+          (color-transform-source-gamma transform)
+          (color-transform-output-gamma transform)
+          (color-transform-source-ref transform)
+          (color-transform-source-max transform)
+          (color-transform-output-ref transform)
+          (color-transform-output-max transform))))
+
+(defun transform-colour-tuple (r g b transform)
+  "Transform straight linear RGB (R G B) through TRANSFORM; return three values."
+  (let* ((source-mode (color-transform-source-mode transform))
+         (source-gamma (color-transform-source-gamma transform))
+         (output-mode (color-transform-output-mode transform))
+         (output-gamma (color-transform-output-gamma transform))
+         (sr (color-transform-source-ref transform))
+         (sm (color-transform-source-max transform))
+         (or-ref (color-transform-output-ref transform))
+         (om (color-transform-output-max transform)))
+    (let* ((lr (decode-color-transfer r source-mode source-gamma sr sm))
+           (lg (decode-color-transfer g source-mode source-gamma sr sm))
+           (lb (decode-color-transfer b source-mode source-gamma sr sm)))
+      (multiple-value-bind (mr mg mb)
+          (transform-linear-colour transform lr lg lb)
+        (values (encode-color-transfer mr output-mode output-gamma or-ref om)
+                (encode-color-transfer mg output-mode output-gamma or-ref om)
+                (encode-color-transfer mb output-mode output-gamma or-ref om))))))
+
+(defun transform-argb-pixel (argb transform)
+  "Map one premultiplied 0xAARRGGBB pixel through TRANSFORM and return the result.
+
+Transparent pixels stay transparent; the alpha channel is preserved and the
+colour channels are un-premultiplied for the transfer functions and re-premultiplied
+afterwards, rounded to the nearest 8-bit value."
+  (let* ((alpha (ldb (byte 8 24) argb)))
+    (if (zerop alpha)
+        argb
+        (let* ((a (/ (coerce alpha 'double-float) 255d0))
+               (ri (/ (coerce (ldb (byte 8 16) argb) 'double-float) (* 255d0 a)))
+               (gi (/ (coerce (ldb (byte 8 8) argb) 'double-float) (* 255d0 a)))
+               (bi (/ (coerce (ldb (byte 8 0) argb) 'double-float) (* 255d0 a))))
+          (multiple-value-bind (ro go bo)
+              (transform-colour-tuple ri gi bi transform)
+            (flet ((channel (v)
+                     (max 0 (min 255 (round (* 255d0 a
+                                              (max 0d0 (min 1d0 v))))))))
+              (logior (ash alpha 24)
+                      (ash (channel ro) 16)
+                      (ash (channel go) 8)
+                      (channel bo))))))))
+
+(defun transform-colour-pixel (argb transform)
+  "Alias for TRANSFORM-ARGB-PIXEL, for readers who spell colour with a u."
+  (transform-argb-pixel argb transform))
 
 (defgeneric renderer-begin-pass (renderer)
   (:documentation

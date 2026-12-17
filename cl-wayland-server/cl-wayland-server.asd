@@ -38,6 +38,8 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                (:file "src/session-lock")
                (:file "src/surface-teardown")
                (:file "src/cursor-shape")
+               (:file "src/color-management")
+               (:file "src/tearing-control")
                (:file "src/seat")
                (:file "src/primary-selection")
                (:file "src/events")

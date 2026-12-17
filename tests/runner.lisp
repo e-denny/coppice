@@ -61,6 +61,8 @@
     wayland.test.cursor-shape
     wayland.test.xcursor
     wayland.test.output-protocols
+    wayland.test.color-management
+    wayland.test.tearing-control
     wayland.test.viewporter
     wayland.test.subsurface
     wayland.test.damage-buffer

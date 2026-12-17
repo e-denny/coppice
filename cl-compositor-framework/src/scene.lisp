@@ -88,6 +88,12 @@ bitmap, or normalized rest-footprint coordinates for a shadow."
    ;; or NIL for no clip.  A workspace reveal sets it on the incoming group's nodes
    ;; to grow the new screen out of the old one without a shader or a snapshot.
    (clip-rect :initform nil :accessor node-clip-rect)
+   ;; A named effect applied to this node's picture and its descendants' pictures,
+   ;; or NIL for none, and the effect's strength from 0 (identity) to 1 (full).
+   ;; The registry lives in cf.render; a rect or shadow has no picture to warp, so
+   ;; an ancestor's effect reaches its buffer, bitmap and text leaves.
+   (effect :initform nil :accessor node-effect)
+   (effect-progress :initform 1.0 :accessor node-effect-progress)
    ;; Whether the pointer can land on the node.  A compositor's own chrome -- a
    ;; frame's border, a bar, an accent -- is drawn but is not something to click,
    ;; and a node that is not hit is passed through to whatever it covers.
@@ -968,6 +974,10 @@ treats it as \"no surface takes this input\" rather than as a window."
   (blur 0)
   ;; The node's effective opacity for this frame, from 0 to 1.
   (opacity 1.0)
+  ;; A named effect for this item's picture and how strongly to apply it, or NIL
+  ;; and 1.0 for the plain draw.
+  effect
+  (effect-progress 1.0)
   ;; Device rectangles this item hides completely, for opaque culling.
   opaque
   ;; Device rectangles where this item's content changed since the last frame.
@@ -987,7 +997,10 @@ treats it as \"no surface takes this input\" rather than as a window."
   viewport-clip
   ;; The rounded clip of a buffer item, as (X Y WIDTH HEIGHT TL TR BR BL) in
   ;; device pixels, or NIL for the square path (D257).
-  clip-rounded)
+  clip-rounded
+  ;; The colour transformation from this buffer's image description to the
+  ;; output's, or NIL when they are the same and the renderer can copy pixels.
+  color-transform)
 
 (defun mesh-signature (mesh)
   "A structure EQUAL can compare for MESH, or NIL when there is no warp."
@@ -1021,8 +1034,11 @@ bitmap, which colour."
         (draw-item-thickness item)
         (draw-item-blur item)
         (draw-item-opacity item)
+        (draw-item-effect item)
+        (draw-item-effect-progress item)
         (mesh-signature (draw-item-mesh item))
         (draw-item-clip-rounded item)
+        (render:color-transform-signature (draw-item-color-transform item))
         (draw-item-user-clip item)))
 
 (declaim (inline scale-coordinate))
@@ -1222,7 +1238,9 @@ to be exact about the background."
                       append (rect-subtract-box rect cut))))))))
 
 (defun make-buffer-item (node surface x y scale &optional (opacity 1.0)
-                                                   (scale-x 1.0) (scale-y 1.0))
+                                                   (scale-x 1.0) (scale-y 1.0)
+                                                   effect (effect-progress 1.0)
+                                                   color-transform)
   "Return a draw item for SURFACE drawn at X, Y, in device pixels.
 
 X and Y are NODE's *accumulated* position in layout coordinates -- its own and every
@@ -1313,8 +1331,11 @@ the destination's coordinates."
            ;; so the buffer is copied pixel for pixel; on a fractional one it is not,
            ;; and the downscale is bilinear.
            :filter (scale-filter scale)
+           :effect effect
+           :effect-progress effect-progress
            :viewport-clip viewport-clip
            :clip-rounded rounded-clip
+           :color-transform color-transform
            :opaque (if (and (>= opacity 1) (= scale-x 1.0) (= scale-y 1.0))
                        (let ((rects (opaque-rects-from-surface surface origin-x origin-y scale)))
                          (when clip-bounds
@@ -1464,7 +1485,8 @@ with the UVs unchanged."
            for py = (* scale (+ y (* node-sy (second point))))
            collect (list (round px) (round py) (third point) (fourth point))))))
 
-(defun make-bitmap-mesh-item (node x y scale opacity node-sx node-sy)
+(defun make-bitmap-mesh-item (node x y scale opacity node-sx node-sy
+                              &key effect (effect-progress 1.0))
   "A draw item for bitmap NODE warped by its mesh, or NIL when its mesh is absent."
   (let* ((mesh (node-mesh node))
          (transformed (transform-node-mesh mesh x y scale node-sx node-sy))
@@ -1480,10 +1502,13 @@ with the UVs unchanged."
        :source-height (if (plusp source-height) source-height (node-height node))
        :filter (scale-filter scale)
        :opacity opacity
+       :effect effect
+       :effect-progress effect-progress
        :mesh transformed
        :cursor-p nil))))
 
-(defun make-bitmap-item (node x y scale &optional (opacity 1.0) (scale-x 1.0) (scale-y 1.0))
+(defun make-bitmap-item (node x y scale &optional (opacity 1.0) (scale-x 1.0) (scale-y 1.0)
+                                              effect (effect-progress 1.0))
   "Return a draw item for bitmap NODE.
 
 X and Y are NODE's accumulated parent position in layout coordinates, and SCALE
@@ -1507,6 +1532,8 @@ bilinearly so it keeps its shape instead of growing an uneven edge."
                      :source-height (if (plusp source-height) source-height height)
                      :filter (scale-filter scale)
                      :opacity opacity
+                     :effect effect
+                     :effect-progress effect-progress
                      :cursor-p nil)))
 
 (defun layout-rect-overlap (a b)
@@ -1547,7 +1574,10 @@ bilinearly so it keeps its shape instead of growing an uneven edge."
                                                               (opacity 1.0)
                                                               (base-scale-x 1.0)
                                                               (base-scale-y 1.0)
-                                                              (apply-node-clips t))
+                                                              (base-effect nil)
+                                                              (base-effect-progress 1.0)
+                                                              (apply-node-clips t)
+                                                              (output-color-description nil))
   "Push NODE's subtree's draw items onto ITEMS, back to front; return ITEMS.
 
 BASE-X and BASE-Y are NODE's parent's accumulated position in layout
@@ -1570,7 +1600,11 @@ a window on another workspace is exactly what an overlay is for."
            (x (+ base-x (* layer-sx (node-x node))))
            (y (+ base-y (* layer-sy (node-y node))))
            (effective-opacity
-             (max 0.0 (min 1.0 (* opacity (node-opacity node))))))
+             (max 0.0 (min 1.0 (* opacity (node-opacity node)))))
+           (effect (or (node-effect node) base-effect))
+           (effect-progress (if (node-effect node)
+                                (node-effect-progress node)
+                                base-effect-progress)))
       (cond
         ((tree-node-p node)
          (dolist (child (node-children node))
@@ -1579,7 +1613,10 @@ a window on another workspace is exactly what an overlay is for."
                                            :opacity effective-opacity
                                            :base-scale-x node-sx
                                            :base-scale-y node-sy
-                                           :apply-node-clips nil))))
+                                           :base-effect effect
+                                           :base-effect-progress effect-progress
+                                           :apply-node-clips nil
+                                           :output-color-description output-color-description))))
         ((buffer-node-p node)
          (let* ((surface (buffer-node-surface node))
                 (buffer (and surface (surface-current-buffer surface))))
@@ -1590,7 +1627,10 @@ a window on another workspace is exactly what an overlay is for."
                       (srv:buffer-usable-p buffer)
                       (surface-mapped-p surface))
              (push (make-buffer-item node surface x y scale effective-opacity
-                                     node-sx node-sy)
+                                     node-sx node-sy effect effect-progress
+                                     (render:color-transform-for
+                                      (srv:surface-image-description surface)
+                                      output-color-description))
                    items))))
         ((rect-node-p node)
          (let* ((colour (rect-node-color node))
@@ -1677,8 +1717,10 @@ a window on another workspace is exactly what an overlay is for."
          ;; rectangle -- and differ only in whether that rectangle is the
          ;; picture's own size.  A mesh bends the picture over its own grid.
          (push (if (node-mesh node)
-                   (make-bitmap-mesh-item node x y scale effective-opacity node-sx node-sy)
-                   (make-bitmap-item node x y scale effective-opacity node-sx node-sy))
+                   (make-bitmap-mesh-item node x y scale effective-opacity node-sx node-sy
+                                          :effect effect :effect-progress effect-progress)
+                   (make-bitmap-item node x y scale effective-opacity node-sx node-sy
+                                     effect effect-progress))
                items))
         ((text-node-p node)
          ;; Rasterised at the output's scale and drawn at the size it came back:
@@ -1708,6 +1750,8 @@ a window on another workspace is exactly what an overlay is for."
                                               :source-height height
                                               :filter filter
                                               :opacity effective-opacity
+                                              :effect effect
+                                              :effect-progress effect-progress
                                               :mesh transformed
                                               :cursor-p nil)
                              items)))
@@ -1725,6 +1769,8 @@ a window on another workspace is exactly what an overlay is for."
                                             :source-height height
                                             :filter filter
                                             :opacity effective-opacity
+                                            :effect effect
+                                            :effect-progress effect-progress
                                             :cursor-p nil)
                            items))))))))))
   (when apply-node-clips
@@ -1766,7 +1812,8 @@ is the single-output case and allocates nothing."
        (< (draw-item-y item) (+ y height))
        (< y (+ (draw-item-y item) (draw-item-height item)))))
 
-(defun scene-draw-list (scene &key (scale nil) origin-x origin-y clip)
+(defun scene-draw-list (scene &key (scale nil) origin-x origin-y clip
+                                     output-color-description)
   "Return every draw item the scene would draw this frame, back to front, in
 device pixels.
 
@@ -1787,8 +1834,12 @@ is the single-output frame."
          ;; COLLECT-DRAW-ITEMS pushes onto the list it is given and returns the
          ;; new head, so each root is collected into NIL and the result reversed
          ;; into draw order.
-         (items (nreverse (collect-draw-items (scene-root scene) 0 0 scale nil)))
-         (overlay (nreverse (collect-draw-items (scene-overlay scene) 0 0 scale nil)))
+         (items (nreverse (collect-draw-items (scene-root scene) 0 0 scale nil
+                                              :output-color-description
+                                              output-color-description)))
+         (overlay (nreverse (collect-draw-items (scene-overlay scene) 0 0 scale nil
+                                                :output-color-description
+                                                output-color-description)))
          (cursor (make-cursor-item scene scale))
          ;; Appended, not pushed: the cursor is drawn *after* everything in the
          ;; tree, and a pointer that is drawn under a window is a pointer nobody
@@ -2069,15 +2120,16 @@ TARGET's clip; otherwise the clip is cleared.  The item's kind picks the
 operation: a buffer composite, a rectangle fill, a soft shadow or a bitmap
 composite.  OPACITY and a rectangle's BLUR are passed to the renderer; a fully
 transparent item draws nothing at all, which matters for a blurred rectangle: a
-fade to zero must not leave the blur behind.  Returns whatever the renderer call
-returns."
+fade to zero must not leave the blur behind.  An item's EFFECT, when present, is
+applied to its device rectangle through the same clip after the picture is drawn;
+rect and shadow items carry no effect.  Returns whatever the renderer call returns."
   (let ((clip (draw-item-clip item))
         (opacity (draw-item-opacity item)))
     (if clip
         (render:target-set-clip target clip)
         (render:target-clear-clip target))
     (when (plusp opacity)
-      (ecase (draw-item-kind item)
+      (let ((drew (ecase (draw-item-kind item)
         (:buffer
          (render:composite-buffer target (draw-item-buffer item)
                                   :x (draw-item-x item)
@@ -2087,7 +2139,8 @@ returns."
                                   :transform (draw-item-transform item)
                                   :filter (draw-item-filter item)
                                   :opacity opacity
-                                  :clip-rounded (draw-item-clip-rounded item)))
+                                  :clip-rounded (draw-item-clip-rounded item)
+                                  :color-transform (draw-item-color-transform item)))
         (:rect
          (let ((mesh (draw-item-mesh item)))
            (when (plusp (draw-item-blur item))
@@ -2162,7 +2215,17 @@ returns."
                                         :dest-width (draw-item-width item)
                                         :dest-height (draw-item-height item)
                                         :filter (draw-item-filter item)
-                                        :opacity opacity))))))))
+                                        :opacity opacity)))))))
+        (when (and (draw-item-effect item)
+                   (plusp (draw-item-effect-progress item))
+                   (not (eq (draw-item-effect item) :none))
+                   (or (not (member (draw-item-kind item) '(:buffer :image)))
+                       drew))
+          (render:apply-effect target
+                               (draw-item-effect item)
+                               (draw-item-x item) (draw-item-y item)
+                               (draw-item-width item) (draw-item-height item)
+                               :progress (draw-item-effect-progress item)))))))
 
 (defun scene-render-items (scene target &key items damage blank)
   "Draw ITEMS onto TARGET; return the surfaces to release and present.

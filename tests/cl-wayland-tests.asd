@@ -75,6 +75,8 @@
                              (:file "cursor-shape")
                              (:file "xcursor")
                              (:file "output-protocols")
+                             (:file "color-management")
+                             (:file "tearing-control")
                              (:file "viewporter")
                              (:file "subsurface")
                              (:file "damage-buffer")

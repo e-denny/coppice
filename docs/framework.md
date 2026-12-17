@@ -49,7 +49,9 @@ decomposition is the part worth copying.
 | `cf.types.session-lock` | `wlr_session_lock` | 6 | lock screens; the state machine is `cl-wayland-server/src/session-lock.lisp`, the policy `cf.backend.headless`'s `src/session-lock.lisp` (D173), and the flow -- idle clock, blank (and a VT screen's DPMS through the CRTC's ACTIVE property, D182/D185), lock request, child supervision, unlock restore -- is `src/idle.lisp` and coppice's `src/lock.lisp` (D174); logind's sleep and session lock signals arrive through `src/dbus.lisp` and `src/logind.lisp` (D175) |
 | `cf.dbus` | (none) | 6 | the D-Bus wire protocol, spoken rather than linked: authenticate, negotiate descriptor passing, call, and listen for logind's signals (D175, D176) |
 | `cf.types.activation`, `.foreign-toplevel`, `.output-management`, `.idle-inhibit`, `.shortcuts-inhibit` | same | 6 | desktop integration |
-| `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime`, `.syncobj`, `.color` | same | 7 | |
+| `cf.types.color` | `wlr_color_management` / output colour metadata | 7 | `wp_color_manager_v1` state machine in `cl-wayland-server/src/color-management.lisp`, the framework's output description and preference hooks in `src/color.lisp`, and the renderer's gamut/transfer tone mapping in `cf.render` (D259); the DRM connector's `HDR_OUTPUT_METADATA`/`Colorspace` programming is still open |
+| `cf.types.tearing` | `wlr_tearing_control` / output VRR | 7 | `wp_tearing_control_manager_v1` state machine in `cl-wayland-server/src/tearing-control.lisp`, output `adaptive-sync-p` metadata and its backend hook in `src/tearing.lisp`, and asynchronous flips through `drm-scanout-present`'s `:async-p` (D260) |
+| `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime`, `.syncobj` | same | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
 | (none) | `wlr_xwayland` | 6 tail | deliberately absent: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12) |
 
@@ -460,6 +462,22 @@ better than magic, so the default is a flag, and autocreate is a convenience wra
 - **Scheduling policy** in the framework: if nothing is damaged and no client requested a
   frame callback, skip the frame entirely (and do not spin). This one rule is worth a lot of
   battery.
+- **Colour output metadata** (D259). An output carries a `color-description`: its expected
+  colour encoding, advertised through `wp_color_management_output_v1`. The framework default
+  is BT.709 primaries with the sRGB `compound_power_2_4` curve and the protocol's 0.2/80/80
+  cd/m2 luminances; `make-headless-output` and `add-output-global` accept
+  `:color-description`, and `set-output-color-description` changes a live output. A change
+  tells every colour-output object and surface feedback on that output and invalidates the
+  frame so the renderer recomputes its tone mapping.
+- **VRR and tearing** (D260). An output carries `adaptive-sync-p` (default NIL), set by
+  `cf:set-output-adaptive-sync` or `(configure-output ... :adaptive-sync t)`. The framework
+  calls the output's backend hook, which on a VT screen programs the connector's
+  `VRR_ENABLED` property and remembers the request across a VT switch. A surface's
+  tearing-control hint is double-buffered by `wp_tearing_control_v1`; `render-output-frame`
+  records `output-frame-tearing-p` when the frame is not blank and every surface it drew
+  asked for `:async`. A VT presenter reads that flag and passes `:async-p` to the DRM flip,
+  which adds the driver's asynchronous-flip flag on both the atomic and legacy paths. The
+  presentation feedback's `vsync` flag follows the same answer on a real retrace.
 
 ## 4. Scene graph
 
@@ -488,6 +506,9 @@ scene
 └── cursor (image-node)   ← drawn after the root, never hit-tested
 ```
 
+A buffer item carries the `color-transform` from its surface's current image description
+to the output's, computed when the draw list is built and part of the item's signature so a
+description change damages the item (D259).  Items for ordinary sRGB surfaces carry NIL.
 Node types: `tree` (a group; the root and the overlay are two), `buffer` (a mapped surface, sized
 by its buffer), `rect` (solid premultiplied colour, with a corner radius, an optional stroked
 outline and an optional backdrop blur so a background is a rounded shape and a border is that
@@ -497,8 +518,10 @@ cursor, and `snapshot`, a window's picture taken once, D52), and `text` (a strin
 `cf.text` or the 5x7 font, D51). Every node has a position in its parent's space, a
 visibility flag, an opacity from 0 to 1 inherited by its subtree, a per-axis scale
 (about its own top-left, inherited by its subtree, D252), an output-local clip rectangle
-(or NIL, D253), and a parent.  A bitmap or shadow node may also carry a mesh grid, which
-draws its picture or shadow through a deformed quad mesh instead of a bounding rectangle.
+(or NIL, D253), an optional named effect and its 0..1 progress (inherited by picture
+leaves in its subtree, D258), and a parent.  A bitmap or shadow node may also carry a mesh
+grid, which draws its picture or shadow through a deformed quad mesh instead of a bounding
+rectangle.
 
 - **Several outputs, one tree** (D181).  A node's position is in its parent's space and a root
   child's is in the compositor's *layout space* -- the union of the outputs' rectangles, which
@@ -736,7 +759,11 @@ primitive; the workspace reveal uses the node clip to wipe an incoming group in,
 physics uses meshes for the content snapshot and the frame shadow (D253).  Layout
 move/resize animations keep the client node at native scale and clip it to the animating
 content rectangle while the chrome scales, so a resized terminal's text stays undistorted
-until the client commits its new buffer (D253).
+until the client commits its new buffer (D253).  `node-effect` and `node-effect-progress`
+are resolved into the draw item and carried in its signature; after an item's picture is
+drawn, `cf.render:apply-effect` transforms that item's device rectangle through the same
+item clip; rect and shadow items do not carry effects, so a transition's named shader
+preset reaches the picture-bearing leaves of the tree (D258).
 
 ## 5. Seat, focus and grabs
 
@@ -987,10 +1014,23 @@ pixels will never be seen.  The state machine is `cl-wayland-server/src/presenta
 the object has no destroy request, and `presented`/`discarded` are its destructor events.
 The server samples the timestamp and leaves the output question to the compositor through
 `presentation-sync-outputs`; the framework answers with the `wl_output` resource the client
-bound.  `refresh`, the retrace sequence and the `kind` flags are zero because a headless
-target has no vertical retrace to report; a DRM backend can answer `presentation-refresh`
-and later claim hardware timing.  Occlusion is not modelled, so a mapped surface that is
-drawn is answered even if another window covers it.
+bound.  The `vsync` flag comes from `presentation-vsync-p`: a VT output with a real retrace
+claims it for a synchronous flip and not for a tearing flip; a headless or nested output
+still sends flags 0.  `refresh`, the retrace sequence and the hardware-timing flags remain
+zero.  Occlusion is not modelled, so a mapped surface that is drawn is answered even if
+another window covers it.
+
+**tearing-control-v1** (D260): a client asks for a `wp_tearing_control_v1` per surface and
+sets a `presentation_hint` of `vsync` (0) or `async` (1).  The state machine is
+`cl-wayland-server/src/tearing-control.lisp`: one live object per surface
+(`tearing_control_exists`), a double-buffered hint applied at `wl_surface.commit`, and a
+destroy that queues a revert to `vsync` for the next commit rather than changing the
+current hint.  A destroyed surface leaves the object inert and destroyable.  The framework
+reads `surface-presentation-hint` when deciding `output-frame-tearing-p`, and a VT backend
+passes that decision to the DRM flip as `:async-p`.  Whether the card accepts an
+asynchronous flip is queried from `DRM_CAP_ASYNC_PAGE_FLIP` (legacy) or
+`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` (atomic); a refused async flip falls back to a normal
+flip and stops being asked for on that scanout.
 
 **xdg-output, fractional-scale and viewporter**: one geometry slice.  `xdg-output`
 describes an output's logical rectangle and name; the state is kept on the `wl_output`
@@ -1022,6 +1062,20 @@ compositor's gesture image, with the gesture override still winning.  The tablet
 of the manager is refused: this server has no tablet protocol.  Not every CSS name has
 unique art -- aliases share the nearest picture -- and a compositor with its own theme is
 expected to replace the default.
+
+**color-management-v1** (D259): a client can query an output's image description, declare
+a surface's colour encoding, and ask for the preferred encoding with `surface_feedback`.
+`wp_color_manager_v1` v3 is implemented in `cl-wayland-server/src/color-management.lisp`:
+parametric image descriptions (named primaries and transfer functions, a pure power curve,
+luminances, mastering-display metadata and CTA-861 light levels), the predefined Windows
+scRGB and BT.2100 encodings, description information events, and the protocol's errors
+(including graceful `failed` with `low_version` for a client that cannot express an output
+description). ICC creation is refused with `unsupported_feature` because the feature is not
+advertised. The surface's description and rendering intent are double-buffered and become
+current at `wl_surface.commit`; description objects have copy semantics. The framework
+answers the two compositor questions -- `color-output-description` and
+`surface-preferred-image-description` -- and the renderer maps a differing surface encoding
+into the output's through a per-item colour transform (D259).
 
 **wlr-screencopy**: a screenshot tool asks for an output's next frame, is told the
 `wl_shm` buffer shape it must allocate (`buffer`, then `buffer_done` at version 3), and one
@@ -1146,6 +1200,7 @@ ranges, initial events and the protocol set to compile:
    (wlr-layer-shell   :version 4)
    (idle-inhibit      :version 1)
    (presentation-time :version 3)
+   (tearing-control   :version 1)
    (cursor-shape      :version 2)
    (xdg-output        :version 3)
    (fractional-scale  :version 1)

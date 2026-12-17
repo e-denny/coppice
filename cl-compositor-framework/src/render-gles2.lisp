@@ -283,6 +283,9 @@ written here or the driver's own log."))
 (cffi:defcfun ("glUniform2f" %gl-uniform-2f) :void
   (location :int) (x :float) (y :float))
 
+(cffi:defcfun ("glUniformMatrix3fv" %gl-uniform-matrix-3fv) :void
+  (location :int) (count :int) (transpose :unsigned-char) (value :pointer))
+
 (cffi:defcfun ("glEnableVertexAttribArray" %gl-enable-vertex-attrib-array) :void
   (index :unsigned-int))
 
@@ -658,6 +661,151 @@ void main() {
 }
 ")
 
+(defparameter *color-texture-fragment-shader* "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_texcoord;
+varying vec2 v_pixel_position;
+uniform sampler2D texture_sampler;
+uniform int opaque_source;
+uniform float opacity;
+uniform vec2 clip_size;
+uniform vec4 clip_radii;
+uniform int source_mode;
+uniform int output_mode;
+uniform float source_gamma;
+uniform float output_gamma;
+uniform float source_ref;
+uniform float source_max;
+uniform float output_ref;
+uniform float output_max;
+uniform mat3 source_to_output;
+
+float rounded_clip_coverage(vec2 p) {
+    if (p.x < 0.0 || p.y < 0.0 || p.x > clip_size.x || p.y > clip_size.y) {
+        return 0.0;
+    }
+    float limit = floor(min(clip_size.x, clip_size.y) * 0.5);
+    vec4 r = min(clip_radii, vec4(limit));
+    if (p.x < r.x && p.y < r.x) {
+        return clamp(0.5 + r.x - distance(p, vec2(r.x, r.x)), 0.0, 1.0);
+    }
+    if (p.x > clip_size.x - r.y && p.y < r.y) {
+        return clamp(0.5 + r.y - distance(p, vec2(clip_size.x - r.y, r.y)), 0.0, 1.0);
+    }
+    if (p.x > clip_size.x - r.z && p.y > clip_size.y - r.z) {
+        return clamp(0.5 + r.z
+                     - distance(p, vec2(clip_size.x - r.z, clip_size.y - r.z)), 0.0, 1.0);
+    }
+    if (p.x < r.w && p.y > clip_size.y - r.w) {
+        return clamp(0.5 + r.w - distance(p, vec2(r.w, clip_size.y - r.w)), 0.0, 1.0);
+    }
+    return 1.0;
+}
+
+float pq_eotf(float value) {
+    float v = clamp(value, 0.0, 1.0);
+    float p = pow(v, 1.0 / 78.84375);
+    float numerator = max(p - 0.8359375, 0.0);
+    float denominator = max(18.8515625 - 18.6875 * p, 1e-6);
+    return pow(numerator / denominator, 1.0 / 0.1593017578125);
+}
+
+float pq_oetf(float luminance) {
+    float y = max(luminance, 0.0);
+    float p = pow(y, 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+}
+
+float hlg_inverse(float value) {
+    float v = clamp(value, 0.0, 1.0);
+    if (v <= 0.5) {
+        return v * v / 3.0;
+    }
+    return (exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+}
+
+float hlg_forward(float linear) {
+    float l = clamp(linear, 0.0, 1.0);
+    if (l <= 1.0 / 12.0) {
+        return sqrt(3.0 * l);
+    }
+    return 0.17883277 * log(12.0 * l - 0.28466892) + 0.55991073;
+}
+
+vec3 decode_color(vec3 c, int mode, float gamma, float ref_lum, float max_lum) {
+    if (mode == 0) {
+        vec3 v = clamp(c, 0.0, 1.0);
+        vec3 lo = v / 12.92;
+        vec3 hi = pow((v + 0.055) / 1.055, vec3(2.4));
+        return mix(lo, hi, step(vec3(0.04045), v));
+    }
+    if (mode == 1) {
+        return sign(c) * pow(abs(c), vec3(gamma));
+    }
+    if (mode == 2) {
+        return c;
+    }
+    if (mode == 3) {
+        vec3 v = clamp(c, 0.0, 1.0);
+        return vec3(pq_eotf(v.r), pq_eotf(v.g), pq_eotf(v.b)) * 10000.0 / ref_lum;
+    }
+    if (mode == 4) {
+        vec3 v = clamp(c, 0.0, 1.0);
+        return vec3(hlg_inverse(v.r), hlg_inverse(v.g), hlg_inverse(v.b))
+               * max_lum / ref_lum;
+    }
+    return c * 80.0 / ref_lum;
+}
+
+vec3 encode_color(vec3 c, int mode, float gamma, float ref_lum, float max_lum) {
+    if (mode == 0) {
+        vec3 v = max(c, vec3(0.0));
+        vec3 lo = v * 12.92;
+        vec3 hi = 1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055;
+        return mix(lo, hi, step(vec3(0.0031308), v));
+    }
+    if (mode == 1) {
+        return sign(c) * pow(abs(c), vec3(1.0 / gamma));
+    }
+    if (mode == 2) {
+        return c;
+    }
+    if (mode == 3) {
+        vec3 n = clamp(c * ref_lum / 10000.0, 0.0, 1.0);
+        return vec3(pq_oetf(n.r), pq_oetf(n.g), pq_oetf(n.b));
+    }
+    if (mode == 4) {
+        vec3 l = clamp(c * ref_lum / max_lum, 0.0, 1.0);
+        return vec3(hlg_forward(l.r), hlg_forward(l.g), hlg_forward(l.b));
+    }
+    return c * ref_lum / 80.0;
+}
+
+void main() {
+    vec4 colour = texture2D(texture_sampler, v_texcoord);
+    if (opaque_source == 1) {
+        colour = vec4(colour.rgb, 1.0);
+    }
+    if (colour.a > 0.0) {
+        vec3 straight = colour.rgb / colour.a;
+        vec3 linear_in = decode_color(straight, source_mode, source_gamma,
+                                      source_ref, source_max);
+        vec3 linear_out = source_to_output * linear_in;
+        float limit = output_max / output_ref;
+        linear_out = clamp(linear_out, vec3(0.0), vec3(limit));
+        vec3 straight_out = clamp(encode_color(linear_out, output_mode, output_gamma,
+                                               output_ref, output_max), 0.0, 1.0);
+        colour = vec4(straight_out * colour.a, colour.a);
+    }
+    float coverage = rounded_clip_coverage(v_pixel_position);
+    gl_FragColor = colour * coverage * opacity;
+}
+")
+
 (defparameter *solid-fragment-shader* "
 precision mediump float;
 uniform vec4 colour;
@@ -801,12 +949,25 @@ void main() {
   (uv-origin -1 :type fixnum)
   (uv-scale -1 :type fixnum)
   (blur -1 :type fixnum)
+  ;; A named effect shader's 0..1 progress and the rectangle's logical size.
+  (progress -1 :type fixnum)
   ;; The clipped texture program's destination local position attribute and rounded
   ;; clip uniforms: clip rectangle size and its (top-left top-right bottom-right
   ;; bottom-left) corner radii in device pixels.
   (pixel-position -1 :type fixnum)
   (clip-size -1 :type fixnum)
-  (clip-radii -1 :type fixnum))
+  (clip-radii -1 :type fixnum)
+  ;; The colour-transform program's transfer modes, curve parameters, luminance
+  ;; range and linear-RGB primaries matrix.
+  (source-mode -1 :type fixnum)
+  (output-mode -1 :type fixnum)
+  (source-gamma -1 :type fixnum)
+  (output-gamma -1 :type fixnum)
+  (source-ref -1 :type fixnum)
+  (source-max -1 :type fixnum)
+  (output-ref -1 :type fixnum)
+  (output-max -1 :type fixnum)
+  (source-to-output -1 :type fixnum))
 
 (defun compile-shader (type source what)
   "Compile one shader; signal GLES2-ERROR with the driver's own log if it fails.
@@ -897,12 +1058,32 @@ signals GLES2-ERROR."
                    (program-uv-origin result) (%gl-get-uniform-location program "uv_origin")
                    (program-uv-scale result) (%gl-get-uniform-location program "uv_scale")
                    (program-blur result) (%gl-get-uniform-location program "blur")
+                   (program-progress result)
+                   (%gl-get-uniform-location program "progress")
                    (program-pixel-position result)
                    (%gl-get-attrib-location program "pixel_position")
                    (program-clip-size result)
                    (%gl-get-uniform-location program "clip_size")
                    (program-clip-radii result)
-                   (%gl-get-uniform-location program "clip_radii"))
+                   (%gl-get-uniform-location program "clip_radii")
+                   (program-source-mode result)
+                   (%gl-get-uniform-location program "source_mode")
+                   (program-output-mode result)
+                   (%gl-get-uniform-location program "output_mode")
+                   (program-source-gamma result)
+                   (%gl-get-uniform-location program "source_gamma")
+                   (program-output-gamma result)
+                   (%gl-get-uniform-location program "output_gamma")
+                   (program-source-ref result)
+                   (%gl-get-uniform-location program "source_ref")
+                   (program-source-max result)
+                   (%gl-get-uniform-location program "source_max")
+                   (program-output-ref result)
+                   (%gl-get-uniform-location program "output_ref")
+                   (program-output-max result)
+                   (%gl-get-uniform-location program "output_max")
+                   (program-source-to-output result)
+                   (%gl-get-uniform-location program "source_to_output"))
              result))
       (%gl-delete-shader vertex)
       (%gl-delete-shader fragment))))
@@ -940,6 +1121,8 @@ before the machine is.")
    (texture-program :initarg :texture-program :reader renderer-texture-program)
    (clipped-texture-program :initarg :clipped-texture-program
                             :reader renderer-clipped-texture-program)
+   (color-texture-program :initarg :color-texture-program
+                          :reader renderer-color-texture-program)
    (rounded-program :initarg :rounded-program :reader renderer-rounded-program)
    (textured-rounded-program :initarg :textured-rounded-program
                              :reader renderer-textured-rounded-program)
@@ -950,6 +1133,13 @@ before the machine is.")
    ;; between frames so a frosted window does not allocate a framebuffer per draw.
    (blur-a :initform nil :accessor renderer-blur-a)
    (blur-b :initform nil :accessor renderer-blur-b)
+   ;; One scratch target reused by APPLY-EFFECT: the rectangle is copied here before
+   ;; the effect shader reads it, because a framebuffer cannot sample itself.
+   (effect-target :initform nil :accessor renderer-effect-target)
+   ;; (NAME . (SOURCE . PROGRAM-OR-:FAILED)) for every named effect this context has
+   ;; compiled, so a redefined effect compiles again and a broken one is reported once.
+   (effect-programs :initform (make-hash-table :test #'eq)
+                    :accessor renderer-effect-programs)
    (scratch-texture :initform 0 :accessor renderer-scratch-texture)
    ;; (BUFFER . SHM-TEXTURE) for every client shared-memory buffer this context
    ;; has uploaded, so that closing the context can free what is still alive and a
@@ -1559,9 +1749,50 @@ inside it."
                             (coerce height 'single-float)))
       (%gl-disable +gl-blend+))))
 
+(defun set-color-transform-uniforms (program transform)
+  "Set PROGRAM's colour-transform uniforms from TRANSFORM."
+  (when (>= (program-source-mode program) 0)
+    (%gl-uniform-1i (program-source-mode program)
+                    (color-mode-integer (color-transform-source-mode transform))))
+  (when (>= (program-output-mode program) 0)
+    (%gl-uniform-1i (program-output-mode program)
+                    (color-mode-integer (color-transform-output-mode transform))))
+  (when (>= (program-source-gamma program) 0)
+    (%gl-uniform-1f (program-source-gamma program)
+                    (coerce (or (color-transform-source-gamma transform) 1.0)
+                            'single-float)))
+  (when (>= (program-output-gamma program) 0)
+    (%gl-uniform-1f (program-output-gamma program)
+                    (coerce (or (color-transform-output-gamma transform) 1.0)
+                            'single-float)))
+  (when (>= (program-source-ref program) 0)
+    (%gl-uniform-1f (program-source-ref program)
+                    (coerce (color-transform-source-ref transform) 'single-float)))
+  (when (>= (program-source-max program) 0)
+    (%gl-uniform-1f (program-source-max program)
+                    (coerce (color-transform-source-max transform) 'single-float)))
+  (when (>= (program-output-ref program) 0)
+    (%gl-uniform-1f (program-output-ref program)
+                    (coerce (color-transform-output-ref transform) 'single-float)))
+  (when (>= (program-output-max program) 0)
+    (%gl-uniform-1f (program-output-max program)
+                    (coerce (color-transform-output-max transform) 'single-float)))
+  (when (>= (program-source-to-output program) 0)
+    (let ((matrix (color-transform-matrix transform)))
+      ;; Row-major Lisp list to column-major GL float array, transpose false.
+      (cffi:with-foreign-object (array :float 9)
+        (loop for index from 0
+              for value in (list (nth 0 matrix) (nth 3 matrix) (nth 6 matrix)
+                                 (nth 1 matrix) (nth 4 matrix) (nth 7 matrix)
+                                 (nth 2 matrix) (nth 5 matrix) (nth 8 matrix))
+              do (setf (cffi:mem-aref array :float index)
+                       (coerce value 'single-float)))
+        (%gl-uniform-matrix-3fv (program-source-to-output program) 1 0 array))))
+  program)
+
 (defun draw-texture (renderer target texture x y width height
                      buffer-width buffer-height transform filter opaque
-                     &optional (opacity 1.0) clip-rounded)
+                     &optional (opacity 1.0) clip-rounded color-transform)
   "Draw TEXTURE into a device rectangle through the seam's transform matrix.
 
 X, Y, WIDTH and HEIGHT are the destination rectangle in device pixels, BUFFER-WIDTH and
@@ -1570,15 +1801,18 @@ is shown with.  FILTER is :NEAREST or anything else for the bilinear filter, OPA
 forces the sampled alpha to 1 for an XRGB8888 source and OPACITY fades the result for a
 node an animation is animating.  The caller owns the clip and the blend mode.  CLIP-ROUNDED, when given, is a device
 rounded clip rectangle (X Y WIDTH HEIGHT TL TR BR BL): the clipped-texture program blends
-the buffer through that shape's antialiased coverage."
+the buffer through that shape's antialiased coverage.  COLOR-TRANSFORM, when given, picks
+the colour-transform program, which also accepts the same rounded-clip uniforms and
+applies the same transfer and gamut conversion the CPU reference does."
   (%gl-bind-texture +gl-texture-2d+ texture)
   (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+
                        (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
   (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+
                        (if (eq filter :nearest) +gl-nearest+ +gl-linear+))
-  (let ((program (if clip-rounded
-                     (renderer-clipped-texture-program renderer)
-                     (renderer-texture-program renderer))))
+  (let ((program (cond
+                   (color-transform (renderer-color-texture-program renderer))
+                   (clip-rounded (renderer-clipped-texture-program renderer))
+                   (t (renderer-texture-program renderer)))))
     (%gl-use-program (program-id program))
     (when (>= (program-texture-sampler program) 0)
       (%gl-uniform-1i (program-texture-sampler program) 0))
@@ -1586,12 +1820,18 @@ the buffer through that shape's antialiased coverage."
       (%gl-uniform-1i (program-opaque-source program) (if opaque 1 0)))
     (when (>= (program-opacity program) 0)
       (%gl-uniform-1f (program-opacity program) (coerce opacity 'single-float)))
+    (when color-transform
+      (set-color-transform-uniforms program color-transform))
     (let ((positions (quad-positions x y width height
                                      (target-width target) (target-height target)
                                      :flip-y (target-flip-y target)))
           (texcoords (quad-texcoords width height buffer-width buffer-height transform)))
-      (if clip-rounded
-          (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
+      (if (or clip-rounded color-transform)
+          (let* ((clip (or clip-rounded (list x y width height 0 0 0 0)))
+                 (cx (first clip)) (cy (second clip))
+                 (cw (third clip)) (ch (fourth clip))
+                 (tl (fifth clip)) (tr (sixth clip))
+                 (br (seventh clip)) (bl (eighth clip)))
             (when (>= (program-clip-size program) 0)
               (%gl-uniform-2f (program-clip-size program)
                               (coerce cw 'single-float) (coerce ch 'single-float)))
@@ -2035,7 +2275,7 @@ modifier this driver cannot import has not done anything wrong."
 
 (defmethod composite-buffer ((target gles2-target) (buffer dmabuf-buffer)
                              &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                               (opacity 1.0) clip-rounded)
+                               (opacity 1.0) clip-rounded color-transform)
   "Draw a client's linux-dmabuf buffer, through the texture its import made.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0
@@ -2067,7 +2307,7 @@ differs from the wl_shm upload, where the byte order is this file's to get wrong
                                              (gles2-dmabuf-import-texture import)
                                              x y display-width display-height
                                              buffer-width buffer-height transform filter
-                                             opaque opacity clip-rounded)))
+                                             opaque opacity clip-rounded color-transform)))
           (%gl-disable +gl-blend+)))
       t)))
 
@@ -2214,7 +2454,7 @@ the border.  Returns TARGET."
 
 (defmethod composite-buffer ((target gles2-target) buffer
                              &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                               (opacity 1.0) clip-rounded)
+                               (opacity 1.0) clip-rounded color-transform)
   "Draw a client's wl_shm buffer from its own texture, in the rectangle the scene asks for.
 
 X and Y default to 0, WIDTH and HEIGHT to the buffer's own pixel size, TRANSFORM to 0 (the
@@ -2248,7 +2488,7 @@ draw uploads only what the client said it changed since the last one."
                                            texture
                                            x y display-width display-height
                                            buffer-width buffer-height transform filter
-                                           opaque opacity clip-rounded)))
+                                           opaque opacity clip-rounded color-transform)))
         (%gl-disable +gl-blend+))))
   t)
 
@@ -2663,6 +2903,129 @@ the shadow is soft at any size without an offscreen target.  Returns TARGET."
   target)
 
 ;;; ---------------------------------------------------------------------------
+;;; Named effects: one cached program and one offscreen copy
+;;; ---------------------------------------------------------------------------
+;;
+;; An effect shader reads a copy of the rectangle already drawn into TARGET.  A
+;; framebuffer cannot sample its own texture, so the rectangle is copied into one
+;; reusable scratch target and drawn back through the effect's program with SRC
+;; blending.  The program is compiled lazily by name the first time that effect is
+;; asked for, cached on the renderer, and recompiled when the registry's GLSL changes;
+;; a shader that fails to compile is logged once and leaves the picture unchanged
+;; rather than taking a frame down.
+
+(defun effect-program (renderer effect)
+  "The GL program for EFFECT in RENDERER, compiling or caching it as needed.
+
+Returns NIL when the effect's shader does not compile; the failure is remembered with
+its source so a per-frame draw does not retry the compiler or repeat the log line."
+  (let* ((table (renderer-effect-programs renderer))
+         (name (effect-name effect))
+         (source (or (effect-glsl effect) ""))
+         (entry (gethash name table)))
+    (cond
+      ((and entry (equal (first entry) source))
+       (let ((compiled (cdr entry)))
+         (and (not (eq compiled :failed)) compiled)))
+      (t
+       (when (and entry (not (eq (cdr entry) :failed)))
+         (%gl-delete-program (program-id (cdr entry))))
+       (let ((compiled
+               (handler-case
+                   (make-program source (format nil "effect ~A" name) :textured t)
+                 (gles2-error (condition)
+                   (wayland.server:log-message
+                    :warn "effect ~A: ~A" name (gles2-error-detail condition))
+                   :failed))))
+         (setf (gethash name table) (cons source compiled))
+         (and (not (eq compiled :failed)) compiled))))))
+
+(defun ensure-effect-target (renderer width height)
+  "One scratch target for RENDERER at least WIDTH x HEIGHT, reused across effects.
+
+The target is rebuilt only when a larger effect needs it, and is freed by
+CLOSE-GLES2-RENDERER."
+  (let ((target (renderer-effect-target renderer)))
+    (if (and target
+             (>= (target-width target) width)
+             (>= (target-height target) height))
+        target
+        (progn
+          (when target (destroy-target target))
+          (setf (renderer-effect-target renderer)
+                (make-render-target renderer width height))))))
+
+(defmethod apply-effect ((target gles2-target) name x y width height
+                         &key (progress 1.0))
+  "Apply the named effect NAME to the X, Y, WIDTH x HEIGHT rectangle of TARGET.
+
+PROGRESS runs 0..1, zero the identity.  The rectangle is copied into the renderer's
+scratch target, then drawn back through the effect's cached GLSL program with the
+seam's uniforms; the target's clip bounds the draw.  Returns true when it drew."
+  (let* ((effect (find-effect name))
+         (source (and effect (effect-glsl effect)))
+         (progress (max 0d0 (min 1d0 (float (or progress 1d0) 1d0)))))
+    (when (and effect source (plusp progress)
+               (not (eq (effect-name effect) :none))
+               (plusp width) (plusp height))
+      (let* ((x1 (max 0 x))
+             (y1 (max 0 y))
+             (x2 (min (target-width target) (+ x width)))
+             (y2 (min (target-height target) (+ y height)))
+             (w (- x2 x1))
+             (h (- y2 y1)))
+        (when (and (plusp w) (plusp h))
+          (let* ((renderer (target-renderer target))
+                 (program (effect-program renderer effect)))
+            (when program
+              (let* ((scratch (ensure-effect-target renderer w h))
+                     (texcoords (target-device-texcoords scratch 0 0 w h))
+                     (u0 (aref texcoords 0))
+                     (v0 (aref texcoords 1))
+                     (u1 (aref texcoords 2))
+                     (v2 (aref texcoords 5)))
+                (copy-target-rect-to-target renderer scratch target x1 y1 w h 0 0)
+                (bind-target target)
+                (%gl-disable +gl-blend+)
+                (%gl-use-program (program-id program))
+                (%gl-bind-texture +gl-texture-2d+ (target-texture scratch))
+                (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-min-filter+ +gl-nearest+)
+                (%gl-tex-parameter-i +gl-texture-2d+ +gl-texture-mag-filter+ +gl-nearest+)
+                (when (>= (program-texture-sampler program) 0)
+                  (%gl-uniform-1i (program-texture-sampler program) 0))
+                (when (>= (program-progress program) 0)
+                  (%gl-uniform-1f (program-progress program)
+                                  (coerce progress 'single-float)))
+                (when (>= (program-opacity program) 0)
+                  (%gl-uniform-1f (program-opacity program) 1.0))
+                (when (>= (program-size program) 0)
+                  (%gl-uniform-2f (program-size program)
+                                  (coerce w 'single-float)
+                                  (coerce h 'single-float)))
+                (when (>= (program-texel-size program) 0)
+                  (%gl-uniform-2f (program-texel-size program)
+                                  (/ 1.0 (coerce w 'single-float))
+                                  (/ 1.0 (coerce h 'single-float))))
+                (when (>= (program-uv-origin program) 0)
+                  (%gl-uniform-2f (program-uv-origin program) u0 v0))
+                (when (>= (program-uv-scale program) 0)
+                  (%gl-uniform-2f (program-uv-scale program)
+                                  (- u1 u0) (- v2 v0)))
+                (unwind-protect
+                     (call-with-clip
+                      target
+                      (lambda ()
+                        (draw-quad program
+                                   (quad-positions x1 y1 w h
+                                                   (target-width target)
+                                                   (target-height target)
+                                                   :flip-y (target-flip-y target))
+                                   (vector 0.0 0.0 1.0 0.0
+                                           0.0 1.0 1.0 1.0))))
+                  (%gl-disable +gl-blend+))
+                t))))))))
+
+;;; ---------------------------------------------------------------------------
 ;;; The renderer
 ;;; ---------------------------------------------------------------------------
 
@@ -2799,6 +3162,10 @@ take a client's byte order is refused here rather than drawing wrong colours lat
                                   (make-program *clipped-texture-fragment-shader*
                                                 "clipped-texture"
                                                 :vertex-source *clipped-vertex-shader*)
+                                  :color-texture-program
+                                  (make-program *color-texture-fragment-shader*
+                                                "color-texture"
+                                                :vertex-source *clipped-vertex-shader*)
                                   :rounded-program (make-program *rounded-fragment-shader*
                                                                  "rounded" :rounded t)
                                   :textured-rounded-program
@@ -2848,13 +3215,22 @@ and a second call is a no-op, which is the promise a compositor restart needs."
       (%egl-make-current display (cffi:null-pointer) (cffi:null-pointer)
                          (cffi:null-pointer))
       (dolist (target (remove nil (list (renderer-blur-a renderer)
-                                        (renderer-blur-b renderer))))
+                                        (renderer-blur-b renderer)
+                                        (renderer-effect-target renderer))))
         (destroy-target target))
       (setf (renderer-blur-a renderer) nil
-            (renderer-blur-b renderer) nil)
+            (renderer-blur-b renderer) nil
+            (renderer-effect-target renderer) nil)
+      (maphash (lambda (name entry)
+                 (declare (ignore name))
+                 (when (and (consp entry) (not (eq (cdr entry) :failed)))
+                   (%gl-delete-program (program-id (cdr entry)))))
+               (renderer-effect-programs renderer))
+      (clrhash (renderer-effect-programs renderer))
       (dolist (program (remove nil (list (renderer-solid-program renderer)
                                          (renderer-texture-program renderer)
                                          (renderer-clipped-texture-program renderer)
+                                         (renderer-color-texture-program renderer)
                                          (renderer-rounded-program renderer)
                                          (renderer-textured-rounded-program renderer)
                                          (renderer-blur-program renderer)

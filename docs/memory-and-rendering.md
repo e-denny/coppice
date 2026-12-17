@@ -155,9 +155,14 @@ pixman codes are pixman's `PIXMAN_FORMAT(bpp, type, a, r, g, b)` macro spelled o
 (`0x20028888` for a8r8g8b8), with the arithmetic in the source so it can be checked against
 the header.
 
-Wayland buffer alpha is **premultiplied**; do not un-premultiply anywhere on the hot path.
-Colour space is sRGB assumed by default, with `wp-color-management` (phase 7) able to say
-otherwise; until then, no implicit conversions.
+Wayland buffer alpha is **premultiplied**; un-premultiplication happens only in the colour
+transform, where the transfer curves are defined on straight channels, and the result is
+re-premultiplied before compositing.  Colour space is sRGB by default; `wp_color_manager_v1`
+(D259) lets a client declare its surface's encoding and lets a compositor describe an
+output's.  When the two descriptions differ, the seam builds a `color-transform`: a
+primaries matrix from CIE 1931 xy through XYZ, the source and output transfer curves, and
+the two luminance ranges anchored at reference white.  Both renderers implement the same
+equations; equal descriptions produce no transform and keep the byte-identical fast path.
 
 ## 6. The renderer interface
 
@@ -182,8 +187,12 @@ rather than a frame, so that is what landed:
 (defgeneric fill-rect (target x y width height argb))
 (defgeneric fill-rounded-rect (target x y width height radius argb))
 (defgeneric stroke-rounded-rect (target x y width height radius thickness argb))
-(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity clip-rounded))
+(defgeneric composite-buffer (target buffer &key x y width height transform filter opacity
+                                                          clip-rounded color-transform))
 (defgeneric composite-bitmap (target octets width height &key x y dest-width dest-height))
+(defgeneric blur-backdrop (target x y width height radius blur))
+(defgeneric fill-shadow-rect (target x y width height radius blur argb &key opacity))
+(defgeneric apply-effect (target name x y width height &key progress))
 (defgeneric target-set-clip (target region))
 (defgeneric target-clear-clip (target))
 (defgeneric destroy-target (target))
@@ -226,6 +235,16 @@ carries the destination-local position as a varying and evaluates the same per-c
 rounded distance per fragment.  Both renderers blend OVER with the mask so a clipped
 client's corners show the frame's background through them (D257).
 
+`composite-buffer`'s `color-transform`, when present, is the seam's `color-transform`
+value built from the surface's `wp_image_description_v1` and the output's description
+(D259).  Pixman draws the source at destination size into a scratch image, maps each pixel
+with `transform-argb-pixel` -- the CPU reference for transfer decode, primaries matrix,
+reference-white anchoring and output encode -- and composites the mapped image through the
+same opacity and rounded-clip paths.  GLES2 selects the colour-texture program, which
+applies the same transfer functions, 3x3 primaries matrix and luminance clamp per fragment
+and supports the same rounded clip.  A description equal to the output's produces NIL, so
+the ordinary sRGB frame takes the old path.
+
 - **A target is one drawable surface**, not a frame: an in-memory image (headless), a
   mapping somebody else owns (a nested session's parent buffer, a DRM dumb buffer), and
   later a framebuffer object over an imported dma-buf.  Presenting is the backend's, not
@@ -256,6 +275,18 @@ client's corners show the frame's background through them (D257).
 - **`target-octets-copy` is the readback** — for screenshots, thumbnails and tests, never
   on the render path.  The pixman renderer's output is the definition of correct, which
   is why golden-image tests compare against it rather than against a checked-in PNG.
+- **Named effects are a registry in the seam** (D258).  `define-effect` registers a
+  name with a GLSL ES 1.00 fragment shader and an optional CPU pixel function of
+  `(u v progress width height)` returning a source UV; `find-effect` and `effect-names`
+  resolve it, and `apply-effect` transforms a rectangle the frame has already drawn through
+  the target's clip at progress 0..1.  The shipped presets are `:pixelate`, `:wave`,
+  `:ripple` and `:swirl` (plus the identity `:none`), with matching CPU and GLSL arithmetic.
+  Pixman copies the rectangle out and samples it through the pixel function.  GLES2 copies
+  it into one reusable scratch target, compiles the effect's program lazily per renderer,
+  and draws it back with the shader's `texel_size`, `size`, `uv_origin`, `uv_scale` and
+  `progress` uniforms; a shader that fails to compile is logged once and leaves the
+  picture unchanged.  An effect with only a shader has no CPU half and pixman leaves the
+  picture unchanged.
 - **Effects are part of the seam** (D251).  `blur-backdrop` blurs the already-drawn
   target under a rounded shape and `fill-shadow-rect` draws a shadow around a rounded
   rectangle; `opacity` scales every drawing call for a node whose subtree is fading.  Both
@@ -514,10 +545,13 @@ Frame pacing: double or triple buffer, flip on the previous flip's completion, a
 single detail is the difference between smooth and stuttery output, and it is why page-flip
 completion is the output's clock rather than a timer.
 
-Known limitations that phase 5 removes: no overlay planes, no dmabuf, no VRR/HDR, no direct
-scanout. The hardware cursor plane and atomic commits landed in 5f (D83, §8.4); on a
-driver without atomic commits the pointer is composited into the scanout buffer, which is
-what this table describes.
+Known limitations that phase 5 removes: no overlay planes, no dmabuf, no direct scanout.
+The hardware cursor plane and atomic commits landed in 5f (D83, §8.4); on a driver without
+atomic commits the pointer is composited into the scanout buffer, which is what this table
+describes.  Tearing control and VRR landed in phase 7 (D260): `drm-scanout-present` takes
+`:async-p` for an asynchronous flip and `drm-scanout-set-adaptive-sync` programs the
+connector's `VRR_ENABLED` property through the atomic path.  HDR cone signalling is still
+the open half of D259.
 
 ### 8.4 EGL and atomic KMS (phase 5)
 

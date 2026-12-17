@@ -843,7 +843,8 @@ differently across its opaque and translucent pixels."
 
 (defmethod composite-buffer ((target pixman-target) buffer &key (x 0) (y 0) width height
                                                              (transform 0) (filter :nearest)
-                                                             (opacity 1.0) clip-rounded)
+                                                             (opacity 1.0) clip-rounded
+                                                             color-transform)
   "Draw BUFFER into the WIDTH x HEIGHT rectangle at X, Y of TARGET.
 
 X and Y are the destination's top-left corner and default to 0.  WIDTH and
@@ -852,7 +853,11 @@ buffer scale that differs from the output's passes the device size and is scaled
 to fit it.  TRANSFORM is one of the eight wl_output.transform values, as the
 client set it with wl_surface.set_buffer_transform, applied on top of the scale.
 FILTER is :NEAREST by default, and any other value selects bilinear sampling.
-Returns true when it drew, and NIL for a format this renderer cannot draw.
+COLOR-TRANSFORM, when given, is a COLOR-TRANSFORM mapping the buffer's image
+description to the output's: the source is first drawn at destination size into
+a scratch image, each pixel is mapped by the seam's CPU reference, and the mapped
+image is then composited with the requested opacity and rounded clip.  Returns
+true when it drew, and NIL for a format this renderer cannot draw.
 
 Clipping is the target's job: pixman clips to the destination image and to its
 clip region, so a window hanging off the edge loses the part outside.  CLIP-ROUNDED, when
@@ -861,39 +866,71 @@ coordinates, so the corners stay round whatever the buffer scale or transform."
   (let ((image (buffer-image buffer)))
     (unless image
       (return-from composite-buffer nil))
-    (unwind-protect
-         (let* ((buffer-width (wayland.server:shm-buffer-width buffer))
-                (buffer-height (wayland.server:shm-buffer-height buffer))
-                (display-width (or width buffer-width))
-                (display-height (or height buffer-height)))
-           (unless (and (= transform 0)
-                        (= display-width buffer-width)
-                        (= display-height buffer-height))
-             (%set-image-transform image buffer-width buffer-height
-                                   display-width display-height transform)
-             (unless (eq filter :nearest)
-               (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
-           (cond
-             (clip-rounded
-              (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
-                (let ((mask (clip-rounded-mask
-                             (target-renderer target)
-                             display-width display-height
-                             (- cx x) (- cy y) cw ch
-                             (round tl) (round tr) (round br) (round bl))))
-                  (composite-buffer-with-clip-mask
-                   image mask display-width display-height target
-                   x y opacity))))
-             ((and (realp opacity) (< opacity 1))
-              (composite-with-opacity-mask
-               +op-over+ image (target-image target)
-               x y display-width display-height opacity))
-             (t
-              (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
-                            image (cffi:null-pointer) (target-image target)
-                            0 0 0 0 x y display-width display-height)))
-           t)
-      (%image-unref image))))
+    (let ((scratch-image nil)
+          (scratch-pointer nil))
+      (unwind-protect
+           (let* ((buffer-width (wayland.server:shm-buffer-width buffer))
+                  (buffer-height (wayland.server:shm-buffer-height buffer))
+                  (display-width (or width buffer-width))
+                  (display-height (or height buffer-height))
+                  (opaque (buffer-opaque-p buffer))
+                  (draw-image image))
+             (unless (and (= transform 0)
+                          (= display-width buffer-width)
+                          (= display-height buffer-height))
+               (%set-image-transform image buffer-width buffer-height
+                                     display-width display-height transform)
+               (unless (eq filter :nearest)
+                 (%set-filter image +filter-bilinear+ (cffi:null-pointer) 0)))
+             (when color-transform
+               (setf scratch-pointer
+                     (cffi:foreign-alloc :uint32 :count (* display-width display-height)
+                                         :initial-element 0))
+               (setf scratch-image (%create-bits +format-a8r8g8b8+
+                                                 display-width display-height
+                                                 scratch-pointer
+                                                 (* 4 display-width)))
+               (when (cffi:null-pointer-p scratch-image)
+                 (return-from composite-buffer nil))
+               (%composite32 +op-over+ image (cffi:null-pointer) scratch-image
+                             0 0 0 0 0 0 display-width display-height)
+               (dotimes (index (* display-width display-height))
+                 (let* ((pixel (cffi:mem-aref scratch-pointer :uint32 index))
+                        (pixel (if (and opaque (zerop (ldb (byte 8 24) pixel)))
+                                   (logior #xFF000000 pixel)
+                                   pixel)))
+                   (setf (cffi:mem-aref scratch-pointer :uint32 index)
+                         (transform-argb-pixel pixel color-transform))))
+               (setf draw-image scratch-image))
+             (cond
+               (clip-rounded
+                (destructuring-bind (cx cy cw ch tl tr br bl) clip-rounded
+                  (let ((mask (clip-rounded-mask
+                               (target-renderer target)
+                               display-width display-height
+                               (- cx x) (- cy y) cw ch
+                               (round tl) (round tr) (round br) (round bl))))
+                    (composite-buffer-with-clip-mask
+                     draw-image mask display-width display-height target
+                     x y opacity))))
+               ((and (realp opacity) (< opacity 1))
+                (composite-with-opacity-mask
+                 +op-over+ draw-image (target-image target)
+                 x y display-width display-height opacity))
+               (color-transform
+                (%composite32 +op-over+ draw-image (cffi:null-pointer)
+                              (target-image target)
+                              0 0 0 0 x y display-width display-height))
+               (t
+                (%composite32 (op-for-shm-format (wayland.server:shm-buffer-format buffer))
+                              image (cffi:null-pointer) (target-image target)
+                              0 0 0 0 x y display-width display-height)))
+             t)
+        (when scratch-image
+          (%image-unref scratch-image))
+        (when scratch-pointer
+          (cffi:foreign-free scratch-pointer))
+        (%image-unref image)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A dma-buf, which this renderer cannot draw
@@ -901,15 +938,15 @@ coordinates, so the corners stay round whatever the buffer scale or transform."
 
 (defmethod composite-buffer ((target pixman-target) (buffer dmabuf-buffer)
                            &key (x 0) (y 0) width height (transform 0) (filter :nearest)
-                             (opacity 1.0) clip-rounded)
+                             (opacity 1.0) clip-rounded color-transform)
   "Signal an error: a client dma-buf never reaches the reference renderer.
 
 The protocol half advertises zwp_linux_dmabuf_v1 only when the renderer can
 import, so a pixman session offers no dmabuf global and no client can make such a
 buffer.  This method exists so that the impossible case names itself instead of
 failing inside a pixman call written for shared memory.  X, Y, WIDTH, HEIGHT,
-TRANSFORM, FILTER, OPACITY and CLIP-ROUNDED are ignored."
-  (declare (ignore x y width height transform filter opacity clip-rounded))
+TRANSFORM, FILTER, OPACITY, CLIP-ROUNDED and COLOR-TRANSFORM are ignored."
+  (declare (ignore x y width height transform filter opacity clip-rounded color-transform))
   (error "cf.render.pixman cannot draw a client dma-buf (~Dx~D, fourcc #x~8,'0X); ~
 this session must not advertise zwp_linux_dmabuf_v1"
          (buffer-pixel-width buffer) (buffer-pixel-height buffer)
@@ -1436,6 +1473,70 @@ target's clip.  Returns true when it drew."
                                    0 0 0 0 x y width height))
               (%image-unref source))))
         t))))
+
+;;; ---------------------------------------------------------------------------
+;;; Named effects: a UV warp computed in Lisp
+;;; ---------------------------------------------------------------------------
+;;
+;; The reference renderer runs an effect's PIXEL-FUNCTION over the rectangle the frame
+;; has just drawn: the source pixels are copied out first, each destination pixel asks
+;; the function where its sample lives, and the result replaces the target through the
+;; target's clip.  A GLSL-only effect has no CPU half, so the picture is left alone --
+;; the same honest fallback a renderer without an offscreen blur pass makes.
+
+(defmethod apply-effect ((target pixman-target) name x y width height
+                         &key (progress 1.0))
+  "Apply the named effect NAME to the X, Y, WIDTH x HEIGHT rectangle of TARGET.
+
+PROGRESS runs from zero (the identity) to one (the effect at full strength).  The
+source pixels are copied before any write, so a warp that samples across the rectangle
+reads the picture as it was rather than a half-written result.  The target's clip
+bounds the writes and a non-positive progress or an effect without a pixel function
+leaves the target untouched.  Returns true when pixels were transformed."
+  (let* ((effect (find-effect name))
+         (pixel (and effect (effect-pixel-function effect)))
+         (progress (max 0d0 (min 1d0 (float (or progress 1d0) 1d0)))))
+    (when (and effect pixel (plusp progress)
+               (not (eq (effect-name effect) :none))
+               (plusp width) (plusp height))
+      (let* ((x1 (max 0 x))
+             (y1 (max 0 y))
+             (x2 (min (target-width target) (+ x width)))
+             (y2 (min (target-height target) (+ y height)))
+             (w (- x2 x1))
+             (h (- y2 y1)))
+        (when (and (plusp w) (plusp h))
+          (let ((source (make-array (* w h)
+                                    :element-type '(unsigned-byte 32)
+                                    :initial-element 0)))
+            (dotimes (row h)
+              (dotimes (column w)
+                (setf (aref source (+ (* row w) column))
+                      (target-word-at target (+ x1 column) (+ y1 row)))))
+            (dolist (rect (pixman-clip-rects target))
+              (destructuring-bind (clip-x clip-y clip-w clip-h) rect
+                (let ((cx1 (max clip-x x1))
+                      (cy1 (max clip-y y1))
+                      (cx2 (min (+ clip-x clip-w) x2))
+                      (cy2 (min (+ clip-y clip-h) y2)))
+                  (when (and (< cx1 cx2) (< cy1 cy2))
+                    (loop for py from cy1 below cy2
+                          for v = (/ (+ (- py y1) 0.5d0) h)
+                          do (loop for px from cx1 below cx2
+                                   for u = (/ (+ (- px x1) 0.5d0) w)
+                                   do (multiple-value-bind (source-u source-v)
+                                          (funcall pixel u v progress w h)
+                                        (let* ((su (max 0d0 (min 1d0
+                                                                 (float source-u 1d0))))
+                                               (sv (max 0d0 (min 1d0
+                                                                 (float source-v 1d0))))
+                                               (sx (max 0 (min (1- w)
+                                                               (floor (* su w)))))
+                                               (sy (max 0 (min (1- h)
+                                                               (floor (* sv h))))))
+                                          (setf (target-word-at target px py)
+                                                (aref source (+ (* sy w) sx)))))))))))
+            t))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Scaling a bitmap the compositor owns: the pointer at display size

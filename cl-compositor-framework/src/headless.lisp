@@ -154,6 +154,27 @@ with."))
    (placement-y :initform 0 :accessor output-placement-y)
    ;; client -> the wl_output resource that client bound for this output.
    (resources :initform (make-hash-table) :reader output-resources)
+   ;; The colour encoding this output expects: the image description clients see
+   ;; through wp_color_management_output_v1 and the target the renderer tone-maps
+   ;; surfaces into.  The default is the protocol's sRGB/80 cd/m2 description.
+   (color-description :initarg :color-description
+                      :initform (srv:color-description-srgb)
+                      :accessor output-color-description)
+   ;; Whether variable refresh rate (VRR / adaptive sync) is requested for this
+   ;; output.  The backend hook programs the connector when the backend can; the
+   ;; metadata stays here because policy and configuration are the framework's.
+   (adaptive-sync-p :initarg :adaptive-sync-p :initform nil
+                    :accessor output-adaptive-sync-p)
+   (adaptive-sync-hook :initform nil :accessor output-adaptive-sync-hook)
+   ;; Whether the last frame drew any surface asking for asynchronous presentation
+   ;; (wp_tearing_control_v1).  Set by RENDER-OUTPUT-FRAME before the presenter
+   ;; runs: a presenter that has no retrace to pace does not need in-degree, and a
+   ;; VT backend reads this to decide whether the flip may be asynchronous.
+   (frame-tearing-p :initform nil :accessor output-frame-tearing-p)
+   ;; Whether this output presents on a real vertical retrace.  Headless and nested
+   ;; outputs have no retrace to report in presentation feedback; the VT backend
+   ;; sets this when it installs its frame hooks.
+   (vertical-retrace-p :initform nil :accessor output-vertical-retrace-p)
    (primary-p :initarg :primary-p :initform nil :accessor output-primary-p))
   (:documentation
    "One output the compositor renders into.
@@ -608,7 +629,9 @@ have changed, but the message is idempotent and the size has).  Returns COMPOSIT
                                            (description
                                             "cl-compositor-framework headless output")
                                            (x 0) (y 0) width height (scale 1)
-                                           (primary-p nil) (target t))
+                                           (primary-p nil) (target t)
+                                           (color-description nil)
+                                           (adaptive-sync-p nil))
   "Make one output on COMPOSITOR, announce it, and return it.
 
 NAME and DESCRIPTION are what wl_output and xdg-output say, X and Y are the output's
@@ -635,6 +658,9 @@ layout size times it, rounded to whole device pixels."
                                 :name name :description description
                                 :x x :y y :width width :height height :scale scale
                                 :target target
+                                :color-description (or color-description
+                                                       (srv:color-description-srgb))
+                                :adaptive-sync-p (and adaptive-sync-p t)
                                 :primary-p primary-p))
          (global (srv:add-global
                   (compositor-display compositor)
@@ -670,7 +696,9 @@ layout size times it, rounded to whole device pixels."
 
 (defun add-output-global (compositor &key (name "HEADLESS-2")
                                           (description "cl-compositor-framework headless output")
-                                          (x nil) (y 0) width height (scale 1) (target t))
+                                          (x nil) (y 0) width height (scale 1) (target t)
+                                          (color-description nil)
+                                          (adaptive-sync-p nil))
   "Advertise and render an extra output on COMPOSITOR; return its wl_output GLOBAL.
 
 WIDTH, HEIGHT and SCALE default to the primary output's, and X defaults to the primary
@@ -694,7 +722,9 @@ is also on COMPOSITOR-OUTPUTS."
                            :width (or width (output-width primary))
                            :height (or height (output-height primary))
                            :scale scale
-                           :target target))))
+                           :target target
+                           :color-description color-description
+                           :adaptive-sync-p adaptive-sync-p))))
 
 (defun remove-output-global (compositor global)
   "Withdraw a wl_output GLOBAL from COMPOSITOR's display and stop drawing it.
@@ -974,6 +1004,13 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; this compositor answers from the frame that drew them, naming the output the
     ;; client bound.  The protocol state machine is the server's.
     (srv:add-presentation-global display)
+    ;; Colour management: clients declare their content's encoding and learn the
+    ;; output's description, which the renderer tone-maps between.
+    (srv:add-color-management-global display)
+    ;; Tearing control: a client marks a surface as suitable for asynchronous
+    ;; presentation, and the renderer/backend honours it when the surface's frame
+    ;; fills the output and the card allows an async flip.
+    (srv:add-tearing-control-manager-global display)
     ;; Named cursor shapes: a client names a CSS cursor and this compositor draws its
     ;; own picture for it.  The state machine is the server's; the art is
     ;; CURSOR-SHAPE.LISP.
@@ -3139,7 +3176,9 @@ nothing, which is what the framework itself owns."
                                                :scale scale
                                                :origin-x (output-x output)
                                                :origin-y (output-y output)
-                                               :clip rect))
+                                               :clip rect
+                                               :output-color-description
+                                               (output-color-description output)))
            ;; A blanked screen holds no items.  The diff against the last frame then
            ;; removes every item once, the background is painted over the whole of that,
            ;; and a client that keeps committing while the screen is blank costs a buffer
@@ -3193,6 +3232,15 @@ nothing, which is what the framework itself owns."
         (setf drawn (scene:scene-render-items scene target :items scene-items
                                                     :damage (unless full damage)
                                                     :blank blanked))
+        ;; Tearing is allowed only when the frame is not blank and every surface the
+        ;; output drew asked for it; a desktop with one game and a panel stays
+        ;; synchronised because the panel's content is not the game's to tear.
+        (setf (output-frame-tearing-p output)
+              (and (not blanked)
+                   (not (null drawn))
+                   (every (lambda (surface)
+                            (eq :async (srv:surface-presentation-hint surface)))
+                          drawn)))
         (when renderer (render:end-gpu-timing renderer))
         (setf (compositor-draw-ms compositor)
               (* 1000 (- (ffi:monotonic-seconds) draw-start))))

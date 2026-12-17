@@ -33,6 +33,8 @@ scene graph, seat and focus policy, and the shell protocol state machines."
                (:file "src/session")
                (:file "src/vt")
                (:file "src/headless")
+               (:file "src/tearing")
+               (:file "src/color")
                (:file "src/layer-shell")
                (:file "src/idle")
                (:file "src/logind")

@@ -15933,3 +15933,213 @@ and square cases.  The full suite reports 43 suites, 1359 tests, 0 failed, 0 ski
 GLES2 renderer gate reports 22 checks, 0 failed, confirming the clipped-texture program
 compiles in the real GPU renderer.
 
+## D258 — Named shader effects: a registry in the seam and `:effect` on transitions
+
+**Context.**  D251 and D252 left the animation tables' `:effect` key accepted but drawing
+nothing because the tree had no effect registry; D257 left the same item open under the
+roadmap's "other scene effects".  The renderer seam already had the two primitives a
+preset needs -- blur's offscreen pass and the mesh/rounded shader path -- but no way for a
+configuration to name a post-processing pass, and no CPU reference to compare a GPU
+shader against.
+
+**The decision.**
+1. **An effect is a named value in `cf.render`.**  `EFFECT` carries a name, description,
+   GLSL ES 1.00 fragment source and an optional CPU pixel function; `DEFINE-EFFECT`
+   registers one (validating the shader and pixel types, replacing an existing name),
+   `FIND-EFFECT` and `EFFECT-NAMES` resolve the registry, and `CLEAR-CUSTOM-EFFECTS`
+   restores the shipped presets.  The built-ins are the identity `:none` and four warps --
+   `:pixelate`, `:wave`, `:ripple` and `:swirl` -- each with matching GLSL and CPU
+   arithmetic.  The shader contract is `v_texcoord` normalized to 0..1 from the rectangle's
+   top-left, `uv_origin`/`uv_scale` mapping it to the sampler, `progress` 0..1 (0 the
+   identity), `size`, `texel_size` and `texture_sampler`; the CPU function takes
+   `(U V PROGRESS WIDTH HEIGHT)` and returns the source UV.  `APPLY-EFFECT` is the new
+   generic: it transforms a rectangle already on a target through the target's clip.
+2. **Both renderers implement the pass.**  Pixman copies the rectangle out to a Lisp
+   vector, calls the effect's CPU function for each pixel in the clip, and writes the
+   sampled pixel back (a shader-only effect leaves the picture unchanged, since pixman has
+   no shader compiler).  GLES2 copies the rectangle into one reusable scratch target,
+   compiles the effect's fragment shader lazily per renderer, caches it by name and source
+   (recompiling when a redefinition changes the source), and draws the rectangle back with
+   SRC blending through the effect program; a shader that fails to compile is logged once
+   and leaves the picture unchanged rather than taking a frame down.  Both renderers return
+   NIL for zero progress or an unknown name, so the animation path can call
+   `APPLY-EFFECT` unconditionally.
+3. **Scene nodes carry an effect into their picture items.**  `SCENE-NODE` gains
+   `EFFECT` and `EFFECT-PROGRESS`, inherited down a subtree; `collect-draw-items` resolves
+   them onto buffer, bitmap and text draw items, `DRAW-ITEM-SIGNATURE` includes both so a
+   fading effect repaints, and `DRAW-ITEM` calls `APPLY-EFFECT` after the picture is drawn
+   through the same item clip.  Rect and shadow items do not carry effects, so an
+   ancestor's effect reaches the picture-bearing leaves -- a client's buffer, a bitmap or
+   a text raster -- and not the frame's border or a blurred backdrop.
+4. **Coppice validates `:effect` and fades it through transitions.**  `SET-ANIMATIONS`
+   resolves `:effect` against the registry, refuses an unknown name, and stores the
+   normalized keyword; `DEFINE-EFFECT` is re-exported through `COPPICE` and `COPPICE.CONFIG`.
+   Window open, close and minimize, workspace transitions and the overview apply the
+   configured effect at full strength when the transition starts and fade its progress to
+   zero as it settles, restoring each node's previous effect on finish or cancellation.
+   `BEGIN-CONFIGURATION` clears custom effects along with custom curves, and the animation
+   summary reports `:effect`.
+
+**Consequences.**  A configuration can register a shader preset or name a shipped one on
+`:windows-in`, `:windows-out`, `:windows-minimize`, `:workspaces` or `:overview`; with
+nothing configured the built-in instant defaults and their pixels are unchanged.  The
+registry is process-wide and renderers cache compiled programs per name, so a reload that
+changes a shader recompiles it on the next draw.  `:reveal` remains a spatial clip wipe,
+and the remaining phase 7 items (HDR, VRR, explicit sync, Xwayland, input methods, multi-GPU
+and sandboxed sockets) are still open.
+
+**Evidence.**  `wayland.test.render` gains `named-effects-are-registered-and-validated`,
+`an-effect-warps-the-rectangle-it-is-given`, `a-clipped-effect-leaves-pixels-outside-its-clip-alone`
+and `a-scene-node-effect-reaches-its-picture-item`; `wayland.test.coppice` gains
+`named-effects-are-validated-configured-and-cleared-on-reload`,
+`a-window-open-effect-fades-to-identity` and `a-workspace-effect-fades-across-the-switch`.
+`scripts/render-gles2-gate.sh` gains seven checks (a built-in effect at progress zero and
+full strength, agreement with pixman on the pixelate edge, and a custom GLSL effect), and
+reports 29 checks, 0 failed.  The full suite reports 43 suites, 1366 tests, 0 failed,
+0 skipped.
+
+## D259 — HDR: colour management, output metadata and reference tone mapping
+
+**Context.**  The Phase 7 HDR item had nothing behind it: `color-management-v1` was vendored
+in `protocols/` but not compiled by `cl-wayland-protocols`, the server had no
+`wp_color_manager_v1`, every buffer was assumed sRGB, and an output had no way to say what
+colour encoding it expected.  The renderer seam had no conversion path between two
+descriptions, so a client could not declare an HDR surface and have it drawn correctly on
+an SDR output.
+
+**The decision.**
+1. **The protocol and its value type live in the server.**  `cl-wayland-server/src/color-management.lisp`
+   implements `wp_color_manager_v1` at version 3: the capability events at bind, the
+   parametric creator (named primaries and transfer functions, a power curve, primary
+   luminance and reference white, mastering-display primaries and luminance, maximum
+   content light and frame-average light, and the XML's validation errors), the predefined
+   Windows-scRGB and Windows-BT.2100 descriptions, `wp_image_description_v1` with
+   `ready`/`ready2` and `get_information`, `wp_color_management_output_v1` with
+   `image_description_changed` followed by `wl_output.done`, surface handles whose image
+   description and rendering intent are double-buffered until `wl_surface.commit` and have
+   copy semantics, and surface feedback with `get_preferred`, `get_preferred_parametric`
+   and `preferred_changed`/`preferred_changed2`.  ICC creation raises
+   `unsupported_feature` because no ICC feature is advertised.  A `color-description` value
+   holds primaries in protocol units, transfer function, luminances, target volume and
+   light metadata, and carries the identity the protocol uses for de-duplication; the
+   framework answers `color-output-key`, `color-output-description`,
+   `color-output-live-p`, `surface-preferred-image-description` and
+   `surface-color-output-key`.
+2. **An output's metadata is a description on the framework output.**  `headless-output`
+   gains `color-description`, defaulting to BT.709 primaries with the sRGB
+   `compound_power_2_4` curve and 0.2/80/80 cd/m² luminances, and `make-headless-output` /
+   `add-output-global` accept `:color-description`.  `set-output-color-description` changes
+   it live: it refreshes the cached record (a new identity when the description changed),
+   sends `image_description_changed` + `wl_output.done` to bound colour-output objects and
+   `preferred_changed2` to feedback objects on that output, and invalidates the output so
+   the next frame repaints.  `make-headless-compositor` advertises the colour manager
+   global.  The DRM/EDID metadata blob and connector `Colorspace` programming are not
+   wired yet; that hardware half is recorded on the roadmap item.
+3. **The renderer seam maps one description to another.**  `cf.render` gains a
+   `color-transform` built by `color-transform-for`: two equal descriptions produce NIL
+   (the byte-identical fast path), otherwise it computes a 3x3 linear-RGB matrix from the
+   two sets of CIE 1931 xy primaries through XYZ, the two transfer modes (`:srgb` for
+   `compound_power_2_4`, pure power for gamma22/gamma28/bt1886/set_tf_power, linear, PQ,
+   HLG and Windows-scRGB), and the reference-white luminance ranges.  `transform-argb-pixel`
+   is the CPU reference: it un-premultiplies, decodes, maps gamut, clamps into the output's
+   max/reference range, encodes and re-premultiplies.  `composite-buffer` gains
+   `:color-transform`; pixman draws the source into a destination-size scratch image,
+   maps its pixels with the CPU reference and composites the result through the existing
+   opacity and rounded-clip paths; GLES2 adds a colour-texture program with the same
+   uniforms and equations, choosing it when a transform is present and still accepting the
+   rounded-clip uniforms.  Scene buffer items compute the transform from
+   `surface-image-description` and the output's description, include its signature in
+   `draw-item-signature` so a description change damages the item, and pass it to the
+   renderer; `render-output-frame` supplies the output's description to `scene-draw-list`.
+
+**Consequences.**  A client can query an output's description and attach its own
+parametric or predefined description to a surface, and the compositor converts HDR or
+wide-gamut content into the output's encoding instead of drawing raw code values.  The
+common sRGB frame is unchanged: equal descriptions skip the transform and retain the old
+pixels and path.  Reference-white anchoring maps an SDR output's positive values linearly
+below reference white and clips above it when the output has no headroom; a Windows-scRGB
+output encodes 1.0 as 80 cd/m² and peak PQ white as R=G=B=125.  Colour management is a
+framework seam, not a coppice config option yet (no `CONFIGURE-OUTPUT` key names a
+description), and the DRM backend still signals SDR.
+
+**Evidence.**  `wayland.test.color-management` adds ten tests covering the manager's
+capability events, parametric creation and its error replies, copy semantics and
+double-buffered surface state, a duplicate surface handle, output metadata/info events and
+change notifications (output event, `wl_output.done`, feedback identity), the primaries
+matrix identity and CIE XYZ special case, PQ/Windows tone mapping with alpha, and a
+PQ/BT.2020 surface reaching the pixman renderer while an sRGB surface stays on the fast
+path.  `scripts/render-gles2-gate.sh` gains two checks (the colour-texture program draws
+and agrees with the pixman CPU reference on a PQ/BT.2020 pixel), reporting 31 checks, 0
+failed.  The full suite reports 44 suites, 1376 tests, 0 failed, 0 skipped.
+
+## D260 — VRR / adaptive sync and tearing control
+
+**Context.**  The next Phase 7 item had no support in the stack: `tearing-control-v1` was
+vendored under `protocols/wayland-protocols/staging/tearing-control/` but not compiled, the
+server had no `wp_tearing_control_manager_v1`, framework outputs had no `adaptive-sync-p`
+state, and the DRM flip path had no asynchronous flag and no way to program a connector's
+`VRR_ENABLED` property.  A client could not ask for lower-latency tearable presentation, and
+a configuration could not request variable refresh.
+
+**The decision.**
+1. **Tearing control is a server state machine with a double-buffered surface hint.**
+   `cl-wayland-protocols` compiles `tearing-control-v1`.  A new
+   `cl-wayland-server/src/tearing-control.lisp` implements
+   `wp_tearing_control_manager_v1` version 1 and its per-surface object: one live object per
+   surface (a second raises `tearing_control_exists` on the manager), `set_presentation_hint`
+   accepts the XML's `vsync` (0) and `async` (1) values and writes a pending hint, and
+   `surface-tearing-commit` makes it current at `wl_surface.commit`.  Destroying the object
+   queues a revert to `vsync` for the next commit rather than changing the current hint;
+   destroying the manager leaves its objects alive; destroying the surface makes the object
+   inert while keeping its id destroyable.  `surface-presentation-hint` is the answer a
+   compositor reads.
+2. **The framework records adaptive sync and decides per frame whether tearing is allowed.**
+   `headless-output` gains `adaptive-sync-p` (default NIL), `adaptive-sync-hook`,
+   `frame-tearing-p` and `vertical-retrace-p`; `make-headless-output` and
+   `add-output-global` accept `:adaptive-sync-p`.  `set-output-adaptive-sync` records the
+   request and calls the backend hook, and `make-headless-compositor` advertises the
+   tearing-control manager global.  `render-output-frame` sets `output-frame-tearing-p` only
+   when the frame is not blank and every surface the output drew has an `:async` hint.
+   `presentation-vsync-p` answers the presentation-time flag: a VT output claims vsync only
+   for a synchronous real-retrace frame, while headless and nested outputs make no claim.
+3. **The VT backend and DRM scanout carry the request to the card.**  `vt-output` remembers
+   `set-vt-output-adaptive-sync` across a VT switch, re-applies it on enable and logs a
+   refusal once; `install-vt-frame-hooks` installs the framework output's adaptive-sync hook
+   and marks its vertical retrace.  `drm.lisp` discovers `VRR_ENABLED` by property name on
+   the connector or CRTC and programs it with one atomic commit through
+   `drm-scanout-set-adaptive-sync`, recording a missing property or refusal rather than
+   failing the session.  `drm-scanout-present` and `drm-scanout-present-framebuffer` take
+   `:async-p`, passed down as `PAGE_FLIP_ASYNC` on the legacy path and as the same bit
+   alongside `ATOMIC_NONBLOCK` on the atomic path; the scanout caches the device's
+   `DRM_CAP_ASYNC_PAGE_FLIP` or `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` answer.  A driver that
+   advertises async flips but refuses one falls back to a synchronous flip and stops asking
+   on that scanout.  `coppice`'s `configure-output` accepts `:adaptive-sync t|nil` (and the
+   `:adaptive-sync-p` spelling), stores it with the output's other settings and applies it
+   through the framework setter.
+4. **Tests and docs record the contract.**  `tests/unit/tearing-control.lisp` covers the
+   global, duplicate-object error, double buffering, destroy revert, surface destruction and
+   manager destruction, adaptive-sync metadata/hooks and the per-frame tearing decision;
+   `tests/unit/drm-modeset.lisp` covers the async flag on both scanout present paths, VRR
+   property discovery on connector and CRTC, legacy refusal, async-flip capability, the VT
+   hook wiring and the async flip through a VT frame; `tests/unit/coppice.lisp` covers
+   `configure-output :adaptive-sync`.  `docs/framework.md`, `docs/config-and-control.md`,
+   `docs/memory-and-rendering.md`, `docs/roadmap.md` and `PLAN.md` describe the resulting
+   contract.
+
+**Consequences.**  A client using `wp_tearing_control_v1` can request asynchronous
+presentation and a configuration can enable VRR on a screen; on a driver with the property
+and capability the VT backend programs `VRR_ENABLED` and flips asynchronously for an
+`:async` frame, reverting to vsync when a surface asks for it or when a driver refuses an
+async flip.  A headless session still records both pieces of state but presents nothing.
+The common desktop path is unchanged: the default hint is `:vsync`, so ordinary frames keep
+their synchronous flips and their presentation passes no vsync claim on a headless target.
+Hardware exercise of VRR on a real panel and a driver's async-flip path remains a manual
+card run; the unit tests cover the state machine, property lookup and flag plumbing.
+
+**Evidence.**  `wayland.test.tearing-control` adds eight tests and `wayland.test.drm-modeset`
+and `wayland.test.coppice` add six and one respectively, covering the protocol state
+machine, output adaptive-sync metadata and hooks, connector/CRTC `VRR_ENABLED` discovery,
+the legacy refusal note, asynchronous flip flags, and the VT presenter passing a tearing
+surface through to an async flip.  The full suite reports 45 suites, 1391 tests, 0 failed,
+0 skipped.  `./scripts/purity-check.sh` reports `purity: ok` and `./scripts/check-loads.sh`
+loads all six systems and reports `purity: no libwayland or libwlroots in the image`.

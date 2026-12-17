@@ -28,6 +28,8 @@
 ;;
 ;; (configure-output "eDP-1" :mode "1920x1200" :scale 1)
 ;; (configure-output "HDMI-A-1" :scale 3/2)
+;; :adaptive-sync t asks that screen for variable refresh (VRR) when the card supports it.
+;; (configure-output "eDP-1" :adaptive-sync t)
 ;; (set-keyboard :layout "us" :variant "colemak" :repeat-rate 25 :repeat-delay 600)
 
 ;;; The pointer's picture.  The built-in shapes are 16 pixels; a bigger size is crisper on
@@ -283,6 +285,22 @@ Alt for both.  Ctrl is the layer the nested map has always used for a nudge.")
 ;;; top level.  Curves are a built-in name, a cubic Bézier (four numbers), a spring
 ;;; (:spring damping stiffness), or a name DEFINE-CURVE registered.  Built-in
 ;;; defaults are instant; this block is the starting point for a desktop.
+;;;
+;;; A transition can also name a shader effect with :effect on its table.  The shipped
+;;; presets are :pixelate, :wave, :ripple and :swirl; a custom one is a GLES2
+;;; fragment shader, optionally with the matching CPU warp for the reference renderer:
+;;;
+;; (define-effect :mirror
+;;   :glsl "precision mediump float; varying vec2 v_texcoord;
+;;          uniform sampler2D texture_sampler; uniform vec2 uv_origin;
+;;          uniform vec2 uv_scale;
+;;          void main() {
+;;              vec2 uv = vec2(1.0 - v_texcoord.x, v_texcoord.y);
+;;              gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+;;          }"
+;;   :pixel (lambda (u v progress width height)
+;;            (declare (ignore progress width height))
+;;            (values (- 1d0 u) v)))
 (set-animations :enabled t
                 :duration 0.25
                 :curve :ease-out

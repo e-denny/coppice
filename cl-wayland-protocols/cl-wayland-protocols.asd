@@ -38,7 +38,11 @@ system is written by hand."
          (:module "ext-session-lock"
           :components ((:wayland-protocol "ext-session-lock-v1")))
          (:module "xdg-activation"
-          :components ((:wayland-protocol "xdg-activation-v1")))))
+          :components ((:wayland-protocol "xdg-activation-v1")))
+         (:module "color-management"
+          :components ((:wayland-protocol "color-management-v1")))
+         (:module "tearing-control"
+          :components ((:wayland-protocol "tearing-control-v1")))))
        (:module "unstable"
         :components
         ((:module "xdg-decoration"

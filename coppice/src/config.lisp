@@ -104,6 +104,7 @@ and the session keeps running."
         (compositor-workspace-layout-specs compositor) nil)
   (cancel-all-animations compositor)
   (clear-custom-curves)
+  (cf.render:clear-custom-effects)
   (setf (compositor-transition-groups compositor) nil
         (compositor-scratchpad-dim compositor) nil
         (compositor-dialog-shades compositor) nil)

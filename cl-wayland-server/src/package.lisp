@@ -439,6 +439,135 @@ transitions and error replies the protocol requires.")
                 #:+zwlr-layer-surface-v1-anchor-bottom+
                 #:+zwlr-layer-surface-v1-anchor-left+
                 #:+zwlr-layer-surface-v1-anchor-right+)
+  ;; Colour management: the manager, image descriptions, output and surface
+  ;; handles.  The value type and hooks live in COLOR-MANAGEMENT.LISP.
+  (:import-from #:color-management-v1
+                #:wp-color-manager-v1.destroy
+                #:wp-color-manager-v1.get-output
+                #:wp-color-manager-v1.get-surface
+                #:wp-color-manager-v1.get-surface-feedback
+                #:wp-color-manager-v1.create-icc-creator
+                #:wp-color-manager-v1.create-parametric-creator
+                #:wp-color-manager-v1.create-windows-scrgb
+                #:wp-color-manager-v1.get-image-description
+                #:wp-color-manager-v1.create-windows-bt2100
+                #:wp-color-manager-v1.supported-intent
+                #:wp-color-manager-v1.supported-feature
+                #:wp-color-manager-v1.supported-tf-named
+                #:wp-color-manager-v1.supported-primaries-named
+                #:wp-color-manager-v1.done
+                #:+wp-color-manager-v1-supported-intent+
+                #:+wp-color-manager-v1-supported-feature+
+                #:+wp-color-manager-v1-supported-tf-named+
+                #:+wp-color-manager-v1-supported-primaries-named+
+                #:+wp-color-manager-v1-done+
+                #:+wp-color-manager-v1-render-intent-perceptual+
+                #:+wp-color-manager-v1-error-unsupported-feature+
+                #:+wp-color-manager-v1-error-surface-exists+
+                #:+wp-color-manager-v1-feature-parametric+
+                #:+wp-color-manager-v1-feature-set-primaries+
+                #:+wp-color-manager-v1-feature-set-tf-power+
+                #:+wp-color-manager-v1-feature-set-luminances+
+                #:+wp-color-manager-v1-feature-set-mastering-display-primaries+
+                #:+wp-color-manager-v1-feature-windows-scrgb+
+                #:+wp-color-manager-v1-feature-windows-bt2100+
+                #:+wp-color-manager-v1-primaries-srgb+
+                #:+wp-color-manager-v1-primaries-pal-m+
+                #:+wp-color-manager-v1-primaries-pal+
+                #:+wp-color-manager-v1-primaries-ntsc+
+                #:+wp-color-manager-v1-primaries-generic-film+
+                #:+wp-color-manager-v1-primaries-bt2020+
+                #:+wp-color-manager-v1-primaries-cie1931-xyz+
+                #:+wp-color-manager-v1-primaries-dci-p3+
+                #:+wp-color-manager-v1-primaries-display-p3+
+                #:+wp-color-manager-v1-primaries-adobe-rgb+
+                #:+wp-color-manager-v1-transfer-function-bt1886+
+                #:+wp-color-manager-v1-transfer-function-gamma22+
+                #:+wp-color-manager-v1-transfer-function-gamma28+
+                #:+wp-color-manager-v1-transfer-function-ext-linear+
+                #:+wp-color-manager-v1-transfer-function-st2084-pq+
+                #:+wp-color-manager-v1-transfer-function-hlg+
+                #:+wp-color-manager-v1-transfer-function-compound-power-2-4+
+                #:wp-color-management-output-v1.destroy
+                #:wp-color-management-output-v1.get-image-description
+                #:wp-color-management-output-v1.image-description-changed
+                #:+wp-color-management-output-v1-image-description-changed+
+                #:wp-color-management-surface-v1.destroy
+                #:wp-color-management-surface-v1.set-image-description
+                #:wp-color-management-surface-v1.unset-image-description
+                #:+wp-color-management-surface-v1-error-render-intent+
+                #:+wp-color-management-surface-v1-error-image-description+
+                #:+wp-color-management-surface-v1-error-inert+
+                #:wp-color-management-surface-feedback-v1.destroy
+                #:wp-color-management-surface-feedback-v1.get-preferred
+                #:wp-color-management-surface-feedback-v1.get-preferred-parametric
+                #:wp-color-management-surface-feedback-v1.preferred-changed
+                #:wp-color-management-surface-feedback-v1.preferred-changed2
+                #:+wp-color-management-surface-feedback-v1-preferred-changed+
+                #:+wp-color-management-surface-feedback-v1-preferred-changed2+
+                #:+wp-color-management-surface-feedback-v1-error-inert+
+                #:+wp-color-management-surface-feedback-v1-error-unsupported-feature+
+                #:wp-image-description-creator-params-v1.create
+                #:wp-image-description-creator-params-v1.set-tf-named
+                #:wp-image-description-creator-params-v1.set-tf-power
+                #:wp-image-description-creator-params-v1.set-primaries-named
+                #:wp-image-description-creator-params-v1.set-primaries
+                #:wp-image-description-creator-params-v1.set-luminances
+                #:wp-image-description-creator-params-v1.set-mastering-display-primaries
+                #:wp-image-description-creator-params-v1.set-mastering-luminance
+                #:wp-image-description-creator-params-v1.set-max-cll
+                #:wp-image-description-creator-params-v1.set-max-fall
+                #:+wp-image-description-creator-params-v1-error-incomplete-set+
+                #:+wp-image-description-creator-params-v1-error-already-set+
+                #:+wp-image-description-creator-params-v1-error-unsupported-feature+
+                #:+wp-image-description-creator-params-v1-error-invalid-tf+
+                #:+wp-image-description-creator-params-v1-error-invalid-primaries-named+
+                #:+wp-image-description-creator-params-v1-error-invalid-luminance+
+                #:wp-image-description-v1.destroy
+                #:wp-image-description-v1.get-information
+                #:wp-image-description-v1.failed
+                #:wp-image-description-v1.ready
+                #:wp-image-description-v1.ready2
+                #:+wp-image-description-v1-failed+
+                #:+wp-image-description-v1-ready+
+                #:+wp-image-description-v1-ready2+
+                #:+wp-image-description-v1-error-not-ready+
+                #:+wp-image-description-v1-error-no-information+
+                #:+wp-image-description-v1-cause-low-version+
+                #:+wp-image-description-v1-cause-unsupported+
+                #:+wp-image-description-v1-cause-operating-system+
+                #:+wp-image-description-v1-cause-no-output+
+                #:wp-image-description-info-v1.done
+                #:wp-image-description-info-v1.primaries
+                #:wp-image-description-info-v1.primaries-named
+                #:wp-image-description-info-v1.tf-power
+                #:wp-image-description-info-v1.tf-named
+                #:wp-image-description-info-v1.luminances
+                #:wp-image-description-info-v1.target-primaries
+                #:wp-image-description-info-v1.target-luminance
+                #:wp-image-description-info-v1.target-max-cll
+                #:wp-image-description-info-v1.target-max-fall
+                #:+wp-image-description-info-v1-done+
+                #:+wp-image-description-info-v1-primaries+
+                #:+wp-image-description-info-v1-primaries-named+
+                #:+wp-image-description-info-v1-tf-power+
+                #:+wp-image-description-info-v1-tf-named+
+                #:+wp-image-description-info-v1-luminances+
+                #:+wp-image-description-info-v1-target-primaries+
+                #:+wp-image-description-info-v1-target-luminance+
+                #:+wp-image-description-info-v1-target-max-cll+
+                #:+wp-image-description-info-v1-target-max-fall+
+                #:wp-image-description-reference-v1.destroy)
+  ;; Tearing control: one per-surface object and the double-buffered hint.  The
+  ;; state machine lives in TEARING-CONTROL.LISP.
+  (:import-from #:tearing-control-v1
+                #:wp-tearing-control-manager-v1.destroy
+                #:wp-tearing-control-manager-v1.get-tearing-control
+                #:wp-tearing-control-v1.destroy
+                #:wp-tearing-control-v1.set-presentation-hint
+                #:+wp-tearing-control-manager-v1-error-tearing-control-exists+
+                #:+wp-tearing-control-v1-presentation-hint-vsync+
+                #:+wp-tearing-control-v1-presentation-hint-async+)
   ;; Idle inhibition.  Its objects are in OBJECTS.LISP and the state machine in
   ;; IDLE-INHIBIT.LISP; the policy that would use it belongs to the compositor.
   (:import-from #:idle-inhibit-unstable-v1
@@ -987,6 +1116,7 @@ transitions and error replies the protocol requires.")
    #:add-presentation-global
    #:presentation-sync-outputs
    #:presentation-refresh
+   #:presentation-vsync-p
    ;; Named cursor shapes: the manager, the device and the shape enum.
    #:wp-cursor-shape-manager-v1
    #:wp-cursor-shape-device-v1
@@ -1388,6 +1518,79 @@ transitions and error replies the protocol requires.")
    #:layer-surface-committed
    #:layer-surface-closed
    #:+layer-shell-version+
+   ;; Colour management: the value type, the protocol objects and the hooks a
+   ;; compositor answers.
+   #:color-description
+   #:make-color-description
+   #:color-description-p
+   #:color-description-identity
+   #:color-description-kind
+   #:color-description-primaries
+   #:color-description-primaries-name
+   #:color-description-transfer-name
+   #:color-description-transfer-power
+   #:color-description-min-lum
+   #:color-description-max-lum
+   #:color-description-reference-lum
+   #:color-description-target-primaries
+   #:color-description-target-min-lum
+   #:color-description-target-max-lum
+   #:color-description-max-cll
+   #:color-description-max-fall
+   #:color-description-equal-p
+   #:color-description-srgb
+   #:color-description-windows-scrgb
+   #:color-description-windows-bt2100
+   #:+color-management-version+
+   #:wp-color-manager-v1
+   #:wp-color-management-output-v1
+   #:wp-color-management-surface-v1
+   #:wp-color-management-surface-feedback-v1
+   #:wp-image-description-v1
+   #:wp-image-description-creator-params-v1
+   #:wp-image-description-info-v1
+   #:wp-image-description-reference-v1
+   #:wp-color-management-output-v1-key
+   #:wp-color-management-output-v1-output
+   #:wp-color-management-surface-v1-surface
+   #:wp-color-management-surface-feedback-v1-surface
+   #:wp-image-description-v1-record
+   #:wp-image-description-v1-ready-p
+   #:wp-image-description-v1-failed-p
+   #:wp-image-description-v1-allow-information-p
+   #:surface-color-surface
+   #:surface-color-feedbacks
+   #:surface-image-description
+   #:surface-render-intent
+   #:surface-pending-image-description
+   #:surface-pending-image-description-p
+   #:surface-pending-render-intent
+   #:add-color-management-global
+   #:supported-color-features
+   #:color-output-key
+   #:color-output-description
+   #:color-output-live-p
+   #:surface-preferred-image-description
+   #:surface-color-output-key
+   #:surface-color-commit
+   #:notify-color-output-changed
+   #:notify-surface-color-preference-changed
+   #:forget-surface-color-management
+   ;; Tearing control: the manager, its objects, and the surface hint a
+   ;; compositor reads at presentation time.
+   #:wp-tearing-control-manager-v1
+   #:wp-tearing-control-v1
+   #:wp-tearing-control-manager-v1-objects
+   #:wp-tearing-control-v1-manager
+   #:wp-tearing-control-v1-surface
+   #:surface-tearing-control
+   #:surface-presentation-hint
+   #:surface-pending-presentation-hint
+   #:surface-presentation-hint-pending-p
+   #:add-tearing-control-manager-global
+   #:surface-tearing-commit
+   #:forget-surface-tearing-control
+   #:+tearing-control-version+
    ;; Globals: what the compositor offers, and the bind that hands it out.
    #:global
    #:global-name

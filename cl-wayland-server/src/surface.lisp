@@ -55,6 +55,29 @@ signal a protocol error on the viewport.  The default returns NIL.")
     (declare (ignore surface))
     nil))
 
+(defgeneric surface-color-commit (surface)
+  (:documentation
+   "Apply SURFACE's pending wp_color_manager_v1 image description, if any.
+
+Called from wl_surface.commit after the new buffer is current and before
+SURFACE-COMMITTED, because a colour transformation at draw time reads the
+committed description.  The default does nothing, which is correct for a surface
+that never spoke the colour management protocol.  Returns NIL.")
+  (:method (surface)
+    (declare (ignore surface))
+    nil))
+
+(defgeneric surface-tearing-commit (surface)
+  (:documentation
+   "Apply SURFACE's pending wp_tearing_control_v1 presentation hint, if any.
+
+Called from wl_surface.commit after the new buffer is current and before
+SURFACE-COMMITTED, so a compositor presenting the commit reads the hint that
+belongs to it.  The default returns NIL.")
+  (:method (surface)
+    (declare (ignore surface))
+    nil))
+
 (defgeneric surface-committed (surface damage)
   (:documentation
    "Called when SURFACE's pending state has become current.
@@ -612,6 +635,8 @@ SURFACE."
     (when shell
       (surface-shell-committed shell surface damage))
     (surface-viewport-commit surface)
+    (surface-color-commit surface)
+    (surface-tearing-commit surface)
     (surface-commit-noted surface)
     ;; Nested sub-surfaces are part of the same commit: a grandchild that was
     ;; cached because its parent is synchronized becomes current here too.

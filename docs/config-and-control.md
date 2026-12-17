@@ -219,9 +219,9 @@ There is no schema, no reader and no checker.  Each component has a setter, and 
 | a region | `(define-region NAME &rest OPTIONS)` |
 | a split | `(define-split DIRECTION RATIO FIRST SECOND &key OUTPUT)`; nest `(split ...)` |
 | a group's own layout | `(set-group-layout REGION NAME &rest OPTIONS)` |
-| an output's mode and scale (scale may be fractional) | `(configure-output NAME &rest OPTIONS)` |
+| an output's mode, scale and adaptive sync (scale may be fractional) | `(configure-output NAME &rest OPTIONS)` |
 | the session's chrome | `(set-decoration &rest OPTIONS)` |
-| motion: curve names, defaults and per-event tables | `(set-animations &rest OPTIONS)`, `(define-curve NAME SPEC)` |
+| motion: curve names, effect names, defaults and per-event tables | `(set-animations &rest OPTIONS)`, `(define-curve NAME SPEC)`, `(define-effect NAME &rest OPTIONS)` |
 | the session's spacing | `(set-gaps &rest OPTIONS)` |
 | the idle policy | `(set-idle-policy &rest OPTIONS)` |
 | the keyboard | `(set-keyboard &rest OPTIONS)` |
@@ -418,7 +418,7 @@ its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CON
 
 | To | Call | Package |
 |---|---|---|
-| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
+| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `define-effect`, `set-gaps`, `set-idle-policy`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
 | react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
 | change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
 | load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
@@ -570,6 +570,8 @@ coordinates and `:scale` is how many device pixels each of them is, so `:mode "1
 scale may be fractional -- `3/2`, `1.5` or `"1.5"`, all stored as 3/2 -- and that is the
 useful setting for a 4K panel that wants 2560x1440 rather than 1920x1080: the card still
 gets its 3840x2160 mode, and naming only `:scale` keeps whatever mode the card prefers.
+`:adaptive-sync t` asks the card for variable refresh on that connector (`NIL` turns it off);
+a card without the `VRR_ENABLED` property keeps its screen and logs why.
 A call with settings and no regions names only that, which is how one file can set a laptop
 panel's mode without also writing its tree.  The mode is programmed when the file is
 applied, which for a panel means one more modeset after the session's first; a mode the
@@ -580,6 +582,22 @@ carries its ceiling (2 for 3/2), so a client that cannot draw fractionally rende
 density and is sampled down rather than upscaled, while a client that speaks
 `wp_fractional_scale_v1` is told 180/120 and draws at 1.5 times its layout size through a
 viewport.  `wl_output.mode` is the device size, the layout size times the scale, rounded.
+
+**Colour management and HDR** (D259) are framework seams today rather than a
+`CONFIGURE-OUTPUT` option: an output carries a `cf:output-color-description` (sRGB by
+default), `cf:set-output-color-description` changes it live, and clients using
+`wp_color_manager_v1` can read it and declare their own surface encodings. The renderer
+tone-maps a differing surface description into the output's description; `coppice` does not
+yet expose a setter for the HDR encodings, and the DRM backend does not yet program the
+connector's HDR metadata blob.
+
+**VRR and tearing control** (D260): `:adaptive-sync t` on `CONFIGURE-OUTPUT` asks for
+variable refresh on that screen; the output records `cf:output-adaptive-sync-p` and the VT
+backend programs the connector's `VRR_ENABLED` property, remembering the request across a
+VT switch. Clients using `wp_tearing_control_v1` mark a surface as suitable for asynchronous
+presentation; a frame is flipped asynchronously when every surface drawn on the output asks
+for it and the card advertises the async-flip capability, with a refused async flip falling
+back to a normal one.
 
 **`SET-CURSOR` names the pointer's picture.**  `:size` is the picture's side in
 layout pixels and `:theme` an X cursor theme -- a directory under `$XCURSOR_PATH`,
@@ -1267,7 +1285,7 @@ windows show each window's own chrome and border (D249).
 What is not in the slice: window buttons and their hit regions, side or bottom bars, dragging
 a tab out of a frame, and rich text in a title.
 
-### 5.8.1 Motion: curves, event tables, window transitions and drag physics (D251, D252, D253, D254)
+### 5.8.1 Motion: curves, event tables, window transitions and drag physics (D251, D252, D253, D254, D258)
 
 ```lisp
 (set-animations :enabled t                 ; master switch for every transition
@@ -1300,14 +1318,14 @@ values when it names none.  Its own extras:
 
 | Event | Extras | What it animates |
 | --- | --- | --- |
-| `:windows-in` | `:style`, `:scale` | a window opening: `:popin`, `:zoom`, `:slide`, `:fade`, `:none` |
-| `:windows-out` | `:style`, `:scale` | a window closing, keeping its last frame until the end |
-| `:windows-minimize` | `:scale` | floating minimize and restore toward the bottom centre |
+| `:windows-in` | `:style`, `:scale`, `:effect` | a window opening: `:popin`, `:zoom`, `:slide`, `:fade`, `:none` |
+| `:windows-out` | `:style`, `:scale`, `:effect` | a window closing, keeping its last frame until the end |
+| `:windows-minimize` | `:scale`, `:effect` | floating minimize and restore toward the bottom centre |
 | `:windows-move` | none | a window's position during reflow, maximize and restore |
 | `:windows-resize` | none | its frame size while the client stays at native pixel scale and is clipped |
 | `:windows-opacity` | none | focus/target changes to a window rule's `:opacity` |
-| `:workspaces` | `:style` | workspace switching: `:slide`, `:fade`, `:reveal` |
-| `:overview` | `:workspace-curve` | open/close and the selection ring's navigation |
+| `:workspaces` | `:style`, `:effect` | workspace switching: `:slide`, `:fade`, `:reveal` |
+| `:overview` | `:workspace-curve`, `:effect` | open/close and the selection ring's navigation |
 | `:scratchpad` | `:dim`, `:blur` | the backdrop behind a visible scratchpad |
 | `:dialogs` | `:dim` | the shade over a parent while a parented toplevel is attached |
 | `:border` | none | the focus-border colour |
@@ -1341,10 +1359,44 @@ its own duration, so `:duration` does not apply to it.
 (define-curve :my-bounce '(:spring 0.5 200))
 ```
 
-`:effect` is accepted for configuration compatibility with umbriel's shader presets but
-there is no effect registry in this tree, so it draws nothing (D252).  `:reveal` is a
-spatial clip reveal, not a shader effect; a configurable shader effect registry remains a
-separate feature.
+**Effects.**  `:effect` names a shader preset from the registry in `cf.render`; the
+transition applies it to the picture nodes it animates (the client's buffer, snapshot or
+text) at full strength at the start and fades it to identity as the transition settles.
+The shipped presets are `:pixelate`, `:wave`, `:ripple` and `:swirl`; `:none` clears it.
+They are honoured by the window open, close and minimize, workspace and overview
+transitions.  The `:reveal` style remains a spatial clip wipe rather than a shader
+effect.
+
+Each preset has a GLES2 fragment shader and a CPU warp function so both renderers draw
+the same shape; a configuration can register its own name with both halves:
+
+```lisp
+(define-effect :mirror
+  :glsl "precision mediump float;
+         varying vec2 v_texcoord;
+         uniform sampler2D texture_sampler;
+         uniform vec2 uv_origin;
+         uniform vec2 uv_scale;
+         void main() {
+             vec2 uv = vec2(1.0 - v_texcoord.x, v_texcoord.y);
+             gl_FragColor = texture2D(texture_sampler, uv_origin + uv * uv_scale);
+         }"
+  :pixel (lambda (u v progress width height)
+           (declare (ignore progress width height))
+           (values (- 1d0 u) v)))
+
+(set-animations :windows-in '(:effect :mirror :duration 0.2))
+```
+
+The shader contract is GLSL ES 1.00: `v_texcoord` runs from `(0,0)` at the rectangle's
+top-left to `(1,1)` at its bottom-right; `uv_origin` and `uv_scale` map that logical
+square to the sampler; `progress` runs `0..1`, with `0` the identity; `size` is the
+rectangle in device pixels and `texel_size` its reciprocal.  The fragment shader samples
+`texture2D(texture_sampler, uv_origin + uv * uv_scale)`.  The CPU function receives `(U V
+PROGRESS WIDTH HEIGHT)` and returns the source `(U V)`.  A shader-only effect still draws
+on the GLES2 renderer and leaves the picture unchanged on the reference pixman renderer,
+which has no shader compiler.  An unknown `:effect` name is refused when the configuration
+is read rather than drawing nothing silently.
 
 **Drag physics.**  With `:windows-drag :physics t` (and the master switch on), dragging a
 floating window bends its content like an elastic sheet pinned under the pointer and
@@ -1367,9 +1419,10 @@ cannot re-place the opaque chrome over the dragged picture (D255).
 ```
 
 A reload resets all animation tables to the built-in instant defaults (master on,
-duration zero, curve `:ease-out-cubic`) and clears curves registered with
-`DEFINE-CURVE`.  The old `:workspace-duration`, `:overview-duration` and `:easing`
-spellings still work and are equivalent to setting the matching table.
+duration zero, curve `:ease-out-cubic`), clears curves registered with `DEFINE-CURVE`,
+and clears effects registered with `DEFINE-EFFECT` back to the shipped presets.  The old
+`:workspace-duration`, `:overview-duration` and `:easing` spellings still work and are
+equivalent to setting the matching table.
 
 ### 5.9 Idle: blanking and the session lock (D174)
 

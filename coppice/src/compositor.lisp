@@ -2198,14 +2198,20 @@ wears the active colours and, in a scrolling strip, the columns are laid out aro
 ;; replaces the tree and moves the clients that were in the old one by group name.
 
 (defun apply-output-settings-to (compositor output options)
-  "Give OUTPUT the mode and scale OPTIONS name, and return true when it changed.
+  "Give OUTPUT the mode, scale and adaptive-sync OPTIONS name; return true when changed.
 
 A mode is the size in layout coordinates and the scale how many device pixels each of
 them is, so a 4K panel at scale 2 asks for the 1920x1080 layout on its own 3840x2160
-mode.  A mode the card does not offer is logged and the screen keeps the one it has."
+mode.  A mode the card does not offer is logged and the screen keeps the one it has.
+ADAPTIVE-SYNC turns variable refresh on or off through the framework output's
+backend hook; a card that cannot program it leaves the screen alone and says so."
   (let ((changed nil)
         (scale (getf options :scale))
-        (mode (getf options :mode)))
+        (mode (getf options :mode))
+        (adaptive (if (member :adaptive-sync options) (getf options :adaptive-sync)
+                      (if (member :adaptive-sync-p options)
+                          (getf options :adaptive-sync-p)
+                          :unset))))
     (when (and scale (/= scale (output-scale output)))
       (set-output-scale output scale)
       (setf changed t))
@@ -2215,6 +2221,13 @@ mode.  A mode the card does not offer is logged and the screen keeps the one it 
        :warn "config: ~A offers no ~Dx~D mode; the screen keeps the one it has"
        (output-name output) (getf mode :width) (getf mode :height)))
     (when mode
+      (setf changed t))
+    (when (and (not (eq adaptive :unset))
+               (not (eq (and adaptive t)
+                        (and (output-headless output)
+                             (cf:output-adaptive-sync-p (output-headless output))))))
+      (when (output-headless output)
+        (cf:set-output-adaptive-sync (output-headless output) (and adaptive t)))
       (setf changed t))
     (when changed
       (sync-output-size compositor)
@@ -2230,13 +2243,21 @@ mode.  A mode the card does not offer is logged and the screen keeps the one it 
 MODE may be a string such as \"1920x1200\" or a list such as (1920 1200).  SCALE may be
 fractional (3/2, 1.5, or a string of either), which is how a 4K panel gets a 2560x1440
 layout: :mode is then the layout size, and the card's mode is what that multiplies out
-to.  Regions for this output pass :output NAME to DEFINE-REGION.  The settings are
+to.  :ADAPTIVE-SYNC t turns variable refresh on for that screen and NIL turns it off.
+Regions for this output pass :output NAME to DEFINE-REGION.  The settings are
 remembered for a screen with that name that appears later."
   (let* ((compositor (config-compositor))
          (name (config-name-string name :downcase t))
          (options (copy-list options))
          (mode (getf options :mode))
          (scale (getf options :scale)))
+    (when (or (member :adaptive-sync options)
+              (member :adaptive-sync-p options))
+      (let ((value (if (member :adaptive-sync options)
+                       (getf options :adaptive-sync)
+                       (getf options :adaptive-sync-p))))
+        (remf options :adaptive-sync-p)
+        (setf (getf options :adaptive-sync) (and value t))))
     (when mode
       (let ((size (parse-size-value mode)))
         (unless size

@@ -267,9 +267,12 @@ on some drivers.")
 (defconstant +event-vblank+ #x01)
 (defconstant +event-flip-complete+ #x02)
 
-;; The one page-flip flag this module asks for: deliver an event when the flip is
-;; retired.  Without it a flip is silent and there is nothing to wait for.
+;; Page-flip flags.  The event bit is required for the completion this module waits
+;; on; the async bit asks the driver to flip without waiting for vblank, which is the
+;; only way a tearing-control client gets lower latency.  Async flips are opt-in:
+;; an ordinary frame never sets the bit.
 (defconstant +page-flip-event+ #x01)
+(defconstant +page-flip-async+ #x02)
 
 ;; One read(2) on a DRM descriptor is given this much room: a vblank record is 32
 ;; bytes and a busy display retires a frame every 16 ms, so a kibibyte is dozens
@@ -313,9 +316,12 @@ without atomic commits.")
 (defconstant +drm-mode-object-encoder+ #xe0e0e0e0)
 (defconstant +drm-mode-object-plane+ #xeeeeeeee)
 
-;; drmGetCap numbers for the cursor's size.
+;; drmGetCap numbers for the cursor's size, and for the two asynchronous page-flip
+;; capabilities: the legacy ioctl and the atomic commit path have separate answers.
 (defconstant +cap-cursor-width+ 8)
 (defconstant +cap-cursor-height+ 9)
+(defconstant +cap-async-page-flip+ 7)
+(defconstant +cap-atomic-async-page-flip+ #x15)
 
 (defconstant +property-immutable+ 1
   "DRM_MODE_PROP_IMMUTABLE: a property the kernel owns, which an atomic request must
@@ -1807,18 +1813,23 @@ should be allowed to make that decision."
         (drm-destroy-blob device blob)))
     (values)))
 
-(defun drm-atomic-page-flip (device &key crtc-id plane-id framebuffer-id (timeout-ms 1000))
+(defun drm-atomic-page-flip (device &key crtc-id plane-id framebuffer-id
+                                    (timeout-ms 1000) async-p)
   "Flip the primary plane to FRAMEBUFFER-ID and wait for the display to retire it.
 
 One property changes, which is what makes this a flip rather than a modeset: no
 ALLOW_MODESET, so a request the kernel would have to reprogram the timing for is
 refused instead of flashing the screen.  NONBLOCK because the wait is the next
 line, and the event is asked for with the same counter the legacy flip uses, so
-DRM-AWAIT-FLIP can tell this completion from an older one."
+DRM-AWAIT-FLIP can tell this completion from an older one.  ASYNC-P adds the
+driver's asynchronous-flip flag, which retires the flip without waiting for vblank
+and is what tearing control asks for."
   (let ((user-data (incf (drm-device-flips device))))
     (with-atomic-request (request device)
       (atomic-set-plane device request plane-id "FB_ID" framebuffer-id)
-      (atomic-commit device request (+ +page-flip-event+ +atomic-nonblock+)
+      (atomic-commit device request
+                     (+ +page-flip-event+ +atomic-nonblock+
+                        (if async-p +page-flip-async+ 0))
                      :user-data user-data))
     (drm-await-flip device crtc-id :timeout-ms timeout-ms :user-data user-data)))
 
@@ -2034,12 +2045,13 @@ kernel's way of refusing to take the screen from it."))
    "SETCRTC with CONNECTOR-IDS and MODE, which switches the CRTC on, or with neither,
 which switches it off."))
 
-(defgeneric drm-queue-page-flip (device crtc-id framebuffer-id user-data)
+(defgeneric drm-queue-page-flip (device crtc-id framebuffer-id user-data &key async-p)
   (:documentation
    "PAGE_FLIP, asking for the completion event.
 
 Returns before the flip is retired: DRM-AWAIT-FLIP is what waits, and USER-DATA is
-the stamp the completion carries back."))
+the stamp the completion carries back.  ASYNC-P adds PAGE_FLIP_ASYNC, the legacy
+ioctl's flag for a tearable flip."))
 
 (defgeneric drm-read-events (device &key timeout-ms)
   (:documentation
@@ -2400,15 +2412,18 @@ the next frame into the buffer the display is still reading -- a tear."
                 ;; hand it to the next caller, which would be no less wrong.
                 (t nil)))))))
 
-(defun drm-page-flip (device crtc-id framebuffer-id &key (timeout-ms 1000))
+(defun drm-page-flip (device crtc-id framebuffer-id &key (timeout-ms 1000) async-p)
   "Queue a flip of CRTC-ID to FRAMEBUFFER-ID, wait for it to be retired, and return
 the completion event: :SEQUENCE, :TV-SEC, :TV-USEC, :CRTC-ID and :USER-DATA.
 
 The user-data is a per-device flip counter, so the event can be told apart from
 somebody else's and the sequence numbers a caller sees can be checked for being
-the kernel's and not ours."
+the kernel's and not ours.  ASYNC-P asks for an asynchronous flip, which the
+completion still retires and this wait still catches."
   (let ((user-data (incf (drm-device-flips device))))
-    (drm-queue-page-flip device crtc-id framebuffer-id user-data)
+    (if async-p
+        (drm-queue-page-flip device crtc-id framebuffer-id user-data :async-p t)
+        (drm-queue-page-flip device crtc-id framebuffer-id user-data))
     (drm-await-flip device crtc-id :timeout-ms timeout-ms :user-data user-data)))
 
 ;;; ---------------------------------------------------------------------------
@@ -2586,6 +2601,17 @@ still gets an idle one, because then there is nothing of its own to take."
    ;; fact about the screen and the answer to "was the descriptor closed twice".
    (descriptor-closed :initform nil :accessor drm-scanout-descriptor-closed)
    (last-event :initform nil :accessor drm-scanout-last-event)
+   ;; Variable refresh rate: whether the connector's VRR property is enabled, why
+   ;; the last attempt failed, and whether this device can do asynchronous flips on
+   ;; the path this scanout chose.  The two are different questions: a panel can
+   ;; support VRR without the driver exposing async flips, and async flips are what
+   ;; tearing control asks for.
+   (adaptive-sync-p :initarg :adaptive-sync-p :initform nil
+                    :accessor drm-scanout-adaptive-sync-p)
+   (adaptive-sync-note :initarg :adaptive-sync-note :initform nil
+                       :accessor drm-scanout-adaptive-sync-note)
+   (async-flip-available-p :initarg :async-flip-available-p :initform nil
+                           :accessor drm-scanout-async-flip-available-p)
    (open-p :initform t :accessor drm-scanout-open-p))
   (:documentation
    "A CRTC taken for an output, the connector it drives, the mode it is programmed
@@ -2634,6 +2660,61 @@ is also the oldest thing in the set."
       (drm-scanout-buffer scanout 0)
       (drm-scanout-buffer scanout (mod (1+ (drm-scanout-front scanout))
                                        (drm-scanout-buffer-count scanout)))))
+
+(defun drm-vrr-property (device connector-id crtc-id)
+  "Find the variable-refresh property on CONNECTOR-ID or CRTC-ID.
+
+Returns three values -- the object id, its DRM object type, and the property name --
+or NIL when the driver exposes neither.  Linux DRM names the switch `VRR_ENABLED`
+on the connector on most drivers and on the CRTC on some; both are looked up by
+name through the property table, never assumed to have one id."
+  (let ((connector-property (drm-property-id device connector-id "VRR_ENABLED"
+                                              :object-type +drm-mode-object-connector+)))
+    (if connector-property
+        (values connector-id +drm-mode-object-connector+ "VRR_ENABLED")
+        (let ((crtc-property (drm-property-id device crtc-id "VRR_ENABLED"
+                                              :object-type +drm-mode-object-crtc+)))
+          (when crtc-property
+            (values crtc-id +drm-mode-object-crtc+ "VRR_ENABLED"))))))
+
+(defun drm-scanout-set-adaptive-sync (scanout enabled-p)
+  "Turn variable refresh on or off for SCANOUT's connector; true when it took.
+
+A driver that commits atomically and exposes a VRR_ENABLED property receives one
+tested-free commit setting it.  A legacy scanout, a driver with no such property,
+or a kernel that refuses the change leaves the screen alone and records the
+reason on DRM-SCANOUT-ADAPTIVE-SYNC-NOTE; false is the answer, never an error,
+because a panel that cannot do variable refresh is a capability the session can
+live without."
+  (let ((enabled (and enabled-p t)))
+    (cond
+      ((not (drm-scanout-atomic-p scanout))
+       (setf (drm-scanout-adaptive-sync-note scanout)
+             "the driver has no atomic commits")
+       nil)
+      (t
+       (multiple-value-bind (object-id object-type name)
+           (drm-vrr-property (drm-scanout-device scanout)
+                             (drm-connector-id (drm-scanout-connector scanout))
+                             (drm-scanout-crtc-id scanout))
+         (unless object-id
+           (setf (drm-scanout-adaptive-sync-note scanout)
+                 "the card has no VRR_ENABLED property")
+           (return-from drm-scanout-set-adaptive-sync nil))
+         (let ((device (drm-scanout-device scanout)))
+           (handler-case
+               (progn
+                 (with-atomic-request (request device)
+                   (atomic-set device request object-id object-type name
+                               (if enabled 1 0))
+                   (atomic-commit device request +atomic-allow-modeset+))
+                 (setf (drm-scanout-adaptive-sync-p scanout) enabled
+                       (drm-scanout-adaptive-sync-note scanout) nil)
+                 t)
+             (drm-error (condition)
+               (setf (drm-scanout-adaptive-sync-note scanout)
+                     (princ-to-string condition))
+               nil))))))))
 
 (defun drm-open-scanout (device &key connector crtc-id mode (buffer-count 2))
   "Take DEVICE's screen for a CONNECTOR at MODE and return the DRM-SCANOUT.
@@ -2751,6 +2832,11 @@ path, because driving it is the same shape of commit."
                                                   (multiple-value-bind (width height)
                                                       (drm-cursor-capability-size device)
                                                     (min width height)))
+                          :async-flip-available-p
+                          (plusp (capability (device-fd device)
+                                             (if atomic-p
+                                                 +cap-atomic-async-page-flip+
+                                                 +cap-async-page-flip+)))
                           :master-p (drm-device-master-p device)))
       ;; A failed open: undo what was done, newest first, without letting one
       ;; failure hide the next.  On success OPENED is true and the scanout owns
@@ -2765,7 +2851,7 @@ path, because driving it is the same shape of commit."
                    (drm-device-master-p device))
           (ignore-errors (drm-drop-master device)))))))
 
-(defun drm-scanout-present (scanout buffer &key (timeout-ms 1000))
+(defun drm-scanout-present (scanout buffer &key (timeout-ms 1000) async-p)
   "Flip SCANOUT to BUFFER and wait until the display has retired it.
 
 Returns the completion event.  Drawing into BUFFER again before this returns would
@@ -2774,7 +2860,9 @@ version of this that does not wait.
 
 The flip is one property of one plane on the atomic path -- the framebuffer changes
 and nothing else does -- and PAGE_FLIP on the legacy one.  Both ask for the same
-completion event, so what a caller waits on is the same event either way."
+completion event, so what a caller waits on is the same event either way.  ASYNC-P
+asks for an asynchronous flip, which the caller chooses from a surface's tearing
+hint and a card that advertises the capability."
   (unless (drm-scanout-open-p scanout)
     (error "this scanout is closed"))
   (let* ((device (drm-scanout-device scanout))
@@ -2784,10 +2872,12 @@ completion event, so what a caller waits on is the same event either way."
                                           :crtc-id (drm-scanout-crtc-id scanout)
                                           :plane-id (drm-plane-id (drm-scanout-plane scanout))
                                           :framebuffer-id framebuffer
-                                          :timeout-ms timeout-ms)
+                                          :timeout-ms timeout-ms
+                                          :async-p async-p)
                     (drm-page-flip device (drm-scanout-crtc-id scanout)
                                    framebuffer
-                                   :timeout-ms timeout-ms))))
+                                   :timeout-ms timeout-ms
+                                   :async-p async-p))))
     (setf (drm-scanout-front scanout)
           (or (position buffer (drm-scanout-buffers scanout) :test #'eq)
               (drm-scanout-front scanout)))
@@ -2795,18 +2885,21 @@ completion event, so what a caller waits on is the same event either way."
     (setf (drm-scanout-last-event scanout) event)
     event))
 
-(defun drm-scanout-present-next (scanout &key (timeout-ms 1000))
+(defun drm-scanout-present-next (scanout &key (timeout-ms 1000) async-p)
   "Draw into DRM-SCANOUT-NEXT-BUFFER, then present it."
-  (drm-scanout-present scanout (drm-scanout-next-buffer scanout) :timeout-ms timeout-ms))
+  (drm-scanout-present scanout (drm-scanout-next-buffer scanout)
+                       :timeout-ms timeout-ms :async-p async-p))
 
-(defun drm-scanout-present-framebuffer (scanout framebuffer &key (timeout-ms 1000))
+(defun drm-scanout-present-framebuffer (scanout framebuffer &key (timeout-ms 1000)
+                                                             async-p)
   "Flip SCANOUT to FRAMEBUFFER and wait for the completion; FRAMEBUFFER is an id.
 
 The frame direct scanout presents: the memory is the client's, so it is not one of
 this scanout's buffers and the front index cannot say which buffer is on screen --
 it is set to NIL, which is the honest answer (see DRM-SCANOUT-FRONT).  Nothing here
 allocates or imports: naming the client's memory to the CRTC is the caller's, because
-the import's lifetime is the client's buffer's, not one frame's."
+the import's lifetime is the client's buffer's, not one frame's.  ASYNC-P asks for a
+tearing flip of that memory."
   (unless (drm-scanout-open-p scanout)
     (error "this scanout is closed"))
   (let* ((device (drm-scanout-device scanout))
@@ -2815,10 +2908,12 @@ the import's lifetime is the client's buffer's, not one frame's."
                                           :crtc-id (drm-scanout-crtc-id scanout)
                                           :plane-id (drm-plane-id (drm-scanout-plane scanout))
                                           :framebuffer-id framebuffer
-                                          :timeout-ms timeout-ms)
+                                          :timeout-ms timeout-ms
+                                          :async-p async-p)
                     (drm-page-flip device (drm-scanout-crtc-id scanout)
                                    framebuffer
-                                   :timeout-ms timeout-ms))))
+                                   :timeout-ms timeout-ms
+                                   :async-p async-p))))
     (setf (drm-scanout-front scanout) nil)
     (incf (drm-scanout-frames scanout))
     (setf (drm-scanout-last-event scanout) event)
@@ -3991,10 +4086,14 @@ CRTC off, which is a state a restore has to be able to ask for."
         (unless (cffi:null-pointer-p connectors)
           (cffi:foreign-free connectors))))))
 
-(defmethod drm-queue-page-flip ((device drm-device) crtc-id framebuffer-id user-data)
-  (let ((result (%drm-mode-page-flip (device-fd device) crtc-id framebuffer-id
-                                     +page-flip-event+
-                                     (cffi:make-pointer (or user-data 0)))))
+(defmethod drm-queue-page-flip ((device drm-device) crtc-id framebuffer-id user-data
+                               &key async-p)
+  (let ((result (%drm-mode-page-flip
+                 (device-fd device) crtc-id framebuffer-id
+                 (if async-p
+                     (logior +page-flip-event+ +page-flip-async+)
+                     +page-flip-event+)
+                 (cffi:make-pointer (or user-data 0)))))
     (when (minusp result)
       (drm-failed :queue-page-flip
                   :errno (result-errno result) :path (drm-device-path device))))

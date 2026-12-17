@@ -51,6 +51,11 @@
    (device :initarg :device :initform nil :accessor vt-output-device)
    (device-id :initarg :device-id :initform nil :accessor vt-output-device-id)
    (scanout :initform nil :accessor vt-output-scanout)
+   ;; Variable refresh rate requested for this screen, remembered across a VT
+   ;; switch so a re-enable programs the connector the same way, and the last
+   ;; refusal in words so a config reload does not repeat it every frame.
+   (adaptive-sync-p :initform nil :accessor vt-output-adaptive-sync-p)
+   (adaptive-sync-note :initform nil :accessor vt-output-adaptive-sync-note)
    ;; One render target per scanout buffer, made on first use and kept until the
    ;; output is disabled: a target borrows a buffer's mapping, so making one per
    ;; frame would be a pixman image per frame for nothing.
@@ -333,6 +338,29 @@ because the card, not the person, chose it."
                                :key #'drm:drm-mode-name :test #'string=)))
            (setf (vt-output-mode output) nil)))))))
 
+(defun set-vt-output-adaptive-sync (output enabled-p)
+  "Enable (ENABLED-P true) or disable variable refresh on OUTPUT's screen.
+
+The request is remembered on OUTPUT so a VT switch or a mode change programs the
+same state again.  On a screen that is currently enabled the connector's VRR_ENABLED
+property is programmed; a driver without the property or without atomic commits is
+a capability this session does without, logged once and recorded as the refusal.
+Returns OUTPUT."
+  (let ((enabled (and enabled-p t)))
+    (setf (vt-output-adaptive-sync-p output) enabled)
+    (let ((scanout (vt-output-scanout output)))
+      (when scanout
+        (unless (drm:drm-scanout-set-adaptive-sync scanout enabled)
+          (when enabled
+            (let ((note (or (drm:drm-scanout-adaptive-sync-note scanout)
+                            "the card refused the request")))
+              (unless (equal note (vt-output-adaptive-sync-note output))
+                (setf (vt-output-adaptive-sync-note output) note)
+                (srv:log-message
+                 :warn "vt: adaptive sync on ~A was refused: ~A"
+                 (or (vt-output-connector-name output) "the screen") note)))))))
+    output))
+
 (defun enable-vt-output (output &key quiet-p)
   "Take the card through the seat and program OUTPUT's screen on it; return OUTPUT.
 
@@ -404,6 +432,11 @@ the compositor still holds."
                     (vt-output-connector-key output)
                     (drm:drm-connector-hotplug-key
                      (drm:drm-scanout-connector scanout)))
+              ;; A new scanout starts with the connector's current VRR state; the
+              ;; output's remembered request is put back before the first frame.
+              (setf (vt-output-adaptive-sync-note output) nil)
+              (when (vt-output-adaptive-sync-p output)
+                (set-vt-output-adaptive-sync output t))
               (incf (vt-output-enable-count output))
               ;; A screen that came back is not the one that failed a second ago, and the
               ;; next failure has to be able to say so.
@@ -1148,10 +1181,11 @@ history of MAKE-VT-FRAME-HOOKS uses those hooks and not this."
       (scene:scene-render-items scene target :damage damage)
       buffer)))
 
-(defun present-vt-output (output &key (timeout-ms 1000))
+(defun present-vt-output (output &key (timeout-ms 1000) async-p)
   "Flip to the buffer RENDER-VT-OUTPUT drew into and wait for the kernel's vblank.
 
 TIMEOUT-MS (default 1000) bounds the wait, and the answer is the flip's event.
+ASYNC-P asks for an asynchronous flip, which a tearing-control surface allows.
 Waiting is the whole of this call: the next frame is drawn into the other buffer,
 which is why there are two, and a frame drawn into the buffer being scanned out
 would tear.
@@ -1162,7 +1196,7 @@ signalling one."
   (let ((scanout (vt-output-scanout output)))
     (unless scanout
       (error "this output is disabled: there is nothing to present on"))
-    (drm:drm-scanout-present-next scanout :timeout-ms timeout-ms)))
+    (drm:drm-scanout-present-next scanout :timeout-ms timeout-ms :async-p async-p)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Direct scanout: one client's buffer as the whole screen
@@ -1545,7 +1579,7 @@ answer -- repair or skip -- is said once, because a skipped repair is a decision
         :warn "vt: a flip was refused (~A); repairing the screen with a modeset" condition)
        (vt-attempt-screen-recovery output scanout condition)))))
 
-(defun vt-output-present-composited (output)
+(defun vt-output-present-composited (output &key async-p)
   "Present OUTPUT's own buffer, repairing the screen if a flip refuses it.
 
 Returns the flip's event, or :LOST.  A card that will not flip is a lost frame and, where a
@@ -1553,30 +1587,54 @@ modeset can, a repaired screen; it is never the end of the session.  The frame i
 not shown, which is what the lost-frame counter records, and the card's own words are
 logged once.
 
+ASYNC-P asks for an asynchronous flip.  A driver that advertises the capability but
+refuses the flag is remembered as not offering it, and the frame is retried as an
+ordinary vsync flip before the modeset-repair path is considered.
+
 A frame that reaches the screen also releases the client framebuffer it replaced: that is
 the first moment at which the plane is not reading it."
-  (handler-case
-      (let ((result (vt-output-present output)))
-        (unless (eq result :lost)
-          (vt-release-retired-framebuffers output))
-        result)
-    (drm:drm-error (condition)
-      (if (vt-recover-screen output condition)
-          (handler-case
-              (let ((result (vt-output-present output)))
-                (unless (eq result :lost)
-                  (vt-release-retired-framebuffers output))
-                result)
-            (drm:drm-error (second-condition)
-              (vt-note-screen-loss output second-condition)))
-          (vt-note-screen-loss output condition)))))
+  (flet ((present (async)
+           (let ((result (vt-output-present output :async-p async)))
+             (unless (eq result :lost)
+               (vt-release-retired-framebuffers output))
+             result)))
+    (handler-case
+        (if async-p
+            (handler-case (present t)
+              (drm:drm-error (condition)
+                (if (or (drm:drm-error-not-master-p condition)
+                        (eq :await-flip (drm:drm-error-operation condition)))
+                    (error condition)
+                    (progn
+                      (when (vt-output-scanout output)
+                        (setf (drm:drm-scanout-async-flip-available-p
+                               (vt-output-scanout output))
+                              nil))
+                      (srv:log-message
+                       :warn
+                       "vt: async flip was refused (~A); using vsync flips from now on"
+                       condition)
+                      (present nil)))))
+            (present nil))
+      (drm:drm-error (condition)
+        (if (vt-recover-screen output condition)
+            (handler-case
+                (let ((result (vt-output-present output)))
+                  (unless (eq result :lost)
+                    (vt-release-retired-framebuffers output))
+                  result)
+              (drm:drm-error (second-condition)
+                (vt-note-screen-loss output second-condition)))
+            (vt-note-screen-loss output condition))))))
 
-(defun vt-output-present-frame (output compositor)
+(defun vt-output-present-frame (output compositor &key tearing-p)
   "Present one frame of OUTPUT, a client's buffer straight to the plane when allowed.
 
 COMPOSITOR supplies the scene, and this is the presenter half of MAKE-VT-FRAME-HOOKS.
 Returns (values EVENT DIRECT-P): the flip's event or :LOST, and true when the frame was the
-client's buffer rather than the compositor's own.
+client's buffer rather than the compositor's own.  TEARING-P says every surface in the
+frame asked for asynchronous presentation; the card's async-flip capability decides
+whether that turns into an asynchronous flip.
 
 Engaging and disengaging both forget what this output's own buffers hold: while the screen
 shows a client's memory, our buffers are not a description of it, and the first composited
@@ -1589,6 +1647,9 @@ hide in it."
       (vt-direct-scanout-decision output (headless:compositor-scene compositor))
     (declare (ignore item))
     (unless buffer (vt-note-direct-refusal output reason detail))
+    (let* ((scanout (vt-output-scanout output))
+           (async-p (and tearing-p scanout
+                         (drm:drm-scanout-async-flip-available-p scanout))))
     (cond
       (buffer
        (let ((framebuffer (ensure-vt-direct-framebuffer output buffer)))
@@ -1603,13 +1664,32 @@ hide in it."
                       (setf (vt-output-direct-p output) nil)
                       (release-vt-direct-framebuffer output)
                       (forget-vt-screen-contents output))
-                    (values (vt-output-present-composited output) nil))
+                    (values (vt-output-present-composited output :async-p async-p) nil))
              (progn
                (unless (vt-output-direct-p output)
                  (forget-vt-screen-contents output))
                (handler-case
-                   (let ((event (drm:drm-scanout-present-framebuffer
-                                 (vt-output-scanout output) framebuffer)))
+                   (let ((event (handler-case
+                                    (drm:drm-scanout-present-framebuffer
+                                     (vt-output-scanout output) framebuffer
+                                     :async-p async-p)
+                                  (drm:drm-error (condition)
+                                    (if (and async-p
+                                             (not (drm:drm-error-not-master-p condition))
+                                             (not (eq :await-flip
+                                                      (drm:drm-error-operation condition))))
+                                        (progn
+                                          (setf (drm:drm-scanout-async-flip-available-p
+                                                 scanout)
+                                                nil)
+                                          (srv:log-message
+                                           :warn
+                                           "vt: async flip was refused (~A); using vsync flips from now on"
+                                           condition)
+                                          (drm:drm-scanout-present-framebuffer
+                                           (vt-output-scanout output) framebuffer
+                                           :async-p nil))
+                                        (error condition))))))
                      (setf (vt-output-direct-p output) t)
                      (incf (vt-output-direct-frames output))
                      ;; The framebuffer this frame replaced is off the plane now, and
@@ -1657,7 +1737,7 @@ hide in it."
          (setf (vt-output-direct-p output) nil)
          (release-vt-direct-framebuffer output)
          (forget-vt-screen-contents output))
-       (values (vt-output-present-composited output) nil)))))
+       (values (vt-output-present-composited output :async-p async-p) nil))))))
 
 (defun vt-note-screen-loss (output condition)
   "Say what OUTPUT's screen refused to take, once in a run; count the frame lost.
@@ -1672,10 +1752,11 @@ away, or the card refused the commit -- have different answers.  Returns :LOST."
   (incf (vt-output-lost-frames output))
   :lost)
 
-(defun vt-output-present (output &key (timeout-ms 1000))
+(defun vt-output-present (output &key (timeout-ms 1000) async-p)
   "Present the frame drawn into OUTPUT's next buffer: its event, or :LOST.
 
-TIMEOUT-MS (default 1000) bounds how long the flip's completion is waited for.
+TIMEOUT-MS (default 1000) bounds how long the flip's completion is waited for, and
+ASYNC-P asks the card for a tearable flip.
 
 A frame is *lost*, and not an error, when the card stopped being ours between
 drawing it and showing it.  A VT switch takes DRM master in the kernel before the
@@ -1695,7 +1776,7 @@ the history becomes a guess -- forgotten, and the next frame paints whole and is
 presented (FORGET-VT-SCREEN-CONTENTS).  Anything else the kernel refuses is still
 signalled: a commit refused for a reason that is not `not master' is a bug somebody
 has to see."
-  (handler-case (present-vt-output output :timeout-ms timeout-ms)
+  (handler-case (present-vt-output output :timeout-ms timeout-ms :async-p async-p)
     (drm:drm-error (condition)
       (if (or (drm:drm-error-not-master-p condition)
               ;; The commit was accepted and its completion never came: the card was
@@ -2159,12 +2240,14 @@ gap=~,1Fms"
   (finish-output stream)
   line)
 
-(defun make-vt-frame-hooks (output &key frame-log)
+(defun make-vt-frame-hooks (output &key frame-log state)
   "The hooks a compositor needs to render into OUTPUT: values PREPARER PRESENTER
 REPAIRER.
 
 FRAME-LOG, when given, is a stream this backend writes one line per frame to (see
-FORMAT-VT-FRAME-LINE); it changes nothing else about the frame.
+FORMAT-VT-FRAME-LINE); it changes nothing else about the frame.  STATE, when given,
+is the framework output whose last frame's tearing answer decides whether the flip
+may be asynchronous.
 
 This is CF's compositor seam (docs/framework.md §2): the preparer answers which target
 this frame draws into and the least that buffer can be trusted to keep, the presenter is
@@ -2254,7 +2337,10 @@ the answer is NIL and the debt is painted, which is slower and always correct."
                       (render:flush-target target)
                       (let ((started (ffi:monotonic-seconds)))
                         (multiple-value-bind (presented direct-p)
-                            (vt-output-present-frame output compositor)
+                            (vt-output-present-frame
+                             output compositor
+                             :tearing-p (and state
+                                             (headless:output-frame-tearing-p state)))
                           (setf event presented
                                 direct-frame direct-p
                                 wait-ms (* 1000 (- (ffi:monotonic-seconds) started))))
@@ -2392,28 +2478,39 @@ of the omissions is visible: a compositor given a preparer and a presenter but n
 repairer still draws correct frames -- it paints the debt instead of copying it -- so it
 is slower by exactly the copy, and nothing on screen says so.  The power hook is
 installed beside them and per output for the same reason: a blank switches every
-connector's signal off, not the first one's.  Returns COMPOSITOR."
-  (multiple-value-bind (preparer presenter repairer)
-      (make-vt-frame-hooks output :frame-log frame-log)
-    (let ((power (lambda (compositor on-p)
-                   (declare (ignore compositor))
-                   (vt-output-set-power output on-p))))
-      (if state
-          (setf (headless:output-frame-preparer state) preparer
-                (headless:output-frame-presenter state) presenter
-                (headless:output-frame-repairer state) repairer
-                (headless:output-power-hook state) power)
-          (setf (headless:compositor-frame-preparer compositor) preparer
-                (headless:compositor-frame-presenter compositor) presenter
-                (headless:compositor-frame-repairer compositor) repairer
-                ;; An idle blank can switch the connector's signal off, which is what
-                ;; makes it a blank of the screen rather than a black picture of pixels.
-                (headless:compositor-output-power compositor) power
-                ;; The fourth hook, and the one a frame does not need: it decides
-                ;; whether the pointer is a plane's business at all.  Installed here
-                ;; rather than at enable so that a VT switch (which destroys the
-                ;; scanout and makes another) does not have to remember it, and
-                ;; answered per call rather than per session.
-                (headless:compositor-cursor-mover compositor)
-                (vt-output-cursor-mover output compositor))))
+connector's signal off, not the first one's.  The output's adaptive-sync hook and its
+vertical-retrace flag are installed here too, on the framework output this screen
+belongs to.  Returns COMPOSITOR."
+  (let* ((explicit-state state)
+         (state (or state (headless:compositor-primary-output compositor)))
+         (adaptive-hook (lambda (enabled)
+                          (set-vt-output-adaptive-sync output enabled))))
+    (when state
+      (setf (headless:output-vertical-retrace-p state) t
+            (headless:output-adaptive-sync-hook state) adaptive-hook)
+      (when (headless:output-adaptive-sync-p state)
+        (funcall adaptive-hook t)))
+    (multiple-value-bind (preparer presenter repairer)
+        (make-vt-frame-hooks output :frame-log frame-log :state state)
+      (let ((power (lambda (compositor on-p)
+                     (declare (ignore compositor))
+                     (vt-output-set-power output on-p))))
+        (if explicit-state
+            (setf (headless:output-frame-preparer state) preparer
+                  (headless:output-frame-presenter state) presenter
+                  (headless:output-frame-repairer state) repairer
+                  (headless:output-power-hook state) power)
+            (setf (headless:compositor-frame-preparer compositor) preparer
+                  (headless:compositor-frame-presenter compositor) presenter
+                  (headless:compositor-frame-repairer compositor) repairer
+                  ;; An idle blank can switch the connector's signal off, which is what
+                  ;; makes it a blank of the screen rather than a black picture of pixels.
+                  (headless:compositor-output-power compositor) power
+                  ;; The fourth hook, and the one a frame does not need: it decides
+                  ;; whether the pointer is a plane's business at all.  Installed here
+                  ;; rather than at enable so that a VT switch (which destroys the
+                  ;; scanout and makes another) does not have to remember it, and
+                  ;; answered per call rather than per session.
+                  (headless:compositor-cursor-mover compositor)
+                  (vt-output-cursor-mover output compositor)))))
     compositor))

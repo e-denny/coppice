@@ -29,6 +29,7 @@ namespace."))
                     (#:drm #:cf.backend.drm)
                     (#:gles2 #:cf.render.gles2)
                     (#:config #:coppice.config)
+                    (#:render #:cf.render)
                     (#:ffi #:wayland.ffi))
   (:documentation
    "The compositor: outputs, workspaces, layouts and the commands that change them.
@@ -147,6 +148,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:set-decoration
    #:set-animations
    #:define-curve
+   #:define-effect
    #:animation-settings-summary
    #:compositor-animation-settings
    #:animation-event-settings
@@ -159,6 +161,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:animation-event-blur
    #:animation-event-physics
    #:animation-event-workspace-curve
+   #:animation-event-effect
    #:compositor-workspace-duration
    #:compositor-overview-duration
    #:compositor-animation-easing
@@ -555,6 +558,7 @@ on a VT -- and START/STOP own the lifetime of both.")
                 #:set-decoration
                 #:set-animations
                 #:define-curve
+                #:define-effect
                 #:set-gaps
                 #:set-idle-policy
                 #:set-keyboard
@@ -576,6 +580,7 @@ on a VT -- and START/STOP own the lifetime of both.")
    #:set-decoration
    #:set-animations
    #:define-curve
+   #:define-effect
    #:set-gaps
    #:set-idle-policy
    #:set-keyboard

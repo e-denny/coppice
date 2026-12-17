@@ -3608,6 +3608,24 @@ the groups its region starts with."
       (ok (= 640 (coppice:region-width (coppice:output-primary-region output)))
           "and the region tree fits the new screen"))))
 
+(deftest configure-output-can-turn-adaptive-sync-on-and-off
+  (with-coppice (compositor :width 400 :height 300)
+    (let ((output (first (cf:compositor-outputs compositor))))
+      (ok (not (cf:output-adaptive-sync-p output))
+          "adaptive sync is off unless asked for")
+      (apply-rule-config compositor
+                         "(configure-output \"output-1\" :adaptive-sync t)")
+      (ok (cf:output-adaptive-sync-p output)
+          ":adaptive-sync t records the request on the output")
+      (apply-rule-config compositor
+                         "(configure-output \"output-1\" :adaptive-sync nil)")
+      (ok (not (cf:output-adaptive-sync-p output))
+          ":adaptive-sync nil turns it back off")
+      (apply-rule-config compositor
+                         "(configure-output \"output-1\" :adaptive-sync-p t)")
+      (ok (cf:output-adaptive-sync-p output)
+          "the -p spelling is accepted too"))))
+
 (deftest applying-a-scale-makes-the-target-bigger
   (with-coppice (compositor :width 400 :height 300)
     (apply-rule-config compositor "(configure-output \"output-1\" :scale 2)")
@@ -6414,4 +6432,91 @@ the point of the fake is that nobody has to remember to pass anything."
                 "and the frame chrome's temporary meshes removed")
             (ok (null (scene:node-mesh border))
                 "including the border's")))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Named shader effects in transitions
+;;; ---------------------------------------------------------------------------
+
+(deftest named-effects-are-validated-configured-and-cleared-on-reload
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (apply-rule-config compositor
+                       "(define-effect :test-glow
+                          :pixel (lambda (u v progress width height)
+                                   (declare (ignore progress width height))
+                                   (values u v)))
+                        (set-animations :windows-in '(:effect :test-glow :duration 0.2
+                                                       :curve :linear))")
+    (ok (cf.render:find-effect :test-glow)
+        "a configuration can define an effect by name")
+    (ok (eq :test-glow (coppice::event-effect compositor :windows-in))
+        "and a transition table can name it")
+    (ok (signals (coppice:set-animations :windows-out '(:effect :no-such-effect)))
+        "an unknown effect is refused rather than silently ignored")
+    (ok (find :test-glow
+              (getf (coppice:animation-settings-summary compositor) :events)
+              :key (lambda (plist) (getf plist :effect)))
+        "the summary reports the configured effect")
+    (coppice::begin-configuration compositor)
+    (ok (null (cf.render:find-effect :test-glow))
+        "a reload clears the effect the file registered")
+    (ok (cf.render:find-effect :wave)
+        "leaving the shipped presets available")
+    (ok (null (coppice::event-effect compositor :windows-in))
+        "and resets the event table")))
+
+(deftest a-window-open-effect-fades-to-identity
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 1)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (apply-rule-config compositor
+                           "(set-animations :windows-in '(:style :fade :effect :wave
+                                                          :duration 0.2 :curve :linear))")
+        (multiple-value-bind (surface node) (fake-window compositor :title "one")
+          (declare (ignore surface))
+          (ok (eq :wave (scene:node-effect node))
+              "the opening window starts with the configured effect")
+          (ok (= 1d0 (scene:node-effect-progress node))
+              "at full strength")
+          (setf now 0.1d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (< (abs (- (scene:node-effect-progress node) 0.5d0)) 1d-5)
+              "half way the effect is half strength")
+          (setf now 0.3d0)
+          (coppice::tick-animations compositor :now now)
+          (ok (null (scene:node-effect node))
+              "when the transition ends the effect is removed")
+          (ok (= 1d0 (scene:node-effect-progress node))
+              "and the progress restored to the default"))))))
+
+(deftest a-workspace-effect-fades-across-the-switch
+  (with-coppice (compositor :width 800 :height 600 :workspace-count 2)
+    (let ((now 0d0))
+      (let ((coppice::*animation-clock* (lambda () now)))
+        (multiple-value-bind (first node1) (fake-window compositor :title "one")
+          (multiple-value-bind (second node2) (fake-window compositor :title "two")
+            (declare (ignore first))
+            (let* ((region (coppice:current-region compositor))
+                   (one (coppice:current-workspace compositor))
+                   (two (coppice:region-group region "2")))
+              (coppice:assign-client :client second
+                                     :region region :group two :focus nil
+                                     :compositor compositor)
+              (coppice:switch-workspace one :compositor compositor)
+              (apply-rule-config compositor
+                                 "(set-animations :workspace-duration 0.2 :curve :linear
+                                                  :workspaces '(:style :fade :effect :ripple))")
+              (coppice:switch-workspace two :compositor compositor)
+              (ok (eq :ripple (scene:node-effect node1))
+                  "both groups start with the configured effect")
+              (ok (eq :ripple (scene:node-effect node2)))
+              (ok (= 1d0 (scene:node-effect-progress node1)))
+              (setf now 0.1d0)
+              (coppice::tick-animations compositor :now now)
+              (ok (< (abs (- (scene:node-effect-progress node1) 0.5d0)) 1d-5)
+                  "half way the effect has faded half way")
+              (setf now 0.3d0)
+              (coppice::tick-animations compositor :now now)
+              (ok (null (scene:node-effect node1))
+                  "when the switch ends the effect is cleared")
+              (ok (null (scene:node-effect node2))))))))))
 

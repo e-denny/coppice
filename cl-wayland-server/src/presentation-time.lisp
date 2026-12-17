@@ -65,6 +65,18 @@ defines as \"no useful prediction\".  Returns an integer.")
     (declare (ignore surface))
     0))
 
+(defgeneric presentation-vsync-p (surface)
+  (:documentation
+   "True when SURFACE's last presentation was synchronised to vertical retrace.
+
+Used for the presented event's vsync flag.  The default is NIL: a transport-only
+server and a headless compositor have no retrace to claim.  A compositor with a
+real scanout answers true for a synchronous flip and false for a tearing one.
+Returns a boolean.")
+  (:method ((surface surface))
+    (declare (ignore surface))
+    nil))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The global
 ;;; ---------------------------------------------------------------------------
@@ -178,10 +190,11 @@ next second is folded back; tv_nsec must stay below one thousand million."
   "Send FEEDBACK's sync_output events and its presented event, then destroy it.
 
 SECONDS and NANOSECONDS are the shared timestamp for the commit, and REFRESH the
-output's predicted interval in nanoseconds.  The sequence counter and flag word are
-zero: this compositor has no vertical retrace to count and makes no claim about
-vsync or hardware timestamps.  The event is a destructor, so the object goes away
-after it is sent."
+output's predicted interval in nanoseconds.  The sequence counter is zero and the
+only flag this server can claim is vsync, answered by PRESENTATION-VSYNC-P; a
+headless server answers NIL and a real scanout distinguishes a synchronous flip
+from a tearing one.  The event is a destructor, so the object goes away after it
+is sent."
   (dolist (output (presentation-sync-outputs
                    (wp-presentation-feedback-surface feedback)))
     (unless (resource-destroyed-p output)
@@ -193,7 +206,10 @@ after it is sent."
                                       refresh
                                       0
                                       0
-                                      0)
+                                      (if (presentation-vsync-p
+                                           (wp-presentation-feedback-surface feedback))
+                                          1
+                                          0))
   (setf (wp-presentation-feedback-state feedback) :done)
   (destroy-resource feedback))
 

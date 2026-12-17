@@ -87,6 +87,48 @@ a difference between two frames of one scene is a renderer's own bug.")
    #:blur-step
    #:scale-colour-opacity
    #:renderer-begin-pass
+   ;; Named effects: the shader/pixel registry and the post-processing pass
+   #:effect
+   #:effect-name
+   #:effect-description
+   #:effect-glsl
+   #:effect-pixel-function
+   #:define-effect
+   #:find-effect
+   #:effect-names
+   #:clear-custom-effects
+   #:apply-effect
+   ;; Colour transformation and tone mapping
+   #:color-transform
+   #:color-transform-source
+   #:color-transform-output
+   #:color-transform-matrix
+   #:color-transform-source-mode
+   #:color-transform-output-mode
+   #:color-transform-source-gamma
+   #:color-transform-output-gamma
+   #:color-transform-source-ref
+   #:color-transform-source-max
+   #:color-transform-output-ref
+   #:color-transform-output-max
+   #:color-mode-integer
+   #:color-transform-for
+   #:color-transform-signature
+   #:transform-argb-pixel
+   #:transform-colour-pixel
+   #:transform-colour-tuple
+   #:transform-linear-colour
+   #:decode-color-transfer
+   #:encode-color-transfer
+   #:primaries-rgb-to-xyz
+   #:color-transform-matrix
+   #:primaries-color-matrix
+   #:st2084-eotf
+   #:st2084-oetf
+   #:hlg-inverse-oetf
+   #:hlg-oetf
+   #:mat3-multiply
+   #:mat3-inverse
    ;; Geometry both renderers must agree about
    #:buffer-display-size
    #:transform-matrix
@@ -181,7 +223,13 @@ a difference between two frames of one scene is a renderer's own bug.")
                 #:blur-padding
                 #:blur-step
                 #:scale-colour-opacity
+                #:apply-effect
+                #:find-effect
+                #:effect-name
+                #:effect-pixel-function
+                #:transform-argb-pixel
                 #:buffer-pixel-width
+                #:buffer-opaque-p
                 #:buffer-pixel-height
                 #:dmabuf-buffer
                 #:dmabuf-buffer-fourcc
@@ -267,6 +315,21 @@ picture is shown at.")
                 #:blur-step
                 #:scale-colour-opacity
                 #:renderer-begin-pass
+                #:apply-effect
+                #:find-effect
+                #:effect-name
+                #:effect-glsl
+                #:color-transform
+                #:color-mode-integer
+                #:color-transform-matrix
+                #:color-transform-source-mode
+                #:color-transform-output-mode
+                #:color-transform-source-gamma
+                #:color-transform-output-gamma
+                #:color-transform-source-ref
+                #:color-transform-source-max
+                #:color-transform-output-ref
+                #:color-transform-output-max
                 #:buffer-pixel-width
                 #:buffer-pixel-height
                 #:buffer-opaque-p
@@ -604,6 +667,8 @@ the host's fonts.")
                 #:surface-opaque-region
                 #:surface-buffer-scale
                 #:surface-buffer-transform
+                #:surface-image-description
+                #:color-description-srgb
                 #:surface-damage-since-frame
                 #:resource-destroyed-p)
   (:documentation
@@ -685,6 +750,9 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:draw-item-cursor-p
    #:draw-item-mesh
    #:draw-item-clip-rounded
+   #:draw-item-color-transform
+   #:draw-item-effect
+   #:draw-item-effect-progress
    ;; The content damage a client reported for this frame's item, in device pixels
    #:draw-item-damage
    ;; Nodes
@@ -738,6 +806,8 @@ Policy stays outside: this package knows nothing about seats, toplevels or focus
    #:mesh-points
    #:node-mesh
    #:node-clip-rect
+   #:node-effect
+   #:node-effect-progress
    #:buffer-drawable-p
    #:text-node
    #:make-text-node
@@ -1079,6 +1149,11 @@ card would have been given.")
    #:drm-scanout-next-buffer
    #:drm-scanout-present
    #:drm-scanout-present-next
+   #:drm-scanout-adaptive-sync-p
+   #:drm-scanout-adaptive-sync-note
+   #:drm-scanout-set-adaptive-sync
+   #:drm-scanout-async-flip-available-p
+   #:drm-vrr-property
    ;; Atomic KMS: properties, planes, and the pointer on a plane
    #:drm-device-atomic-p
    #:drm-atomic-available-p
@@ -1587,6 +1662,13 @@ the INJECT-* calls stand in for an input device.")
    #:output-global
    #:output-name
    #:output-description
+   #:output-color-description
+   #:set-output-color-description
+   #:output-adaptive-sync-p
+   #:set-output-adaptive-sync
+   #:output-adaptive-sync-hook
+   #:output-frame-tearing-p
+   #:output-vertical-retrace-p
    #:output-x
    #:output-y
    #:output-width
@@ -1843,6 +1925,9 @@ the console.")
    #:vt-recover-screen
    #:+screen-recovery-limit+
    #:vt-output-present-frame
+   #:vt-output-adaptive-sync-p
+   #:set-vt-output-adaptive-sync
+   #:vt-output-adaptive-sync-note
    #:vt-output-seat-closed-count
    #:vt-output-present
    ;; Hotplug, as a question rather than an event
@@ -2039,6 +2124,13 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:output-global
                 #:output-name
                 #:output-description
+                #:output-color-description
+                #:set-output-color-description
+                #:output-adaptive-sync-p
+                #:set-output-adaptive-sync
+                #:output-adaptive-sync-hook
+                #:output-frame-tearing-p
+                #:output-vertical-retrace-p
                 #:output-x
                 #:output-y
                 #:output-width
@@ -2329,6 +2421,13 @@ defines it.")
    #:output-global
    #:output-name
    #:output-description
+   #:output-color-description
+   #:set-output-color-description
+   #:output-adaptive-sync-p
+   #:set-output-adaptive-sync
+   #:output-adaptive-sync-hook
+   #:output-frame-tearing-p
+   #:output-vertical-retrace-p
    #:output-x
    #:output-y
    #:output-width

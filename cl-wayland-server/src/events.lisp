@@ -554,3 +554,102 @@ reaching the wire."
     ((lock-surface ext-session-lock-surface-v1) serial width height)
   (send-event lock-surface +ext-session-lock-surface-v1-configure+
               serial width height))
+
+;;; ---------------------------------------------------------------------------
+;;; Colour management
+;;;
+;;; The manager's start-up capability events, the output and feedback change
+;;; notifications, and the description events.  The protocol state machine in
+;;; COLOR-MANAGEMENT.LISP calls these; SEND-EVENT owns the dispatch and version
+;;; gating.
+;;; ---------------------------------------------------------------------------
+
+(defmethod wp-color-manager-v1.supported-intent
+    ((manager wp-color-manager-v1) render-intent)
+  (send-event manager +wp-color-manager-v1-supported-intent+ render-intent))
+
+(defmethod wp-color-manager-v1.supported-feature
+    ((manager wp-color-manager-v1) feature)
+  (send-event manager +wp-color-manager-v1-supported-feature+ feature))
+
+(defmethod wp-color-manager-v1.supported-tf-named
+    ((manager wp-color-manager-v1) tf)
+  (send-event manager +wp-color-manager-v1-supported-tf-named+ tf))
+
+(defmethod wp-color-manager-v1.supported-primaries-named
+    ((manager wp-color-manager-v1) primaries)
+  (send-event manager +wp-color-manager-v1-supported-primaries-named+ primaries))
+
+(defmethod wp-color-manager-v1.done ((manager wp-color-manager-v1))
+  (send-event manager +wp-color-manager-v1-done+))
+
+(defmethod wp-color-management-output-v1.image-description-changed
+    ((object wp-color-management-output-v1))
+  (send-event object +wp-color-management-output-v1-image-description-changed+))
+
+(defmethod wp-color-management-surface-feedback-v1.preferred-changed
+    ((object wp-color-management-surface-feedback-v1) identity)
+  (send-event object +wp-color-management-surface-feedback-v1-preferred-changed+
+              identity))
+
+(defmethod wp-color-management-surface-feedback-v1.preferred-changed2
+    ((object wp-color-management-surface-feedback-v1) identity-hi identity-lo)
+  (send-event object +wp-color-management-surface-feedback-v1-preferred-changed2+
+              identity-hi identity-lo))
+
+(defmethod wp-image-description-v1.failed ((object wp-image-description-v1)
+                                           cause message)
+  (send-event object +wp-image-description-v1-failed+ cause message))
+
+(defmethod wp-image-description-v1.ready ((object wp-image-description-v1)
+                                          identity)
+  (send-event object +wp-image-description-v1-ready+ identity))
+
+(defmethod wp-image-description-v1.ready2 ((object wp-image-description-v1)
+                                           identity-hi identity-lo)
+  (send-event object +wp-image-description-v1-ready2+ identity-hi identity-lo))
+
+(defmethod wp-image-description-info-v1.done ((object wp-image-description-info-v1))
+  (send-event object +wp-image-description-info-v1-done+))
+
+(defmethod wp-image-description-info-v1.primaries
+    ((object wp-image-description-info-v1)
+     r-x r-y g-x g-y b-x b-y w-x w-y)
+  (send-event object +wp-image-description-info-v1-primaries+
+              r-x r-y g-x g-y b-x b-y w-x w-y))
+
+(defmethod wp-image-description-info-v1.primaries-named
+    ((object wp-image-description-info-v1) primaries)
+  (send-event object +wp-image-description-info-v1-primaries-named+ primaries))
+
+(defmethod wp-image-description-info-v1.tf-power
+    ((object wp-image-description-info-v1) eexp)
+  (send-event object +wp-image-description-info-v1-tf-power+ eexp))
+
+(defmethod wp-image-description-info-v1.tf-named
+    ((object wp-image-description-info-v1) tf)
+  (send-event object +wp-image-description-info-v1-tf-named+ tf))
+
+(defmethod wp-image-description-info-v1.luminances
+    ((object wp-image-description-info-v1) min-lum max-lum reference-lum)
+  (send-event object +wp-image-description-info-v1-luminances+
+              min-lum max-lum reference-lum))
+
+(defmethod wp-image-description-info-v1.target-primaries
+    ((object wp-image-description-info-v1)
+     r-x r-y g-x g-y b-x b-y w-x w-y)
+  (send-event object +wp-image-description-info-v1-target-primaries+
+              r-x r-y g-x g-y b-x b-y w-x w-y))
+
+(defmethod wp-image-description-info-v1.target-luminance
+    ((object wp-image-description-info-v1) min-lum max-lum)
+  (send-event object +wp-image-description-info-v1-target-luminance+
+              min-lum max-lum))
+
+(defmethod wp-image-description-info-v1.target-max-cll
+    ((object wp-image-description-info-v1) max-cll)
+  (send-event object +wp-image-description-info-v1-target-max-cll+ max-cll))
+
+(defmethod wp-image-description-info-v1.target-max-fall
+    ((object wp-image-description-info-v1) max-fall)
+  (send-event object +wp-image-description-info-v1-target-max-fall+ max-fall))

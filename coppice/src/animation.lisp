@@ -74,6 +74,18 @@ another registered name.  A configuration reload clears these definitions.
     (setf (gethash key *animation-curve-registry*) curve)
     name))
 
+(defun define-effect (name &rest options)
+  "Register the shader effect called NAME and return its normalised keyword.
+
+OPTIONS are passed to CF.RENDER:DEFINE-EFFECT: :GLSL is a GLES2 fragment shader
+following the effect contract, :PIXEL is an optional CPU function of (U V PROGRESS
+WIDTH HEIGHT) returning the source UV, and :DESCRIPTION is prose.  A configuration
+reload clears effects registered this way and re-evaluates the file from the shipped
+presets.
+
+    (define-effect :glow :glsl my-shader :description custom-preset)"
+  (apply #'render:define-effect name options))
+
 (defun split-curve-parameters (text)
   "TEXT split on commas, semicolons and whitespace, as a list of trimmed strings."
   (loop for start = 0 then (1+ end)
@@ -479,6 +491,14 @@ window darken or a scratchpad backdrop appear without a fade."
       (animation-event-default kind :blur)
       nil))
 
+(defun event-effect (compositor kind)
+  "The shader effect KIND is configured with on COMPOSITOR, or NIL.
+
+`:NONE` is treated as no effect, as is an unset table, so a transition always has a
+simple question to ask before touching any scene node."
+  (let ((value (animation-event-effect (animation-event-settings compositor kind))))
+    (and value (not (eq value :none)) value)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Setters
 ;;; ---------------------------------------------------------------------------
@@ -556,10 +576,17 @@ tuning knob."
               (resolve-animation-curve value)
               (setf (animation-event-workspace-curve event) value))
              (:effect
-              ;; Effects are shader presets in umbriel; this tree has no effect
-              ;; registry, so the field is accepted for a configuration copied
-              ;; between the two compositors and has no pixels behind it.
-              (setf (animation-event-effect event) value))
+              (if (null value)
+                  (setf (animation-event-effect event) nil)
+                  (progn
+                    (unless (or (symbolp value) (stringp value))
+                      (error "~S :effect needs an effect name, not ~S" kind value))
+                    (let ((effect (render:find-effect value)))
+                      (unless effect
+                        (error "unknown effect ~S for ~S; registered effects are ~{~S~^, ~}"
+                               value kind (render:effect-names)))
+                      (setf (animation-event-effect event)
+                            (render:effect-name effect))))))
              (:stiffness
               (setf (animation-event-stiffness event)
                     (clamp-animation-tuning value 1d0 10000d0
@@ -664,7 +691,9 @@ A change applies to the next transition, not to one already in flight."
                   (not (eq (animation-event-enabled event) t))
                   (animation-event-dim event)
                   (animation-event-blur event)
-                  (animation-event-physics event))
+                  (animation-event-physics event)
+                  (animation-event-effect event)
+                  (animation-event-workspace-curve event))
           (push (list :enabled (animation-event-enabled event)
                       :duration (animation-event-duration event)
                       :curve (animation-event-curve event)
@@ -673,7 +702,8 @@ A change applies to the next transition, not to one already in flight."
                       :dim (animation-event-dim event)
                       :blur (animation-event-blur event)
                       :physics (animation-event-physics event)
-                      :workspace-curve (animation-event-workspace-curve event))
+                      :workspace-curve (animation-event-workspace-curve event)
+                      :effect (animation-event-effect event))
                 events))))
     (list :enabled (animation-settings-enabled settings)
           :duration (animation-settings-duration settings)
@@ -875,6 +905,34 @@ and returning true when finished; UPDATE and DURATION are then ignored."
 ;;; Workspace transitions
 ;;; ---------------------------------------------------------------------------
 
+;;; ---------------------------------------------------------------------------
+;;; Applying a named effect to a group of nodes
+;;; ---------------------------------------------------------------------------
+
+(defun capture-node-effects (nodes)
+  "NODES as a list of (NODE EFFECT PROGRESS) records, for a later restore."
+  (loop for node in nodes
+        when node
+          collect (list node (scene:node-effect node)
+                            (scene:node-effect-progress node))))
+
+(defun restore-node-effects (states)
+  "Put every node in STATES back to the effect and progress it was captured with."
+  (dolist (state states)
+    (destructuring-bind (node effect progress) state
+      (when node
+        (setf (scene:node-effect node) effect
+              (scene:node-effect-progress node) progress)))))
+
+(defun set-nodes-effect (nodes effect progress)
+  "Apply EFFECT at PROGRESS 0..1 to NODES, doing nothing when EFFECT is NIL."
+  (when (and effect (not (eq effect :none)))
+    (let ((progress (max 0d0 (min 1d0 (float progress 1d0)))))
+      (dolist (node nodes)
+        (when node
+          (setf (scene:node-effect node) effect
+                (scene:node-effect-progress node) progress))))))
+
 (defun workspace-scene-nodes (workspace)
   "The scene nodes that draw WORKSPACE: its clients and every frame's chrome.
 
@@ -943,6 +1001,9 @@ whose timing is not active does nothing."
       (let* ((old-nodes (and old (workspace-scene-nodes old)))
              (new-nodes (workspace-scene-nodes new))
              (style (event-style compositor :workspaces))
+             (effect (event-effect compositor :workspaces))
+             (old-effects (capture-node-effects old-nodes))
+             (new-effects (capture-node-effects new-nodes))
              (slide-p (eq style :slide))
              (reveal-p (eq style :reveal))
              (offset (if slide-p
@@ -970,6 +1031,9 @@ whose timing is not active does nothing."
            :duration duration
            :curve curve
            :update (lambda (progress)
+                     (let ((effect-progress (max 0d0 (- 1d0 (min 1d0 (max 0d0 progress))))))
+                       (set-nodes-effect old-nodes effect effect-progress)
+                       (set-nodes-effect new-nodes effect effect-progress))
                      (cond
                        (slide-p
                         (progn
@@ -1007,6 +1071,8 @@ whose timing is not active does nothing."
                      (dolist (node new-nodes)
                        (setf (scene:node-opacity node) 1d0
                              (scene:node-clip-rect node) nil))
+                     (restore-node-effects old-effects)
+                     (restore-node-effects new-effects)
                      (setf (compositor-transition-groups compositor)
                            (remove old (compositor-transition-groups compositor)
                                    :test #'eq))
@@ -1039,4 +1105,6 @@ whose timing is not active does nothing."
       (documentation 'animation-event-physics 'function)
       "Whether dragging a floating window uses the elastic-sheet simulation."
       (documentation 'animation-event-workspace-curve 'function)
-      "The curve the overview's filmstrip movement uses, or NIL to inherit.")
+      "The curve the overview's filmstrip movement uses, or NIL to inherit."
+      (documentation 'animation-event-effect 'function)
+      "The named effect the transition draws its picture through, or NIL.")

@@ -1137,7 +1137,8 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `pointer-constraints`, `relative-pointer` | 7 | games |
 | `tablet`, `pointer-gestures` | 7 | |
 | `text-input`, `input-method` | 7 | IME |
-| `tearing-control`, `wp-color-management` | 7 | |
+| `tearing-control` | 7 | v1 landed (D260), per-surface vsync/async hint; async flips and VRR `VRR_ENABLED` programming in `cf.backend.drm`/`vt`, `configure-output :adaptive-sync` |
+| `wp-color-management` | 7 | v3 landed (D259), parametric + Windows presets, output metadata and tone mapping; DRM HDR blob signalling open |
 | `wlr-virtual-pointer`, `virtual-keyboard` | 7 | testing/automation |
 | `input-capture`, `drm-lease` | 7 | screen share, VR |
 | `xwayland-shell` | 7 | only if D12 is revisited |
