@@ -227,6 +227,16 @@
 (cffi:defcfun ("libinput_event_pointer_get_dy" %pointer-get-dy) :double
   (event :pointer))
 
+;; The pointer's motion before acceleration and other device transformations, for
+;; wp_relative_pointer_v1.relative_motion's unaccelerated deltas (D267).
+(cffi:defcfun ("libinput_event_pointer_get_dx_unaccelerated"
+               %pointer-get-dx-unaccelerated) :double
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_pointer_get_dy_unaccelerated"
+               %pointer-get-dy-unaccelerated) :double
+  (event :pointer))
+
 (cffi:defcfun ("libinput_event_pointer_get_absolute_x_transformed"
                %pointer-get-absolute-x) :double
   (event :pointer) (width :uint32))
@@ -331,6 +341,11 @@ test can build these without a device, a descriptor or a library."
   (key-state nil)
   (dx 0d0 :type double-float)
   (dy 0d0 :type double-float)
+  ;; The same motion before acceleration, which is what relative_motion's
+  ;; unaccelerated pair carries; equal to DX and DY where the device does not
+  ;; accelerate.
+  (dx-unaccel 0d0 :type double-float)
+  (dy-unaccel 0d0 :type double-float)
   (absolute-x 0d0 :type double-float)
   (absolute-y 0d0 :type double-float)
   (button 0 :type integer)
@@ -798,16 +813,22 @@ kind only counts as ignored."
        (multiple-value-bind (x y) (accumulate-pointer driver
                                                       (raw-event-dx raw)
                                                       (raw-event-dy raw))
+         ;; The deltas travel beside the position so a compositor can pass the
+         ;; unclipped motion to wp_relative_pointer_v1 and the constrained path
+         ;; (D266, D267).
          (deliver driver :motion (list :x x :y y
                                        :dx (raw-event-dx raw)
-                                       :dy (raw-event-dy raw)))))
+                                       :dy (raw-event-dy raw)
+                                       :dx-unaccel (raw-event-dx-unaccel raw)
+                                       :dy-unaccel (raw-event-dy-unaccel raw)))))
       (:motion-absolute
        (incf (input-driver-motion-count driver))
        (let ((x (clamp-coordinate (raw-event-absolute-x raw) (input-driver-width driver)))
              (y (clamp-coordinate (raw-event-absolute-y raw) (input-driver-height driver))))
          (setf (input-driver-pointer-x driver) x
                (input-driver-pointer-y driver) y)
-         (deliver driver :motion (list :x x :y y :dx 0d0 :dy 0d0))))
+         (deliver driver :motion (list :x x :y y :dx 0d0 :dy 0d0
+                                       :dx-unaccel 0d0 :dy-unaccel 0d0))))
       (:button
        (incf (input-driver-button-count driver))
        (deliver driver :button (list :button (button-name (raw-event-button raw))
@@ -852,7 +873,9 @@ not later: libinput owns the event until it is destroyed."
                  (raw-event-key-state raw) (key-state-keyword (%keyboard-get-key-state event))))
           (:motion
            (setf (raw-event-dx raw) (%pointer-get-dx event)
-                 (raw-event-dy raw) (%pointer-get-dy event)))
+                 (raw-event-dy raw) (%pointer-get-dy event)
+                 (raw-event-dx-unaccel raw) (%pointer-get-dx-unaccelerated event)
+                 (raw-event-dy-unaccel raw) (%pointer-get-dy-unaccelerated event)))
           (:motion-absolute
            (setf (raw-event-absolute-x raw)
                  (%pointer-get-absolute-x event (max 1 (input-driver-width driver)))
@@ -1131,7 +1154,10 @@ before the focused client."
       (case kind
         (:key (cf:inject-key compositor (field :name) (field :state)
                             :code (field :code)))
-        (:motion (cf:inject-pointer-motion compositor (field :x) (field :y)))
+        (:motion (cf:inject-pointer-motion compositor (field :x) (field :y)
+                                            :dx (field :dx) :dy (field :dy)
+                                            :dx-unaccel (field :dx-unaccel)
+                                            :dy-unaccel (field :dy-unaccel)))
         (:button (cf:inject-pointer-button compositor (field :button) (field :state)))
         (:axis (cf:inject-pointer-axis compositor (field :axis) (field :value)
                                     :source (field :source)))

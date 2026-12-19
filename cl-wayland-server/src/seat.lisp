@@ -318,7 +318,15 @@ the client that owns the new surface hear enter.  Returns the serial used."
           (wl-pointer.enter pointer serial surface x y)
           (wl-pointer.frame pointer)
           (setf (pointer-enter-serial pointer) serial
-                (pointer-surface pointer) surface))))
+                (pointer-surface pointer) surface)))
+      ;; Pointer constraints are evaluated after the enter and leave events: a
+      ;; client that hears locked or confined must already have heard enter on
+      ;; the surface the pointer focuses (the protocol's guarantee), and a lock
+      ;; whose surface lost focus ends before anyone is told about the new one.
+      (when old
+        (pointer-constraint-focus-changed seat old nil x y))
+      (when surface
+        (pointer-constraint-focus-changed seat surface t x y)))
     serial))
 
 ;;; ---------------------------------------------------------------------------
@@ -385,16 +393,35 @@ later enter carries an array that agrees with what was sent."
 
 X and Y are surface-local coordinates and are recorded on the seat.  TIME
 defaults to SEAT-TIME.  Returns true when the seat has a pointer focus, and NIL
-when it has none."
+when it has none.
+
+An active pointer constraint changes what the focused client is told.  A locked
+pointer emits no wl_pointer.motion at all and its recorded position stays where
+the lock froze it; button and axis events are unaffected, and relative motion is
+the backend's to send (RELATIVE-POINTER.LISP).  A confined pointer has (X, Y)
+clamped into its region before the motion goes out, so the client's cursor stops
+at the edge instead of leaving it.  With no active constraint, or after the
+motion, the surface's constraints are re-evaluated at the new position: moving
+into a constraint's region is what activates a constraint that was only
+requested."
   (let ((surface (seat-pointer-focus seat)))
     (unless surface
       (return-from send-pointer-motion nil))
+    (let ((constraint (active-pointer-constraint seat surface)))
+      (when (and constraint (eq :lock (pointer-constraint-kind constraint)))
+        ;; The lock is the protocol's "no motion events" state: the pointer's
+        ;; position is frozen where the lock activated.
+        (return-from send-pointer-motion t))
+      (when (and constraint (eq :confine (pointer-constraint-kind constraint)))
+        (multiple-value-setq (x y) (pointer-constraint-clamp-point constraint x y))))
     (setf (seat-pointer-x seat) x
           (seat-pointer-y seat) y)
     (dolist (pointer (seat-pointer-for-client seat (resource-client surface)))
       (when (eq surface (pointer-surface pointer))
         (wl-pointer.motion pointer time x y)
         (wl-pointer.frame pointer)))
+    (when (surface-pointer-constraints surface)
+      (update-pointer-constraints seat surface x y))
     t))
 
 (defun send-pointer-button (seat button state &key (time (seat-time)))
@@ -671,7 +698,11 @@ is cleared."
   (setf (pointer-cursor-shape-devices pointer) nil
         (pointer-surface pointer) nil
         (pointer-cursor-surface pointer) nil
-        (pointer-cursor-shape pointer) nil))
+        (pointer-cursor-shape pointer) nil)
+  ;; Constraints and relative pointers made for this pointer have nothing left
+  ;; to constrain or describe; they become inert but stay destroyable.
+  (forget-pointer-pointer-constraints pointer)
+  (forget-pointer-relative-pointers pointer))
 
 ;;; ---------------------------------------------------------------------------
 ;;; wl_keyboard

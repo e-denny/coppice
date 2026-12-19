@@ -78,6 +78,18 @@ belongs to it.  The default returns NIL.")
     (declare (ignore surface))
     nil))
 
+(defgeneric surface-pointer-constraint-commit (surface)
+  (:documentation
+   "Apply SURFACE's pending pointer-constraint state and re-check its constraints.
+
+Called from wl_surface.commit after the surface's input region is current and
+before SURFACE-COMMITTED: a pending lock/confine region or cursor position hint
+becomes current, and a constraint whose region now excludes the pointer
+deactivates.  The default returns NIL.")
+  (:method (surface)
+    (declare (ignore surface))
+    nil))
+
 (defgeneric surface-sync-check-commit (surface)
   (:documentation
    "Check SURFACE's pending explicit-sync points against its commit.
@@ -680,6 +692,7 @@ SURFACE."
     (surface-viewport-commit surface)
     (surface-color-commit surface)
     (surface-tearing-commit surface)
+    (surface-pointer-constraint-commit surface)
     (surface-commit-noted surface)
     ;; Nested sub-surfaces are part of the same commit: a grandchild that was
     ;; cached because its parent is synchronized becomes current here too.

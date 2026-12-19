@@ -653,3 +653,29 @@ reaching the wire."
 (defmethod wp-image-description-info-v1.target-max-fall
     ((object wp-image-description-info-v1) max-fall)
   (send-event object +wp-image-description-info-v1-target-max-fall+ max-fall))
+
+;;; ---------------------------------------------------------------------------
+;;; Pointer constraints and relative pointer
+;;;
+;;; The activation and deactivation events of a lock or confinement, and the
+;;; relative motion a relative pointer receives.  POINTER-CONSTRAINTS.LISP and
+;;; RELATIVE-POINTER.LISP call these; SEND-EVENT owns the dispatch and version
+;;; gating.
+;;; ---------------------------------------------------------------------------
+
+(defmethod zwp-locked-pointer-v1.locked ((object zwp-locked-pointer-v1))
+  (send-event object +zwp-locked-pointer-v1-locked+))
+
+(defmethod zwp-locked-pointer-v1.unlocked ((object zwp-locked-pointer-v1))
+  (send-event object +zwp-locked-pointer-v1-unlocked+))
+
+(defmethod zwp-confined-pointer-v1.confined ((object zwp-confined-pointer-v1))
+  (send-event object +zwp-confined-pointer-v1-confined+))
+
+(defmethod zwp-confined-pointer-v1.unconfined ((object zwp-confined-pointer-v1))
+  (send-event object +zwp-confined-pointer-v1-unconfined+))
+
+(defmethod zwp-relative-pointer-v1.relative-motion
+    ((object zwp-relative-pointer-v1) utime-hi utime-lo dx dy dx-unaccel dy-unaccel)
+  (send-event object +zwp-relative-pointer-v1-relative-motion+
+              utime-hi utime-lo dx dy dx-unaccel dy-unaccel))

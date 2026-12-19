@@ -41,6 +41,11 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                (:file "src/color-management")
                (:file "src/tearing-control")
                (:file "src/sync-drm")
+               ;; A lock or confinement over the seat's pointer focus and position,
+               ;; and relative motion sharing the pointer's focus.  Before SEAT,
+               ;; whose focus and motion paths call in to them.
+               (:file "src/pointer-constraints")
+               (:file "src/relative-pointer")
                (:file "src/seat")
                (:file "src/primary-selection")
                (:file "src/events")

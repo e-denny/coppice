@@ -586,6 +586,32 @@ transitions and error replies the protocol requires.")
                 #:+wp-linux-drm-syncobj-surface-v1-error-no-acquire-point+
                 #:+wp-linux-drm-syncobj-surface-v1-error-no-release-point+
                 #:+wp-linux-drm-syncobj-surface-v1-error-conflicting-points+)
+  ;; Pointer constraints: lock and confine one pointer to its surface's region.
+  ;; The state machine lives in POINTER-CONSTRAINTS.LISP.
+  (:import-from #:pointer-constraints-unstable-v1
+                #:zwp-pointer-constraints-v1.destroy
+                #:zwp-pointer-constraints-v1.lock-pointer
+                #:zwp-pointer-constraints-v1.confine-pointer
+                #:zwp-locked-pointer-v1.destroy
+                #:zwp-locked-pointer-v1.set-cursor-position-hint
+                #:zwp-locked-pointer-v1.set-region
+                #:zwp-confined-pointer-v1.destroy
+                #:zwp-confined-pointer-v1.set-region
+                #:+zwp-pointer-constraints-v1-error-already-constrained+
+                #:+zwp-pointer-constraints-v1-lifetime-oneshot+
+                #:+zwp-pointer-constraints-v1-lifetime-persistent+
+                #:+zwp-locked-pointer-v1-locked+
+                #:+zwp-locked-pointer-v1-unlocked+
+                #:+zwp-confined-pointer-v1-confined+
+                #:+zwp-confined-pointer-v1-unconfined+)
+  ;; Relative pointer: deltas for a wl_pointer's client, sharing its focus.  The
+  ;; state machine lives in RELATIVE-POINTER.LISP.
+  (:import-from #:relative-pointer-unstable-v1
+                #:zwp-relative-pointer-manager-v1.destroy
+                #:zwp-relative-pointer-manager-v1.get-relative-pointer
+                #:zwp-relative-pointer-v1.destroy
+                #:zwp-relative-pointer-v1.relative-motion
+                #:+zwp-relative-pointer-v1-relative-motion+)
   ;; Idle inhibition.  Its objects are in OBJECTS.LISP and the state machine in
   ;; IDLE-INHIBIT.LISP; the policy that would use it belongs to the compositor.
   (:import-from #:idle-inhibit-unstable-v1
@@ -1646,6 +1672,50 @@ transitions and error replies the protocol requires.")
    #:forget-surface-syncobj
    #:+drm-syncobj-version+
    #:+syncobj-wait-timeout-ms+
+   ;; Pointer constraints: the manager, the lock and confine objects, the
+   ;; surface state they share, and the region questions the pointer path asks.
+   #:zwp-pointer-constraints-v1
+   #:zwp-locked-pointer-v1
+   #:zwp-confined-pointer-v1
+   #:zwp-pointer-constraints-v1-constraints
+   #:pointer-constraint-manager
+   #:pointer-constraint-surface
+   #:pointer-constraint-pointer
+   #:pointer-constraint-seat
+   #:pointer-constraint-lifetime
+   #:pointer-constraint-active-p
+   #:pointer-constraint-spent-p
+   #:pointer-constraint-region
+   #:pointer-constraint-pending-region
+   #:pointer-constraint-pending-region-p
+   #:zwp-locked-pointer-v1-cursor-position-hint
+   #:zwp-locked-pointer-v1-pending-cursor-position-hint
+   #:zwp-locked-pointer-v1-cursor-position-hint-pending-p
+   #:surface-pointer-constraints
+   #:pointer-constraints
+   #:add-pointer-constraints-global
+   #:pointer-constraint-kind
+   #:pointer-constraint-effective-region
+   #:pointer-constraint-contains-p
+   #:pointer-constraint-clamp-point
+   #:active-pointer-constraint
+   #:update-pointer-constraints
+   #:surface-pointer-constraint-commit
+   #:forget-surface-pointer-constraints
+   #:forget-pointer-pointer-constraints
+   #:+pointer-constraints-version+
+   ;; Relative pointer: the manager, its objects, and the motion seam.
+   #:zwp-relative-pointer-manager-v1
+   #:zwp-relative-pointer-v1
+   #:zwp-relative-pointer-manager-v1-objects
+   #:zwp-relative-pointer-v1-manager
+   #:zwp-relative-pointer-v1-pointer
+   #:pointer-relative-pointers
+   #:add-relative-pointer-manager-global
+   #:send-relative-motion
+   #:relative-pointer-time
+   #:forget-pointer-relative-pointers
+   #:+relative-pointer-version+
    ;; Globals: what the compositor offers, and the bind that hands it out.
    #:global
    #:global-name

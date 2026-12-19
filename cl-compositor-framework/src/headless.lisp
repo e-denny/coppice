@@ -335,6 +335,13 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; copy that can disagree.  The seat's pointer position is surface-local, which is a
    ;; different number by design.
    (cursor-visible-p :initform t :accessor compositor-cursor-visible-p)
+   ;; The last device position the pointer motion seam was told, in output space.  A
+   ;; locked pointer does not move the cursor node, but relative motion still reports
+   ;; the device's own deltas, so the previous position is remembered here rather than
+   ;; read from the frozen node; when a backend passes explicit deltas (libinput) they
+   ;; are used instead and this is only the fallback for absolute injectors.
+   (pointer-device-x :initform 0 :accessor compositor-pointer-device-x)
+   (pointer-device-y :initform 0 :accessor compositor-pointer-device-y)
    ;; A backend function that draws the pointer itself, such as a DRM cursor plane, or
    ;; NIL when the scene draws it.  Installed and removed by the backend that owns the
    ;; plane; one slot rather than a flag plus a hook, because "the pointer is on a
@@ -1013,6 +1020,12 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; presentation, and the renderer/backend honours it when the surface's frame
     ;; fills the output and the card allows an async flip.
     (srv:add-tearing-control-manager-global display)
+    ;; Pointer constraints: a client locks its pointer or confines it to a region of
+    ;; one of its surfaces, and the state machine is the server's.  The framework's
+    ;; pointer path freezes or clamps the scene cursor; relative motion shares the
+    ;; pointer's focus and carries the device's own deltas (D266, D267).
+    (srv:add-pointer-constraints-global display)
+    (srv:add-relative-pointer-manager-global display)
     ;; Named cursor shapes: a client names a CSS cursor and this compositor draws its
     ;; own picture for it.  The state machine is the server's; the art is
     ;; CURSOR-SHAPE.LISP.
@@ -2510,7 +2523,53 @@ the cursor node keeps the coordinates the device reported.  Returns the clamped 
     (values (max 0 (min x (max 0 (1- right))))
             (max 0 (min y (max 0 (1- bottom)))))))
 
-(defun inject-pointer-motion (compositor x y)
+(defun node-scene-transform (node)
+  "NODE's local (0, 0) in output space and the scale mapping local to output.
+
+Returns four values: the origin X and Y in output/scene layout coordinates, then
+the cumulative scale factors X and Y.  The walk applies the same arithmetic
+COLLECT-DRAW-ITEMS uses for drawing and SCENE-HIT-TEST uses in reverse, so a
+point moved with these numbers lands where the hit test expects it."
+  (let ((chain '())
+        (ox 0.0) (oy 0.0) (sx 1.0) (sy 1.0))
+    (loop for current = node then (scene:node-parent current)
+          while current
+          do (push current chain))
+    (dolist (ancestor chain)
+      (let ((nsx (if (plusp (scene:node-scale-x ancestor))
+                     (scene:node-scale-x ancestor) 1.0))
+            (nsy (if (plusp (scene:node-scale-y ancestor))
+                     (scene:node-scale-y ancestor) 1.0)))
+        (setf ox (+ ox (* sx (scene:node-x ancestor)))
+              oy (+ oy (* sy (scene:node-y ancestor)))
+              sx (* sx nsx)
+              sy (* sy nsy))))
+    (values ox oy sx sy)))
+
+(defun clamp-pointer-to-constraint (compositor constraint x y)
+  "Clamp the output-space point (X, Y) into CONSTRAINT's region; two values.
+
+The seated pointer's position on the constrained surface is computed from the
+device position through the surface's scene node, clamped in surface-local
+coordinates (the units the protocol's region is in), and mapped back to output
+space.  Returns the clamped output-space X and Y; the surface's layout size is
+passed for a constraint whose region is the whole surface."
+  (let* ((seat (compositor-seat compositor))
+         (focus (srv:seat-pointer-focus seat))
+         (node (and focus (surface-scene-node focus))))
+    (if (null node)
+        (values x y)
+        (multiple-value-bind (ox oy sx sy) (node-scene-transform node)
+          (let* ((local-x (if (plusp sx) (/ (- x ox) sx) (- x ox)))
+                 (local-y (if (plusp sy) (/ (- y oy) sy) (- y oy))))
+            (multiple-value-bind (cx cy)
+                (srv:pointer-constraint-clamp-point
+                 constraint local-x local-y
+                 :width (scene:node-width node)
+                 :height (scene:node-height node))
+              (values (+ ox (* sx cx)) (+ oy (* sy cy)))))))))
+
+(defun inject-pointer-motion (compositor x y &key dx dy dx-unaccel dy-unaccel)
   "Move the pointer to (X, Y) in output space and let the scene decide who hears it.
 
 While a grab holds the pointer the grab decides: a client is not sent motion events
@@ -2519,14 +2578,49 @@ rather than ending it (CLAMP-POINTER): the device still belongs to this composit
 a drag whose pointer is past one edge keeps tracking the other.  What ends a grab is
 the backend saying the pointer is gone -- INJECT-POINTER-LEAVE, which is what a nested
 session learns when its parent takes the pointer away, and the one case where nothing
-can continue."
+can continue.
+
+DX, DY and the unaccelerated pair are the device's own deltas when a backend has them
+(libinput does); NIL means compute them from the previous device position, which is
+what an absolute injector -- a test, a nested session's parent motion -- can honestly
+report.  They travel to the focused client's wp_relative_pointer_v1 objects once the
+new focus is known, so a relative pointer always shares the focus its wl_pointer has
+now.
+
+An active pointer constraint changes the motion.  A locked pointer leaves the cursor
+node where it is -- the scene's pointer is frozen, so hit testing and drawing agree --
+and still reports the device's deltas to relative pointers.  A confined pointer has
+the requested position clamped into the constraint's region and the cursor node moved
+there, so the pointer stops at the region's edge rather than leaving the surface."
   (note-input-activity compositor)
-  (scene:set-node-position (scene:scene-cursor (compositor-scene compositor)) x y)
-  (let ((grab (compositor-grab compositor)))
-    (if (null grab)
-        (update-pointer compositor)
-        (multiple-value-bind (grab-x grab-y) (clamp-pointer compositor x y)
-          (grab:grab-motion grab grab-x grab-y))))
+  (let* ((seat (compositor-seat compositor))
+         (last-x (compositor-pointer-device-x compositor))
+         (last-y (compositor-pointer-device-y compositor))
+         (raw-dx (if (numberp dx) dx (- x last-x)))
+         (raw-dy (if (numberp dy) dy (- y last-y)))
+         (raw-dx-unaccel (if (numberp dx-unaccel) dx-unaccel raw-dx))
+         (raw-dy-unaccel (if (numberp dy-unaccel) dy-unaccel raw-dy))
+         (grab (compositor-grab compositor))
+         (focus (srv:seat-pointer-focus seat))
+         (constraint (and (null grab) focus
+                          (srv:active-pointer-constraint seat focus))))
+    (setf (compositor-pointer-device-x compositor) x
+          (compositor-pointer-device-y compositor) y)
+    (cond
+      (grab
+       (scene:set-node-position (scene:scene-cursor (compositor-scene compositor)) x y)
+       (multiple-value-bind (grab-x grab-y) (clamp-pointer compositor x y)
+         (grab:grab-motion grab grab-x grab-y)))
+      ((and constraint (eq :lock (srv:pointer-constraint-kind constraint)))
+       ;; The lock freezes the pointer: no wl_pointer.motion and no cursor move;
+       ;; the client still hears the device's relative motion.
+       (srv:send-relative-motion seat raw-dx raw-dy raw-dx-unaccel raw-dy-unaccel))
+      (t
+       (when (and constraint (eq :confine (srv:pointer-constraint-kind constraint)))
+         (multiple-value-setq (x y) (clamp-pointer-to-constraint compositor constraint x y)))
+       (scene:set-node-position (scene:scene-cursor (compositor-scene compositor)) x y)
+       (update-pointer compositor)
+       (srv:send-relative-motion seat raw-dx raw-dy raw-dx-unaccel raw-dy-unaccel))))
   ;; The pointer moved, so ask for a frame -- always, even when a plane will draw the
   ;; pointer and the frame ends up painting nothing.  That is the point: the plane is
   ;; asked once, at the end of the cycle, with the position the burst of motions ended

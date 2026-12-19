@@ -63,6 +63,7 @@
     wayland.test.output-protocols
     wayland.test.color-management
     wayland.test.tearing-control
+    wayland.test.pointer-constraints
     wayland.test.syncobj
     wayland.test.viewporter
     wayland.test.subsurface

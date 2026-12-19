@@ -16456,3 +16456,135 @@ an older evidence line that quoted a command's output now says `rattoon` where t
 of the day printed the old name, and D89's own table for the `cl-` prefix rename reads
 `cl-rattoon` -> `rattoon`; this entry is the record of what the name was before.  The
 screenshots under `~/.cache/cl-coppice/` (the pre-D89 name) stay where they are.
+
+## D266 — Pointer constraints: lock or confine a pointer over the seat's focus and position
+
+**Date:** 2026-12-19
+**Status:** accepted and tested: 48 suites, 1462 tests, 0 failed. Not yet exercised with a
+real game or 3D client.
+**Slice:** phase 7, pointer constraints (`pointer-constraints-unstable-v1`)
+
+**Context.**  `pointer-constraints-unstable-v1.xml` was vendored under
+`protocols/wayland-protocols/unstable/pointer-constraints/` but not compiled, the server
+had no `zwp_pointer_constraints_v1` or its lock and confine objects, and the framework's
+pointer path had one absolute position with no way for a client to freeze it or keep it
+inside a region.  A game could not capture the pointer and a 3D view could not confine it
+to its window.
+
+**The decision.**
+1. **The protocol state machine lives in the server.**
+   `cl-wayland-protocols` compiles `pointer-constraints-unstable-v1`.  A new
+   `cl-wayland-server/src/pointer-constraints.lisp` implements
+   `zwp_pointer_constraints_v1` version 1, `zwp_locked_pointer_v1` and
+   `zwp_confined_pointer_v1`: the manager makes one object per request, a surface may have
+   at most one constraint per seat (`already_constrained` is error 1 on the manager), the
+   initial region and the double-buffered `set_region` are snapshotted at request time and
+   intersected with the surface's committed input region, the lifetime is oneshot
+   (spent by its first deactivation) or persistent, and the locked pointer's cursor
+   position hint is double-buffered.  `set_region` and the hint become current in
+   `surface-pointer-constraint-commit`, a new commit hook called after the input region
+   is current.  Destroying the constraint releases the pointer (no event on the destroyed
+   id), a destroyed surface or pointer leaves the object inert but destroyable, and a
+   destroyed manager leaves its constraints working.
+2. **The seat evaluates constraints at focus, motion and commit.**  `set-pointer-focus`
+   deactivates the old surface's active constraint after the wl_pointer leave and checks
+   the new surface after enter; `send-pointer-motion` suppresses `wl_pointer.motion` and
+   freezes the seat's position for a locked pointer, clamps the position into the region
+   for a confined one, and then re-evaluates the surface's constraints so moving into a
+   region activates a pending constraint.  The events are the protocol's:
+   `locked`/`unlocked` and `confined`/`unconfined`.  A region that no longer contains the
+   pointer after a commit deactivates the constraint (the spec lets a compositor do this
+   instead of warping).  `active-pointer-constraint`,
+   `pointer-constraint-effective-region`, `pointer-constraint-contains-p` and
+   `pointer-constraint-clamp-point` are the questions the framework asks.
+3. **The framework freezes or clamps the scene cursor.**  `make-headless-compositor`
+   advertises the pointer-constraints global.  In
+   `cl-compositor-framework/src/headless.lisp`, `inject-pointer-motion` checks the active
+   constraint on the focused surface: under a lock it does not move the scene cursor node
+   (hit testing and drawing keep agreeing) and emits only relative motion; under a
+   confinement it clamps the requested position into the region in surface-local
+   coordinates (through the surface node's scene transform) before moving the cursor node,
+   so the pointer stops at the region's edge.  While a compositor grab holds the pointer,
+   grabs still decide and no constraint applies.
+4. **Tests and docs record the contract.**  `tests/unit/pointer-constraints.lisp` adds a
+   suite of 34 tests: the globals, object creation and wrong-type refusals, the
+   `already_constrained` rule, activation on focus and motion, locking and clamping,
+   oneshot and persistent deactivation, double-buffered region and cursor hint, the region
+   intersection with the input region, inert objects on surface/pointer/manager
+   destruction, and the framework's cursor freeze and clamp.
+
+**Consequences.**  A client can lock its pointer (no `wl_pointer.motion`, position
+frozen, buttons and axis unaffected, relative motion still delivered) or confine it to a
+region of its surface (the cursor clamps at the edge), and the constraint ends when the
+pointer leaves or the region moves off it.  `docs/framework.md`, `docs/roadmap.md` and
+`PLAN.md` describe the resulting behaviour.  Known limits: the cursor position hint is
+recorded but no compositor warps the pointer to it on unlock; an active confinement whose
+region stops containing the pointer deactivates rather than warping into the new region;
+and a constraint is not considered while a compositor grab owns the pointer.  The
+protocol is driven by the headless compositor's injected motion, not by a real game.
+
+**Evidence.**  `wayland.test.pointer-constraints` adds 34 tests (30 protocol-level, four
+driving `cf:inject-pointer-motion`), and the full suite reports 48 suites, 1462 tests,
+0 failed, 0 skipped.  `./scripts/purity-check.sh` reports `purity: ok` and
+`./scripts/check-loads.sh` prints `loaded rattoon` with
+`purity: no libwayland or libwlroots in the image`.
+
+## D267 — Relative pointer: device deltas for the focused wl_pointer's client
+
+**Date:** 2026-12-19
+**Status:** accepted and tested: 48 suites, 1462 tests, 0 failed. Not yet exercised with a
+real relative-motion client.
+**Slice:** phase 7, relative pointer (`relative-pointer-unstable-v1`)
+
+**Context.**  `relative-pointer-unstable-v1.xml` was vendored next to
+pointer-constraints but not compiled.  A locked pointer emits no `wl_pointer.motion`, and
+a client capturing or tracking raw motion has no way to hear the device's deltas; the
+server's motion seam only knew absolute surface-local positions, and libinput did not
+wrap `libinput_event_pointer_get_dx_unaccelerated`/`_dy_unaccelerated`.
+
+**The decision.**
+1. **The protocol state machine and the send seam live in the server.**
+   `cl-wayland-protocols` compiles `relative-pointer-unstable-v1`.  A new
+   `cl-wayland-server/src/relative-pointer.lisp` implements
+   `zwp_relative_pointer_manager_v1` version 1 and `zwp_relative_pointer_v1`:
+   `get_relative_pointer` validates that it was handed a wl_pointer of the same
+   connection, each pointer keeps the list of objects made for it, destroying an object
+   or manager follows the same inert-or-survives rules as the other protocol objects, and
+   `send-relative-motion` is the seam a backend or compositor calls with the accelerated
+   and unaccelerated deltas.  An event goes only to relative pointers whose own pointer
+   has the seat's pointer focus, with a 64-bit microsecond monotonic timestamp split into
+   `utime_hi`/`utime_lo`; `relative_motion` is the one event.
+2. **The framework computes and passes the device's own deltas.**
+   `cl-compositor-framework/src/libinput.lisp` wraps
+   `libinput_event_pointer_get_dx_unaccelerated`/`_dy_unaccelerated`, carries them on the
+   raw event and in the sink's `:motion` payload beside `:dx`/`:dy`.
+   `cf:inject-pointer-motion` takes optional `:dx`, `:dy`, `:dx-unaccel` and `:dy-unaccel`:
+   a backend with real deltas passes them, and an absolute injector (a test, a nested
+   session's parent motion) gets the difference from the last device position, with the
+   unaccelerated pair equal to it.  The deltas are sent to `srv:send-relative-motion`
+   after the focus change with the values the device reported, before any screen-edge or
+   constraint clamp, so a confined or locked pointer still reports the unclipped motion;
+   an active lock freezes the cursor node but still sends relative motion.
+3. **Tests and docs record the contract.**  `tests/unit/pointer-constraints.lisp` includes
+   eight relative-pointer tests (the manager and object, wrong-object refusal, the event's
+   timestamp and deltas including a fractional fixed value, focus gating, one client's
+   relative pointer not hearing another's motion, and destruction of the object, pointer
+   and manager) and two framework tests for the unclipped deltas under a lock and a
+   confinement; `tests/unit/libinput.lisp` adds one test that a raw motion event carries
+   its unaccelerated pair to the sink.
+
+**Consequences.**  A client binding `zwp_relative_pointer_manager_v1` hears
+`relative_motion` whenever its wl_pointer has focus, including while the pointer is
+locked, with the device's accelerated and unaccelerated deltas and a microsecond
+timestamp; other clients hear nothing.  `docs/framework.md`, `docs/roadmap.md` and
+`PLAN.md` describe the behaviour.  Known limits: for a nested session or injected motion
+the unaccelerated pair equals the delta (there is no acceleration stage to undo); no
+relative motion is emitted while a compositor grab or a data drag owns the pointer,
+because wl_pointer has no focus there; and the protocol's other half, an EGL-native
+motion path or input-capture protocol, is a separate phase 7 item.
+
+**Evidence.**  `wayland.test.pointer-constraints` adds eight relative-pointer tests and
+two framework tests, `wayland.test.libinput` adds one; the full suite reports 48 suites,
+1462 tests, 0 failed, 0 skipped.  `./scripts/purity-check.sh` reports `purity: ok` and
+`./scripts/check-loads.sh` prints `loaded rattoon` with
+`purity: no libwayland or libwlroots in the image`.

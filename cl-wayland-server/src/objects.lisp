@@ -425,7 +425,12 @@ output can change while a client is bound to it."))
    (pending-sync-acquire :initform nil :accessor surface-pending-sync-acquire)
    (pending-sync-release :initform nil :accessor surface-pending-sync-release)
    (sync-acquire-point :initform nil :accessor surface-sync-acquire-point)
-   (sync-release-point :initform nil :accessor surface-sync-release-point))
+   (sync-release-point :initform nil :accessor surface-sync-release-point)
+   ;; Pointer constraints (zwp_pointer_constraints_v1): the live lock and confine
+   ;; objects requested on this surface, at most one per seat.  Each object's
+   ;; region and cursor position hint are double-buffered here and applied by
+   ;; SURFACE-POINTER-CONSTRAINT-COMMIT.
+   (pointer-constraints :initform nil :accessor surface-pointer-constraints))
   (:documentation
    "wl_surface: the pending/current double buffer of everything a client draws.
 
@@ -854,7 +859,12 @@ two separately identified objects."))
    (cursor-shape :initform nil :accessor pointer-cursor-shape)
    ;; The wp_cursor_shape_device_v1 objects made for this pointer.  They become
    ;; inert when the pointer dies, so the pointer keeps the list.
-   (cursor-shape-devices :initform nil :accessor pointer-cursor-shape-devices))
+   (cursor-shape-devices :initform nil :accessor pointer-cursor-shape-devices)
+   ;; The zwp_locked_pointer_v1 and zwp_confined_pointer_v1 objects made for this
+   ;; pointer, and the zwp_relative_pointer_v1 objects that read its motion.  Both
+   ;; lists are walked when the pointer dies so the objects become inert.
+   (constraints :initform nil :accessor pointer-constraints)
+   (relative-pointers :initform nil :accessor pointer-relative-pointers))
   (:documentation
    "wl_pointer: enter, leave, motion, button and axis for one client.
 
@@ -1763,3 +1773,91 @@ replaced or released, as the protocol requires."))
 SURFACE is NIL once the wl_surface dies, which makes requests on the object
 report no_surface.  The pending and committed points live on the wl_surface,
 double-buffered with its other state."))
+
+;;; ---------------------------------------------------------------------------
+;;; Pointer constraints and relative pointer
+;;;
+;;; zwp_pointer_constraints_v1, zwp_locked_pointer_v1, zwp_confined_pointer_v1,
+;;; zwp_relative_pointer_manager_v1 and zwp_relative_pointer_v1.  The protocol
+;;; state machines live in POINTER-CONSTRAINTS.LISP and RELATIVE-POINTER.LISP;
+;;; the surface owns the live constraints because they are per-surface, and the
+;;; pointer owns the relative pointers because they share its focus.
+;;; ---------------------------------------------------------------------------
+
+(defclass zwp-pointer-constraints-v1 (resource)
+  ((constraints :initform nil :accessor zwp-pointer-constraints-v1-constraints))
+  (:documentation
+   "zwp_pointer_constraints_v1: the global that makes pointer constraint objects.
+
+The manager remembers the objects it made so destroying it can unlink them; the
+constraints themselves survive, as the protocol requires."))
+
+(defclass pointer-constraint (resource)
+  ((manager :initarg :manager :initform nil
+            :accessor pointer-constraint-manager)
+   (surface :initarg :surface :initform nil
+            :accessor pointer-constraint-surface)
+   (pointer :initarg :pointer :initform nil
+            :accessor pointer-constraint-pointer)
+   (seat :initarg :seat :initform nil
+         :accessor pointer-constraint-seat)
+   ;; :ONESHOT or :PERSISTENT.  A oneshot constraint never activates again once it
+   ;; has deactivated, which SPENT-P records.
+   (lifetime :initarg :lifetime :initform :oneshot
+             :accessor pointer-constraint-lifetime)
+   (active-p :initform nil :accessor pointer-constraint-active-p)
+   (spent-p :initform nil :accessor pointer-constraint-spent-p)
+   ;; Committed region and pending copy: NIL means the surface's input region,
+   ;; :EMPTY an empty wl_region, and a list the rectangles.  The region is
+   ;; snapshotted at request time because the client may destroy the wl_region
+   ;; immediately, as it may with wl_surface.set_input_region.
+   (region :initform nil :accessor pointer-constraint-region)
+   (pending-region :initform nil :accessor pointer-constraint-pending-region)
+   (pending-region-p :initform nil :accessor pointer-constraint-pending-region-p))
+  (:documentation
+   "The shared state of zwp_locked_pointer_v1 and zwp_confined_pointer_v1.
+
+SURFACE and POINTER are NIL once either dies, which makes the object inert: its
+requests are ignored and it may still be destroyed.  SEAT is the pointer's seat,
+kept so the object can still find its seat when the pointer link is cleared."))
+
+(defclass zwp-locked-pointer-v1 (pointer-constraint)
+  ((cursor-position-hint :initform nil
+                         :accessor zwp-locked-pointer-v1-cursor-position-hint)
+   (pending-cursor-position-hint :initform nil
+                                 :accessor zwp-locked-pointer-v1-pending-cursor-position-hint)
+   (cursor-position-hint-pending-p :initform nil
+                                   :accessor zwp-locked-pointer-v1-cursor-position-hint-pending-p))
+  (:documentation
+   "zwp_locked_pointer_v1: the pointer frozen at its current position.
+
+The cursor position hint is (X Y) in surface-local coordinates, double-buffered
+and applied at the surface's next commit.  A compositor may use it to warp the
+pointer when the lock is destroyed."))
+
+(defclass zwp-confined-pointer-v1 (pointer-constraint)
+  ()
+  (:documentation
+   "zwp_confined_pointer_v1: the pointer kept inside a region of the surface.
+
+Everything it carries is the shared constraint state; confinement clamps the
+pointer on every motion rather than freezing it."))
+
+(defclass zwp-relative-pointer-manager-v1 (resource)
+  ((objects :initform nil :accessor zwp-relative-pointer-manager-v1-objects))
+  (:documentation
+   "zwp_relative_pointer_manager_v1: the global that makes relative pointer objects.
+
+It remembers the objects it made so destroying it can unlink them; the relative
+pointers themselves survive."))
+
+(defclass zwp-relative-pointer-v1 (resource)
+  ((manager :initarg :manager :initform nil
+            :accessor zwp-relative-pointer-v1-manager)
+   (pointer :initarg :pointer :initform nil
+            :accessor zwp-relative-pointer-v1-pointer))
+  (:documentation
+   "zwp_relative_pointer_v1: relative motion events for one wl_pointer.
+
+POINTER is NIL once the pointer dies, which makes the object inert: it receives
+no events and may still be destroyed."))

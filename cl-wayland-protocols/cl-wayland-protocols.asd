@@ -53,6 +53,10 @@ system is written by hand."
           :components ((:wayland-protocol "primary-selection-unstable-v1")))
          (:module "idle-inhibit"
           :components ((:wayland-protocol "idle-inhibit-unstable-v1")))
+         (:module "pointer-constraints"
+          :components ((:wayland-protocol "pointer-constraints-unstable-v1")))
+         (:module "relative-pointer"
+          :components ((:wayland-protocol "relative-pointer-unstable-v1")))
          (:module "xdg-output"
           :components ((:wayland-protocol "xdg-output-unstable-v1")))))))
      (:module "wlr-protocols"

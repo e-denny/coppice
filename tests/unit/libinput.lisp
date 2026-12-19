@@ -140,6 +140,18 @@ so the recording is reversed to recover arrival order."
     (ok (equal '(10 7) (mapcar (lambda (p) (getf p :x)) (delivered :motion))))
     (ok (= 7 (getf (second (delivered :motion)) :x)) "the sink hears every position")))
 
+(deftest a-motion-carries-its-unaccelerated-deltas
+  ;; The unaccelerated pair is what wp_relative_pointer_v1.relative_motion reports
+  ;; beside the accelerated deltas (D267); the raw event keeps both.
+  (with-driver (driver)
+    (li:apply-raw-event driver (raw :motion :dx 10d0 :dy 4d0
+                                    :dx-unaccel 6d0 :dy-unaccel 2d0))
+    (let ((payload (first (delivered :motion))))
+      (ok (= 10d0 (getf payload :dx)))
+      (ok (= 4d0 (getf payload :dy)))
+      (ok (= 6d0 (getf payload :dx-unaccel)))
+      (ok (= 2d0 (getf payload :dy-unaccel))))))
+
 (deftest the-pointer-does-not-wander-off-the-edge
   ;; A mouse pushed 5000 pixels past the right edge and brought back by 5 must be
   ;; at 794, not at 5794 with a clamp applied once: the accumulation, not just the

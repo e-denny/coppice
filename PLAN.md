@@ -1136,7 +1136,7 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `wlr-output-management` | 6 | display config tools |
 | `linux-dmabuf` | 5 | with GL renderer |
 | `linux-drm-syncobj-v1` | 7 | v1 landed (D261), explicit sync over DRM timeline syncobjs; advertise gate on dmabuf + timeline capability, CPU acquire wait and release signal |
-| `pointer-constraints`, `relative-pointer` | 7 | games |
+| `pointer-constraints`, `relative-pointer` | 7 | v1 landed (D266, D267), lock/confine state machine in `cl-wayland-server/src/pointer-constraints.lisp`, framework cursor freeze/clamp; relative motion with accelerated and unaccelerated deltas |
 | `tablet`, `pointer-gestures` | 7 | |
 | `text-input`, `input-method` | 7 | IME |
 | `tearing-control` | 7 | v1 landed (D260), per-surface vsync/async hint; async flips and VRR `VRR_ENABLED` programming in `cf.backend.drm`/`vt`, `configure-output :adaptive-sync` |
@@ -1186,7 +1186,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | HDR, VRR, tearing, direct scanout, explicit sync | no | 7 | |
 | keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4, gestures/tablets 7 |
 | input methods | no | 7 | |
-| pointer lock/confinement | no | 7 | |
+| pointer lock/confinement | yes | 7 | `pointer-constraints-v1` + `relative-pointer-v1` (D266, D267) |
 | Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rattoon owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |
 | layer shell, session lock, screencopy | yes | 6 | |
 | screen sharing via portal | yes (screencopy) | 6 | |

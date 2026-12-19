@@ -1007,7 +1007,23 @@ Session
       socket and lock.  `xdg_wm_base` is advertised at version 2, the minimum the satellite
       binds; `scripts/xwayland-gate.sh` exercises the real satellite and `xprop` on demand,
       after a crash and through teardown (16 checks).
-- [ ] input methods (`text-input`, `input-method`), tablet, gestures, pointer constraints
+- [x] pointer constraints (`pointer-constraints-unstable-v1`) and relative pointer
+      (`relative-pointer-unstable-v1`) (D266, D267).
+      `zwp_pointer_constraints_v1` version 1 adds `zwp_locked_pointer_v1` and
+      `zwp_confined_pointer_v1`: one constraint per surface and seat
+      (`already_constrained`), the effective region is the constraint region intersected
+      with the surface input region, activation on pointer focus, motion and commit
+      (pending region and cursor position hint become current at commit), oneshot and
+      persistent lifetimes, and the inert objects left by a destroyed surface, pointer
+      or manager.  `zwp_relative_pointer_manager_v1` and `zwp_relative_pointer_v1`
+      deliver `relative_motion` with accelerated and unaccelerated deltas to the focused
+      pointer's client.  The framework freezes the scene cursor under a lock and clamps
+      it into a confine region, still reporting the device's own deltas (libinput's
+      unaccelerated pair included).  Known limits: no cursor warp to the cursor
+      position hint on unlock, and the deltas are whatever the backend reports.
+      `wayland.test.pointer-constraints` (34 tests) pins the state machine and the
+      framework pointer path.
+- [ ] input methods (`text-input`, `input-method`), tablet, gestures
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
 - [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)
 - [ ] sandboxed client sockets, per-client logging, crash reporting

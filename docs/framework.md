@@ -52,7 +52,9 @@ decomposition is the part worth copying.
 | `cf.types.color` | `wlr_color_management` / output colour metadata | 7 | `wp_color_manager_v1` state machine in `cl-wayland-server/src/color-management.lisp`, the framework's output description and preference hooks in `src/color.lisp`, and the renderer's gamut/transfer tone mapping in `cf.render` (D259); the DRM connector's `HDR_OUTPUT_METADATA`/`Colorspace` programming is still open |
 | `cf.types.tearing` | `wlr_tearing_control` / output VRR | 7 | `wp_tearing_control_manager_v1` state machine in `cl-wayland-server/src/tearing-control.lisp`, output `adaptive-sync-p` metadata and its backend hook in `src/tearing.lisp`, and asynchronous flips through `drm-scanout-present`'s `:async-p` (D260) |
 | `cf.types.syncobj` | `wlr_linux_drm_syncobj_v1` | 7 | `wp_linux_drm_syncobj_manager_v1` state machine in `cl-wayland-server/src/sync-drm.lisp`, DRM timeline calls in `cf.backend.drm` and the backend/advertise gate in `src/syncobj.lisp` (D261) |
-| `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime` | same | 7 | |
+| `cf.types.pointer-constraints` | `wlr_pointer_constraints_v1` | 7 | `zwp_pointer_constraints_v1` state machine in `cl-wayland-server/src/pointer-constraints.lisp` (lock/confine activation over pointer focus, motion and commit); the framework's `src/headless.lisp` freezes the scene cursor under a lock and clamps it into a confine region (D266) |
+| `cf.types.relative-pointer` | `wlr_relative_pointer_v1` | 7 | `zwp_relative_pointer_manager_v1` state machine in `cl-wayland-server/src/relative-pointer.lisp`, `send-relative-motion` as the backend seam, and libinput's unaccelerated deltas in `src/libinput.lisp` (D267) |
+| `cf.types.tablet`, `.gestures`, `.ime` | same | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
 | (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and rattoon supervises it on demand in `src/xwayland.lisp` (D262) |
 
@@ -806,6 +808,20 @@ focus stack, cursor shapes and touch are still ahead.*
 - **Injection** moves the pointer and marks the output dirty, because the frame changed even if
   no client did. That is why `cf:inject-pointer-motion` produces a new frame with no commit
   behind it.
+- **Pointer constraints and relative motion** (D266, D267): the constraint state machine
+  lives in `cl-wayland-server/src/pointer-constraints.lisp`, and the seat evaluates a
+  surface's constraint at the three moments its answer can change -- pointer focus, motion,
+  and `wl_surface.commit`, where a pending region or cursor position hint becomes current
+  and a region that no longer holds the pointer deactivates.  A locked pointer emits no
+  `wl_pointer.motion`, and `cf:inject-pointer-motion` leaves the scene cursor node where it
+  is so hit testing and drawing agree; a confined pointer's requested position is clamped
+  into the constraint's region (its own region intersected with the surface's input
+  region) before the cursor node moves.  `wp_relative_pointer_v1` shares its pointer's
+  focus: `cf:inject-pointer-motion` passes the device's own deltas (`:dx`/`:dy` and the
+  unaccelerated pair, which libinput reads from
+  `libinput_event_pointer_get_dx_unaccelerated`/`_dy_unaccelerated`), unclipped, to
+  `srv:send-relative-motion` after the focus change, so a locked or confined pointer still
+  reports the real motion.
 - **Serials** are validated: `(valid-serial-p seat serial)` is true only for a serial this
   display issued recently (the last 64), so a client cannot move another client's window by
   inventing a number or replaying one from a previous interaction (D33). `move`/`resize` are
@@ -1068,6 +1084,28 @@ surface's buffer is released, after the renderer finishes any explicit-sync fram
 limits: two separate imports of the same client syncobj are not compared as one timeline
 for `conflicting_points`, and explicit sync uses a CPU wait rather than an EGL native
 fence.
+
+**pointer-constraints-v1** (D266): `cl-wayland-server/src/pointer-constraints.lisp` owns
+`zwp_pointer_constraints_v1`, `zwp_locked_pointer_v1` and `zwp_confined_pointer_v1`.  One
+constraint per surface and seat (a second raises `already_constrained`), the region is
+snapshotted at request time and intersected with the surface's input region, the lifetime
+is oneshot (spent by the first deactivation) or persistent, `set_region` and the locked
+pointer's cursor position hint are double-buffered and applied at `wl_surface.commit`, and
+`locked`/`unlocked` and `confined`/`unconfined` fire from the seat's focus and motion path.
+Destroying the constraint, its surface or its pointer leaves the object inert and
+destroyable; destroying an active constraint releases the pointer without an event on the
+destroyed id.  The framework freezes the cursor node for a lock and clamps it for a
+confine; the pointer is not warped to the cursor position hint on unlock.
+
+**relative-pointer-v1** (D267): `cl-wayland-server/src/relative-pointer.lisp` owns
+`zwp_relative_pointer_manager_v1` and `zwp_relative_pointer_v1`; a relative pointer shares
+its `wl_pointer`'s focus and receives `relative_motion` with a 64-bit microsecond timestamp
+and accelerated and unaccelerated deltas.  `srv:send-relative-motion` is the seam a backend
+or compositor calls with the deltas, and the framework's pointer path calls it with the
+device's own motion (libinput's `get_dx`/`get_dy` and
+`get_dx_unaccelerated`/`get_dy_unaccelerated`, or the difference between injected absolute
+positions), unclipped.  A destroyed pointer or manager leaves the relative pointer inert or
+working respectively, as the protocol says.
 
 **xdg-output, fractional-scale and viewporter**: one geometry slice.  `xdg-output`
 describes an output's logical rectangle and name; the state is kept on the `wl_output`

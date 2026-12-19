@@ -77,6 +77,7 @@
                              (:file "output-protocols")
                              (:file "color-management")
                              (:file "tearing-control")
+                             (:file "pointer-constraints")
                              (:file "syncobj")
                              (:file "viewporter")
                              (:file "subsurface")
