@@ -927,7 +927,10 @@ subclass that specialises the same hooks. What is implemented:
 - Role and object destruction are ordered and enforced: `defunct_role_object` for an
   `xdg_surface` destroyed before its role, `defunct_surfaces` for an `xdg_wm_base` destroyed
   with surfaces alive, `already_constructed` for a second role, `role` for a second
-  `xdg_surface` on one `wl_surface`.
+  `xdg_surface` on one `wl_surface` or for an `xdg_surface` on a surface that already
+  has a buffer.  A roleless bufferless commit (a null attach) is accepted, because
+  `xwayland-satellite` 0.8.3 forwards Xwayland's empty commit before it creates the
+  `xdg_surface` (D263).
 - `set_activated`, `set_maximized`, `set_fullscreen`, `set_tiled`, `set_suspended` are driven
   by compositor policy, not by the client's request alone.  Fullscreen, maximize and minimize
   each ask a compositor hook (`toplevel-fullscreen-requested`, `toplevel-maximize-requested`,

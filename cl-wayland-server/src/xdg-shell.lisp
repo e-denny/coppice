@@ -16,10 +16,12 @@
 ;;;; buffer attached before the initial configure is acked is unconfigured_buffer;
 ;;;; an ack for a serial never sent, or already consumed, is invalid_serial, and
 ;;;; PENDING-SERIALS is the memory that makes a stale ack detectable; a second role
-;;;; on one wl_surface is already_constructed; a role on a committed surface is the
-;;;; wm_base's role error, which is why that code lives on the wm_base object; a
-;;;; role object outliving its xdg_surface is defunct_role_object; and destroying a
-;;;; wm_base while surfaces live is defunct_surfaces.
+;;;; on one wl_surface is already_constructed; a role on a surface that already has a
+;;;; buffer is the wm_base's role error, which is why that code lives on the wm_base
+;;;; object; a role object outliving its xdg_surface is defunct_role_object; and
+;;;; destroying a wm_base while surfaces live is defunct_surfaces.  A roleless commit
+;;;; with no buffer is allowed: xwayland-satellite forwards Xwayland's null-attach
+;;;; commit before it creates the xdg_surface (D263).
 ;;;;
 ;;;; The initial configure carries 0x0 and an empty state array, the compositor's
 ;;;; way of saying "you choose, nothing special about you" (docs/protocol-layer.md
@@ -320,8 +322,10 @@ addressable until the client destroys it."
 (defmethod xdg-wm-base.get-xdg-surface ((wm-base xdg-wm-base) surface)
   "Create the xdg_surface for SURFACE and return it; the role comes next.
 
-Signals the wm_base's role error when SURFACE already carries a role, or was already
-committed, which is where that error belongs rather than on the surface."
+Signals the wm_base's role error when SURFACE already carries a role or has a buffer
+attached, which is where that error belongs rather than on the surface.  A roleless
+commit with no buffer is accepted because xwayland-satellite commits a null attach
+before it creates the xdg_surface while translating an X11 window (D263)."
   (let ((client (resource-client wm-base)))
     (cond
       ((surface-shell-surface surface)
@@ -330,9 +334,9 @@ committed, which is where that error belongs rather than on the surface."
                        (resource-id surface)
                        (xdg-surface-role-name (surface-shell-surface surface))
                        (resource-id (surface-shell-surface surface))))
-      ((or (surface-committed-p surface) (surface-current-buffer surface))
+      ((or (surface-current-buffer surface) (surface-pending-buffer surface))
        (protocol-error client (resource-id wm-base) +xdg-wm-base-error-role+
-                       "wl_surface ~D was already committed; an xdg_surface must be \
+                       "wl_surface ~D already has a buffer; an xdg_surface must be \
 created before the surface is used"
                        (resource-id surface))))
     (let ((shell (allocate-resource client

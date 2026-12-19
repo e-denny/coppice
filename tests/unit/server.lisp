@@ -1241,6 +1241,58 @@ arrived, xdg_toplevel.configure on object 12 and xdg_surface.configure on 11."
                (ok (search "already has the toplevel role" message))))
         (ffi:close-fd socket)))))
 
+(deftest a-roleless-bufferless-commit-does-not-block-get-xdg-surface
+  ;; xwayland-satellite 0.8.3 translates an X11 window by creating a wl_surface,
+  ;; forwarding Xwayland's attach(nil) and commit, then making its xdg_surface and
+  ;; toplevel (D263).  The empty commit does not construct a surface, so the role
+  ;; request must be accepted and the next commit must still send the configure.
+  (with-xdg-display (display)
+    (let ((socket (raw-connect display)))
+      (unwind-protect
+           (progn
+             (bind-xdg display socket)
+             (send-message socket 3 0 (lambda (buffer) (wire:put-new-id buffer 10)))
+             (run-server display)
+             (attach-buffer socket nil)
+             (commit-surface display socket)
+             (send-message socket 4 2 (lambda (buffer)
+                                        (wire:put-new-id buffer 11)
+                                        (wire:put-object buffer 10)))
+             (send-message socket 11 1 (lambda (buffer) (wire:put-new-id buffer 12)))
+             (run-server display)
+             (ok (eq (server-object display 10)
+                     (srv:xdg-surface-surface (server-object display 11)))
+                 "the xdg_surface was created after the empty commit")
+             (commit-surface display socket)
+             (multiple-value-bind (width height states serial) (read-configure socket)
+               (ok (= 0 width) "the initial configure is still 0x0")
+               (ok (= 0 height))
+               (ok (null states) "with an empty state array")
+               (ok (integerp serial) "and a serial for the ack")))
+        (ffi:close-fd socket)))))
+
+(deftest an-xdg-surface-over-a-buffered-surface-is-refused
+  (with-xdg-display (display)
+    (let ((socket (raw-connect display)))
+      (unwind-protect
+           (progn
+             (bind-xdg display socket)
+             (send-message socket 3 0 (lambda (buffer) (wire:put-new-id buffer 10)))
+             (run-server display)
+             (make-buffer-on-the-shm-global display socket)
+             (attach-buffer socket 21)
+             (commit-surface display socket)
+             (send-message socket 4 2 (lambda (buffer)
+                                        (wire:put-new-id buffer 11)
+                                        (wire:put-object buffer 10)))
+             (run-server display)
+             (destructuring-bind (object-id code message)
+                 (error-reply (read-events socket))
+               (ok (= 4 object-id) "this one is xdg_wm_base's error")
+               (ok (= 0 code) "xdg_wm_base.error.role")
+               (ok (search "already has a buffer" message))))
+        (ffi:close-fd socket)))))
+
 (deftest role-destruction-order-is-enforced
   (with-xdg-display (display)
     ;; An xdg_surface may not outlive the role it created.

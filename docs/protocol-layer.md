@@ -463,6 +463,7 @@ libwayland for behaviour not defined in the spec" — is adopted here without re
 | ping serials | the same counter as configures, so a pong cannot answer a configure by accident |
 | role destruction | `xdg_toplevel` may die first and the surface unmaps; `xdg_surface` before its role, or `xdg_wm_base` before its surfaces, are protocol errors (`defunct_role_object`, `defunct_surfaces`) |
 | `wl_surface.attach` of a buffer before the initial ack | `xdg_surface.error.unconfigured_buffer`, never a best guess |
+| roleless commit before `get_xdg_surface` | accepted when no buffer was attached (`xwayland-satellite` commits a null attach before its `xdg_surface`; D263); a pending or current buffer is `xdg_wm_base.error.role` |
 | `wl_pointer.frame` | one frame per input event batch, always last |
 | `wl_seat.name` vs `wl_seat.capabilities` | name first, then capabilities, both on bind; re-advertised capabilities keep their meaning |
 | `wl_keyboard.keymap` vs `repeat_info` | keymap (with its descriptor), then repeat_info, both before any key event |

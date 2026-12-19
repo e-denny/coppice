@@ -134,11 +134,12 @@ other end:
   client-buffer struct; the four `wl_seat` factories and the device releases; the xdg-shell
   handshake's arguments; and that a `ping` produces a `pong` with the same serial after one
   dispatch and one flush.
-- **The shell's refusals.** Eight `xdg-shell` tests drive the same raw peer through the v1
+- **The shell's refusals.** Ten `xdg-shell` tests drive the same raw peer through the v1
   handshake and through every way a client can get it wrong: a second role, a second
-  `xdg_surface` on one `wl_surface`, a buffer before the initial ack, an ack for a serial we
-  never sent, both destruction-order errors, and a request we deliberately do not implement
-  (positioners). Two more follow the happy path: map, frame callback after presentation rather
+  `xdg_surface` on one `wl_surface`, an `xdg_surface` over a buffered surface, a buffer
+  before the initial ack, an ack for a serial we never sent, both destruction-order errors,
+  and a request we deliberately do not implement (positioners); a roleless bufferless commit
+  is accepted, which is the order `xwayland-satellite` uses for an X11 window (D263). Two more follow the happy path: map, frame callback after presentation rather
   than at commit, `attach(nil)` unmapping, and the buffer coming back; and a ping answered with
   its own serial. A test that found nothing to read also found something: `wl_surface.attach`
   is opcode 1, not 0 — opcode 0 is `destroy`.
