@@ -79,6 +79,8 @@
                              (:file "tearing-control")
                              (:file "pointer-constraints")
                              (:file "pointer-gestures")
+                             (:file "text-input")
+                             (:file "input-method")
                              (:file "syncobj")
                              (:file "viewporter")
                              (:file "subsurface")

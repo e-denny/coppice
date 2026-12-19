@@ -65,6 +65,8 @@
     wayland.test.tearing-control
     wayland.test.pointer-constraints
     wayland.test.pointer-gestures
+    wayland.test.text-input
+    wayland.test.input-method
     wayland.test.syncobj
     wayland.test.viewporter
     wayland.test.subsurface

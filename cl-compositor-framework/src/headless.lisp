@@ -364,6 +364,11 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; than a flag because it owns the nodes it added to the scene's overlay, and a
    ;; compositor that never binds START-SWITCHER never allocates one.
    (switcher :initform nil :accessor compositor-switcher)
+   ;; The input-method contexts this compositor activated, as (CONTEXT . TEXT-INPUT)
+   ;; pairs.  The server owns each context's protocol state; this list is how the
+   ;; bridge finds the one linked to a text input and tears it down with the
+   ;; input method or the text input.
+   (input-method-contexts :initform nil :accessor compositor-input-method-contexts)
    ;; Alt+Esc, Alt+F1 and Alt+Tab by default: the smallest table that exercises the
    ;; path, which a compositor adds to with CF:ADD-KEYBINDING.
    (keybindings :initform nil :accessor compositor-keybindings)
@@ -1029,6 +1034,13 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; Pointer gestures: semantic touchpad swipe, pinch and hold events reach the
     ;; client whose pointer has focus, through the gesture objects it made for it.
     (srv:add-pointer-gestures-global display)
+    ;; Text input and input methods: the application's text field state, the
+    ;; input method client's context, and the on-screen keyboard's panel surfaces.
+    ;; The bridge that activates a context and translates its commit and preedit
+    ;; strings into text-input events lives in INPUT-METHOD.LISP.
+    (srv:add-text-input-manager-global display)
+    (srv:add-input-method-global display)
+    (srv:add-input-panel-global display)
     ;; Named cursor shapes: a client names a CSS cursor and this compositor draws its
     ;; own picture for it.  The state machine is the server's; the art is
     ;; CURSOR-SHAPE.LISP.

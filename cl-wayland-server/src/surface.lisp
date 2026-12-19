@@ -693,6 +693,10 @@ SURFACE."
     (surface-color-commit surface)
     (surface-tearing-commit surface)
     (surface-pointer-constraint-commit surface)
+    ;; Text-input version 2 applies a committed cursor rectangle on the focused
+    ;; surface's next commit, so the input-method popup and the text it belongs
+    ;; to are placed against the same frame.
+    (text-input-surface-committed surface)
     (surface-commit-noted surface)
     ;; Nested sub-surfaces are part of the same commit: a grandchild that was
     ;; cached because its parent is synchronized becomes current here too.

@@ -1859,6 +1859,7 @@ the INJECT-* calls stand in for an input device.")
    #:compositor-keybindings
    #:compositor-consumed-keys
    #:compositor-switcher
+   #:compositor-input-method-contexts
    #:window-title
    #:switcher-key
    #:switcher-pointer-press
@@ -2316,6 +2317,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:compositor-keybindings
                 #:compositor-consumed-keys
                 #:compositor-switcher
+                #:compositor-input-method-contexts
                 #:window-title
                 #:focusable-window-p
                 #:switcher-key
@@ -2652,6 +2654,7 @@ defines it.")
    #:truncate-text
    #:window-title
    #:compositor-switcher
+   #:compositor-input-method-contexts
    #:start-switcher
    #:advance-switcher
    #:commit-switcher

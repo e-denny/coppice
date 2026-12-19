@@ -1034,7 +1034,30 @@ Session
       same events from tests or a nested backend.  No rattoon gesture bindings or
       compositor policy over gestures yet.  `wayland.test.pointer-gestures` (16 tests)
       and five libinput tests pin the state machine and decode.
-- [ ] input methods (`text-input`, `input-method`), tablet
+- [x] input methods (`text-input-unstable-v3`, `input-method-unstable-v1`) (D270).
+      `zwp_text_input_manager_v3` at version 2 with per-seat text-input objects:
+      keyboard-focus enter/leave, double-buffered pending/current state, the commit
+      count carried by `done`, commit-time state application, available-actions
+      validation, panel show/hide hints, action/language/preedit-hint events, and
+      the version-2 two-stage cursor rectangle applied at `wl_surface.commit`.
+      `zwp_input_method_v1` has no manager request: binding the global makes the
+      object, the compositor activates contexts through `send-input-method-activate`,
+      and the context carries surrounding text, content type, reset, preferred
+      language, serial-bearing commit_state and the input method's preedit, styling,
+      cursor, delete, commit, key and language requests.  The input panel global and
+      its surface roles (toplevel keyboard or overlay panel) live in the same module.
+      The framework bridge in `cl-compositor-framework/src/input-method.lisp` activates
+      a context when the focused text input commits enabled, sends surrounding text,
+      content type and serial, resets the input method on an `other` change cause, and
+      translates serial-matched preedit/commit requests into text-input events and
+      `done`; it deactivates on disable, focus loss or text-input destruction.  Known
+      limits: no real input-method client or on-screen keyboard has been exercised;
+      panel placement and key forwarding remain hooks rather than compositor policy;
+      preedit styling is recorded but not converted to v2 preedit hints; the old
+      protocol's reset-commit string and cursor_position have no text-input-v3
+      equivalent and are dropped or recorded.  `wayland.test.text-input` (18 tests)
+      and `wayland.test.input-method` (15 tests) pin the state machines and the bridge.
+- [ ] tablet
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
 - [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)
 - [ ] sandboxed client sockets, per-client logging, crash reporting

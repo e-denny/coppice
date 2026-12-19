@@ -1139,7 +1139,7 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `pointer-constraints`, `relative-pointer` | 7 | v1 landed (D266, D267), lock/confine state machine in `cl-wayland-server/src/pointer-constraints.lisp`, framework cursor freeze/clamp; relative motion with accelerated and unaccelerated deltas |
 | `pointer-gestures` | 7 | v3 landed (D269), swipe/pinch/hold state machine in `cl-wayland-server/src/pointer-gestures.lisp`, focus-gated delivery with cancellation, libinput gesture decode and `inject-pointer-gesture` seam |
 | `tablet` | 7 | |
-| `text-input`, `input-method` | 7 | IME |
+| `text-input`, `input-method` | 7 | v3 text-input (version 2) and v1 input-method landed (D270), state machines in `cl-wayland-server/src/text-input.lisp` and `input-method.lisp`, framework bridge in `cl-compositor-framework/src/input-method.lisp`; input panel role state and activation/deactivation/commit translation; panel placement and key forwarding are hooks, no real IME exercised |
 | `tearing-control` | 7 | v1 landed (D260), per-surface vsync/async hint; async flips and VRR `VRR_ENABLED` programming in `cf.backend.drm`/`vt`, `configure-output :adaptive-sync` |
 | `wp-color-management` | 7 | v3 landed (D259), parametric + Windows presets, output metadata and tone mapping; DRM HDR blob signalling open |
 | `wlr-virtual-pointer`, `virtual-keyboard` | 7 | testing/automation |
@@ -1186,7 +1186,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | GLSL effect presets | no | 7 | requires GL renderer + shader loading |
 | HDR, VRR, tearing, direct scanout, explicit sync | no | 7 | |
 | keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4; pointer gestures forwarded through `pointer-gestures-v1` (D269); tablets 7 |
-| input methods | no | 7 | |
+| input methods | no | 7 | `text-input-v3` + `input-method-v1` state machines and framework bridge (D270); no rattoon IME policy or on-screen keyboard placement yet |
 | pointer lock/confinement | yes | 7 | `pointer-constraints-v1` + `relative-pointer-v1` (D266, D267) |
 | Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rattoon owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |
 | layer shell, session lock, screencopy | yes | 6 | |

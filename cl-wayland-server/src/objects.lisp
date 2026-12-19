@@ -160,6 +160,11 @@ function allowed to free per-client state (docs/architecture.md §7)."))
    ;; object.  A surface need not be committed yet, so this list is the
    ;; server's own; it is where an output change finds feedback to notify.
    (color-feedback-surfaces :initform nil :accessor display-color-feedback-surfaces)
+   ;; The zwp_input_method_v1 objects a client has bound, so a compositor can
+   ;; find the input method client to activate when a text input enables.  The
+   ;; interface has no manager request; binding the global is what makes the
+   ;; object, and the list is the display's record of them.
+   (input-methods :initform nil :accessor display-input-methods)
    (closed-p :initform nil :accessor display-closed-p))
   (:documentation
    "The server: a listening socket, the clients connected to it, the globals it
@@ -343,6 +348,11 @@ output can change while a client is bound to it."))
    ;; NIL for a bare surface.  A wl_surface has at most one role, and the shell
    ;; object rather than this slot is where the role's state lives.
    (shell-surface :initform nil :accessor surface-shell-surface)
+   ;; The zwp_text_input_v3 objects whose keyboard focus is this surface.  A
+   ;; client may create several for one seat, and each one is sent enter; the
+   ;; list is what SURFACE-TEXT-INPUT-COMMIT walks at commit time for the
+   ;; version-2 cursor-rectangle application rule.
+   (text-inputs :initform nil :accessor surface-text-inputs)
    ;; The live zwp_idle_inhibitor_v1 objects made for this surface.  An idle
    ;; inhibitor is not a role: it does not change what the surface is, only what
    ;; the compositor may do to the output while the surface is visible.  More
@@ -807,6 +817,10 @@ and it does not: what changed, and whether anything changed at all."))
    (primary-selection-devices :initform nil
                               :accessor seat-primary-selection-devices)
    (data-control-devices :initform nil :accessor seat-data-control-devices)
+   ;; The zwp_text_input_v3 objects attached to this seat, across clients.
+   ;; Text-input focus follows keyboard focus, so a seat-level list is what
+   ;; SET-KEYBOARD-FOCUS walks to send enter and leave.
+   (text-inputs :initform nil :accessor seat-text-inputs)
    ;; Functions called after any selection changes, with (SEAT SOURCE PRIMARY-P).
    ;; Data-control registers its mirror here, so a selection set through
    ;; wl_data_device or the primary selection protocol reaches a clipboard
@@ -1910,3 +1924,167 @@ no events and may still be destroyed."))
   ()
   (:documentation
    "zwp_pointer_gesture_hold_v1: fingers held still, begin and end."))
+
+;;; ---------------------------------------------------------------------------
+;;; Text input
+;;;
+;;; zwp_text_input_manager_v3 and zwp_text_input_v3.  The state machine lives in
+;;; TEXT-INPUT.LISP; the seat owns the list of text inputs because focus follows
+;;; the seat's keyboard focus, and the surface keeps the focused objects for the
+;;; version-2 cursor-rectangle commit rule.
+;;; ---------------------------------------------------------------------------
+
+(defclass zwp-text-input-manager-v3 (resource)
+  ((objects :initform nil :accessor zwp-text-input-manager-v3-objects))
+  (:documentation
+   "zwp_text_input_manager_v3: the global that makes text-input objects.
+
+It remembers the objects it made so destroying it can unlink them; the text
+input objects themselves survive, as the protocol requires."))
+
+(defclass zwp-text-input-v3 (resource)
+  ((manager :initarg :manager :initform nil
+            :accessor text-input-manager)
+   (seat :initarg :seat :initform nil :accessor text-input-seat)
+   ;; The surface the seat's keyboard focus currently gives this object, or NIL
+   ;; after leave.  Requests are ignored without one.
+   (surface :initform nil :accessor text-input-surface)
+   ;; Number of commit requests received: the serial done carries.  It is the
+   ;; object's lifetime count, not reset by focus changes.
+   (commit-count :initform 0 :accessor text-input-commit-count)
+   ;; Pending (double-buffered) state, modified by the set_* and enable/disable
+   ;; requests and applied atomically by commit.  Pending and current both start
+   ;; at the protocol's initial values; the pending copy is reset by enter/leave
+   ;; and by enable/disable, while the current copy is replaced at commit.
+   (pending-enabled-p :initform nil :accessor text-input-pending-enabled-p)
+   ;; True when an enable or disable request arrived in this commit cycle, so
+   ;; commit knows to invalidate the two cursor-rectangle stages even if the
+   ;; enabled value itself did not change.
+   (pending-enable-request-p :initform nil
+                             :accessor text-input-pending-enable-request-p)
+   (pending-surrounding-text :initform nil
+                             :accessor text-input-pending-surrounding-text)
+   (pending-surrounding-cursor :initform 0
+                               :accessor text-input-pending-surrounding-cursor)
+   (pending-surrounding-anchor :initform 0
+                               :accessor text-input-pending-surrounding-anchor)
+   (pending-change-cause :initform 0
+                         :accessor text-input-pending-change-cause)
+   (pending-content-hint :initform 0
+                         :accessor text-input-pending-content-hint)
+   (pending-content-purpose :initform 0
+                            :accessor text-input-pending-content-purpose)
+   (pending-cursor-rect :initform (list 0 0 0 0)
+                        :accessor text-input-pending-cursor-rect)
+   (pending-available-actions :initform nil
+                              :accessor text-input-pending-available-actions)
+   (current-enabled-p :initform nil :accessor text-input-current-enabled-p)
+   (current-surrounding-text :initform nil
+                             :accessor text-input-current-surrounding-text)
+   (current-surrounding-cursor :initform 0
+                               :accessor text-input-current-surrounding-cursor)
+   (current-surrounding-anchor :initform 0
+                               :accessor text-input-current-surrounding-anchor)
+   (current-change-cause :initform 0
+                         :accessor text-input-current-change-cause)
+   (current-content-hint :initform 0
+                         :accessor text-input-current-content-hint)
+   (current-content-purpose :initform 0
+                            :accessor text-input-current-content-purpose)
+   (current-available-actions :initform nil
+                              :accessor text-input-current-available-actions)
+   ;; The cursor rectangle has two stages at version 2: commit moves the pending
+   ;; rectangle into COMMITTED, and the focused surface's next commit moves it
+   ;; into APPLIED.  A version-1 client's commit goes straight to APPLIED.
+   (committed-cursor-rect :initform (list 0 0 0 0)
+                          :accessor text-input-committed-cursor-rect)
+   (applied-cursor-rect :initform (list 0 0 0 0)
+                        :accessor text-input-applied-cursor-rect)
+   ;; The last show_input_panel/hide_input_panel hint (immediate, not
+   ;; double-buffered).
+   (panel-shown-p :initform nil :accessor text-input-panel-shown-p))
+  (:documentation
+   "zwp_text_input_v3: one client's text-input object for one seat.
+
+SURFACE is the seat's keyboard focus as this object sees it, or NIL; pending
+state becomes current at COMMIT and the current state is what a compositor
+reads through the TEXT-INPUT-CURRENT-* accessors.  CURSOR-RECTANGLE is the
+applied rectangle: it follows the two-stage rule at version 2 and is exposed
+by TEXT-INPUT-CURSOR-RECTANGLE."))
+
+;;; ---------------------------------------------------------------------------
+;;; Input method
+;;;
+;;; zwp_input_method_v1 and zwp_input_method_context_v1.  The state machine
+;;; lives in INPUT-METHOD.LISP; the display keeps the bound input methods and
+;;; each context links back to the one that activated it.
+;;; ---------------------------------------------------------------------------
+
+(defclass zwp-input-method-v1 (resource)
+  ((contexts :initform nil :accessor zwp-input-method-v1-contexts))
+  (:documentation
+   "zwp_input_method_v1: one input method client's handle on the seat.
+
+The protocol has no manager request; binding the global makes this object.
+It remembers the contexts activated on it so destroying it can unlink them."))
+
+(defclass zwp-input-method-context-v1 (resource)
+  ((im :initarg :im :initform nil :accessor input-method-context-im)
+   ;; The text-input object this context was activated for, set by the compositor
+   ;; through SEND-INPUT-METHOD-ACTIVATE.  NIL when none is attached.
+   (text-input :initarg :text-input :initform nil
+               :accessor input-method-context-text-input)
+   (active-p :initform t :accessor input-method-context-active-p)
+   ;; The latest commit_state serial sent to this context.  Requests carrying a
+   ;; different serial describe an outdated state and are ignored.
+   (serial :initform 0 :accessor input-method-context-serial)
+   ;; Pending local input method operations, consumed by the next commit_string
+   ;; or preedit_string request: delete_surrounding_text and cursor_position are
+   ;; applied after the next commit_string, and preedit styling/cursor belong to
+   ;; the next preedit_string.
+   (pending-delete :initform nil :accessor input-method-context-pending-delete)
+   (pending-cursor :initform nil :accessor input-method-context-pending-cursor)
+   (preedit-stylings :initform nil :accessor input-method-context-preedit-stylings)
+   (preedit-cursor :initform nil :accessor input-method-context-preedit-cursor)
+   ;; The wl_keyboard grabbed by grab_keyboard, or NIL.
+   (keyboard :initform nil :accessor input-method-context-keyboard))
+  (:documentation
+   "zwp_input_method_context_v1: one activation of an input method.
+
+IM is the zwp_input_method_v1 object that received activate.  TEXT-INPUT is
+the text-input object the compositor linked when it activated the context.
+ACTIVE-P becomes NIL when deactivate is sent; requests other than destroy are
+ignored afterwards.  SERIAL is the latest commit_state serial, and pending
+delete/cursor/styling state is what the next commit_string or preedit_string
+consumes."))
+
+;;; ---------------------------------------------------------------------------
+;;; Input panel
+;;;
+;;; zwp_input_panel_v1 and zwp_input_panel_surface_v1: an on-screen keyboard's
+;;; surfaces.  The state machine lives in INPUT-METHOD.LISP.
+;;; ---------------------------------------------------------------------------
+
+(defclass zwp-input-panel-v1 (resource)
+  ((surfaces :initform nil :accessor zwp-input-panel-v1-surfaces))
+  (:documentation
+   "zwp_input_panel_v1: the global that turns a wl_surface into an input panel.
+
+Only one client should bind it at a time; the compositor chooses which client
+is the on-screen keyboard and this object records the surfaces it made."))
+
+(defclass zwp-input-panel-surface-v1 (resource)
+  ((panel :initarg :panel :initform nil :accessor input-panel-surface-panel)
+   (surface :initarg :surface :initform nil
+            :accessor input-panel-surface-surface)
+   ;; :TOPLEVEL once set_toplevel was called, :OVERLAY once set_overlay_panel
+   ;; was called, NIL before either.  A surface keeps its role object alive
+   ;; across the calls; set_toplevel also records output and position.
+   (role :initform nil :accessor input-panel-surface-role)
+   (output :initform nil :accessor input-panel-surface-output)
+   (position :initform 0 :accessor input-panel-surface-position))
+  (:documentation
+   "zwp_input_panel_surface_v1: one surface's role as an input panel.
+
+ROLE is :TOPLEVEL after set_toplevel, :OVERLAY after set_overlay_panel, and
+NIL before either.  OUTPUT and POSITION are the arguments of set_toplevel."))

@@ -630,6 +630,81 @@ transitions and error replies the protocol requires.")
                 #:+zwp-pointer-gesture-pinch-v1-end+
                 #:+zwp-pointer-gesture-hold-v1-begin+
                 #:+zwp-pointer-gesture-hold-v1-end+)
+  ;; Text input: zwp_text_input_manager_v3 and one zwp_text_input_v3 per seat.
+  ;; The state machine lives in TEXT-INPUT.LISP.
+  (:import-from #:text-input-unstable-v3
+                #:zwp-text-input-manager-v3.destroy
+                #:zwp-text-input-manager-v3.get-text-input
+                #:zwp-text-input-v3.destroy
+                #:zwp-text-input-v3.enable
+                #:zwp-text-input-v3.disable
+                #:zwp-text-input-v3.set-surrounding-text
+                #:zwp-text-input-v3.set-text-change-cause
+                #:zwp-text-input-v3.set-content-type
+                #:zwp-text-input-v3.set-cursor-rectangle
+                #:zwp-text-input-v3.commit
+                #:zwp-text-input-v3.set-available-actions
+                #:zwp-text-input-v3.show-input-panel
+                #:zwp-text-input-v3.hide-input-panel
+                #:zwp-text-input-v3.enter
+                #:zwp-text-input-v3.leave
+                #:zwp-text-input-v3.preedit-string
+                #:zwp-text-input-v3.commit-string
+                #:zwp-text-input-v3.delete-surrounding-text
+                #:zwp-text-input-v3.done
+                #:zwp-text-input-v3.action
+                #:zwp-text-input-v3.language
+                #:zwp-text-input-v3.preedit-hint
+                #:+zwp-text-input-v3-enter+
+                #:+zwp-text-input-v3-leave+
+                #:+zwp-text-input-v3-preedit-string+
+                #:+zwp-text-input-v3-commit-string+
+                #:+zwp-text-input-v3-delete-surrounding-text+
+                #:+zwp-text-input-v3-done+
+                #:+zwp-text-input-v3-action+
+                #:+zwp-text-input-v3-language+
+                #:+zwp-text-input-v3-preedit-hint+
+                #:+zwp-text-input-v3-change-cause-input-method+
+                #:+zwp-text-input-v3-change-cause-other+
+                #:+zwp-text-input-v3-action-none+
+                #:+zwp-text-input-v3-action-submit+
+                #:+zwp-text-input-v3-error-invalid-action+)
+  ;; Input method: zwp_input_method_v1, its context objects and the input
+  ;; panel surfaces.  The state machine lives in INPUT-METHOD.LISP.
+  (:import-from #:input-method-unstable-v1
+                #:zwp-input-method-v1.activate
+                #:zwp-input-method-v1.deactivate
+                #:zwp-input-method-context-v1.destroy
+                #:zwp-input-method-context-v1.commit-string
+                #:zwp-input-method-context-v1.preedit-string
+                #:zwp-input-method-context-v1.preedit-styling
+                #:zwp-input-method-context-v1.preedit-cursor
+                #:zwp-input-method-context-v1.delete-surrounding-text
+                #:zwp-input-method-context-v1.cursor-position
+                #:zwp-input-method-context-v1.modifiers-map
+                #:zwp-input-method-context-v1.keysym
+                #:zwp-input-method-context-v1.grab-keyboard
+                #:zwp-input-method-context-v1.key
+                #:zwp-input-method-context-v1.modifiers
+                #:zwp-input-method-context-v1.language
+                #:zwp-input-method-context-v1.text-direction
+                #:zwp-input-method-context-v1.surrounding-text
+                #:zwp-input-method-context-v1.reset
+                #:zwp-input-method-context-v1.content-type
+                #:zwp-input-method-context-v1.invoke-action
+                #:zwp-input-method-context-v1.commit-state
+                #:zwp-input-method-context-v1.preferred-language
+                #:zwp-input-panel-v1.get-input-panel-surface
+                #:zwp-input-panel-surface-v1.set-toplevel
+                #:zwp-input-panel-surface-v1.set-overlay-panel
+                #:+zwp-input-method-v1-activate+
+                #:+zwp-input-method-v1-deactivate+
+                #:+zwp-input-method-context-v1-surrounding-text+
+                #:+zwp-input-method-context-v1-reset+
+                #:+zwp-input-method-context-v1-content-type+
+                #:+zwp-input-method-context-v1-invoke-action+
+                #:+zwp-input-method-context-v1-commit-state+
+                #:+zwp-input-method-context-v1-preferred-language+)
   ;; Relative pointer: deltas for a wl_pointer's client, sharing its focus.  The
   ;; state machine lives in RELATIVE-POINTER.LISP.
   (:import-from #:relative-pointer-unstable-v1
@@ -1761,6 +1836,110 @@ transitions and error replies the protocol requires.")
    #:pointer-gesture-focus-changed
    #:forget-pointer-pointer-gestures
    #:+pointer-gestures-version+
+   ;; Text input: the manager, the per-seat object, its double-buffered state and
+   ;; the events a compositor's input-method bridge sends.
+   #:zwp-text-input-manager-v3
+   #:zwp-text-input-v3
+   #:zwp-text-input-manager-v3-objects
+   #:text-input-manager
+   #:text-input-seat
+   #:text-input-surface
+   #:text-input-commit-count
+   #:text-input-pending-enabled-p
+   #:text-input-pending-enable-request-p
+   #:text-input-pending-surrounding-text
+   #:text-input-pending-surrounding-cursor
+   #:text-input-pending-surrounding-anchor
+   #:text-input-pending-change-cause
+   #:text-input-pending-content-hint
+   #:text-input-pending-content-purpose
+   #:text-input-pending-cursor-rect
+   #:text-input-pending-available-actions
+   #:text-input-current-enabled-p
+   #:text-input-current-surrounding-text
+   #:text-input-current-surrounding-cursor
+   #:text-input-current-surrounding-anchor
+   #:text-input-current-change-cause
+   #:text-input-current-content-hint
+   #:text-input-current-content-purpose
+   #:text-input-current-available-actions
+   #:text-input-committed-cursor-rect
+   #:text-input-applied-cursor-rect
+   #:text-input-panel-shown-p
+   #:seat-text-inputs
+   #:surface-text-inputs
+   #:add-text-input-manager-global
+   #:text-input-focus-changed
+   #:text-input-surface-committed
+   #:text-input-cursor-rectangle
+   #:text-input-focused-enabled
+   #:send-text-input-preedit-string
+   #:send-text-input-commit-string
+   #:send-text-input-delete-surrounding-text
+   #:send-text-input-done
+   #:send-text-input-action
+   #:send-text-input-language
+   #:send-text-input-preedit-hint
+   #:text-input-committed
+   #:text-input-focus-noted
+   #:text-input-gone
+   #:text-input-panel-requested
+   #:+text-input-version+
+   #:+zwp-text-input-v3-change-cause-input-method+
+   #:+zwp-text-input-v3-change-cause-other+
+   #:+zwp-text-input-v3-action-none+
+   #:+zwp-text-input-v3-action-submit+
+   #:+zwp-text-input-v3-error-invalid-action+
+   ;; Input method: the global, its contexts, the bridge hooks and the panel
+   ;; objects.
+   #:zwp-input-method-v1
+   #:zwp-input-method-context-v1
+   #:zwp-input-panel-v1
+   #:zwp-input-panel-surface-v1
+   #:zwp-input-method-v1-contexts
+   #:input-method-context-im
+   #:input-method-context-text-input
+   #:input-method-context-active-p
+   #:input-method-context-serial
+   #:input-method-context-pending-delete
+   #:input-method-context-pending-cursor
+   #:input-method-context-preedit-stylings
+   #:input-method-context-preedit-cursor
+   #:input-method-context-keyboard
+   #:input-panel-surface-panel
+   #:input-panel-surface-surface
+   #:input-panel-surface-role
+   #:input-panel-surface-output
+   #:input-panel-surface-position
+   #:display-input-methods
+   #:add-input-method-global
+   #:input-methods-on-display
+   #:send-input-method-activate
+   #:send-input-method-deactivate
+   #:send-input-method-context-surrounding-text
+   #:send-input-method-context-reset
+   #:send-input-method-context-content-type
+   #:send-input-method-context-invoke-action
+   #:send-input-method-context-commit-state
+   #:send-input-method-context-preferred-language
+   #:input-method-commit-string
+   #:input-method-preedit-string
+   #:input-method-preedit-styling
+   #:input-method-preedit-cursor
+   #:input-method-delete-surrounding-text
+   #:input-method-cursor-position
+   #:input-method-modifiers-map
+   #:input-method-keysym
+   #:input-method-grab-keyboard
+   #:input-method-key
+   #:input-method-modifiers
+   #:input-method-language
+   #:input-method-text-direction
+   #:input-method-context-destroyed
+   #:add-input-panel-global
+   #:input-panel-surface-toplevel
+   #:input-panel-surface-overlay
+   #:+input-method-version+
    ;; Globals: what the compositor offers, and the bind that hands it out.
    #:global
    #:global-name

@@ -55,7 +55,8 @@ decomposition is the part worth copying.
 | `cf.types.pointer-constraints` | `wlr_pointer_constraints_v1` | 7 | `zwp_pointer_constraints_v1` state machine in `cl-wayland-server/src/pointer-constraints.lisp` (lock/confine activation over pointer focus, motion and commit); the framework's `src/headless.lisp` freezes the scene cursor under a lock and clamps it into a confine region (D266) |
 | `cf.types.relative-pointer` | `wlr_relative_pointer_v1` | 7 | `zwp_relative_pointer_manager_v1` state machine in `cl-wayland-server/src/relative-pointer.lisp`, `send-relative-motion` as the backend seam, and libinput's unaccelerated deltas in `src/libinput.lisp` (D267) |
 | `cf.types.gestures` | `wlr_pointer_gestures_v1` | 7 | `zwp_pointer_gestures_v1` state machine in `cl-wayland-server/src/pointer-gestures.lisp` (swipe, pinch and hold objects, focus cancellation, inert objects) with libinput's gesture decode and `cf:inject-pointer-gesture` in `src/libinput.lisp`/`src/headless.lisp` (D269) |
-| `cf.types.tablet`, `.ime` | same | 7 | |
+| `cf.types.ime` | `wlr_text_input_v3`, `wlr_input_method_v1` | 7 | `zwp_text_input_manager_v3` (version 2) and `zwp_input_method_v1` state machines in `cl-wayland-server/src/text-input.lisp` and `input-method.lisp` (text-input focus following the keyboard, double-buffered state, commit serial and staged cursor rectangle; input-method contexts, serials and panel roles), with the framework bridge in `src/input-method.lisp` activating/updating/deactivating contexts and translating preedit, commit and delete requests (D270) |
+| `cf.types.tablet` | `wlr_tablet_v2` | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
 | (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and rattoon supervises it on demand in `src/xwayland.lisp` (D262) |
 
@@ -817,6 +818,13 @@ focus stack, cursor shapes and touch are still ahead.*
   its begin's serial, and a focus change cancels any gesture in flight with end's
   `cancelled` set. The gesture manager and objects live in
   `cl-wayland-server/src/pointer-gestures.lisp` and are advertised at version 3.
+- **Text input** (D270): `srv:set-keyboard-focus` also moves text-input focus in
+  `cl-wayland-server/src/text-input.lisp`: every text-input object of the client
+  that gains focus hears `enter`, the old client's objects hear `leave`, and
+  `srv:surface-text-inputs` is what applies a version-2 committed cursor rectangle
+  at `wl_surface.commit`.  The compositor sees commits through
+  `text-input-committed` and focus through `text-input-focus-noted`, which is
+  where the framework's input-method bridge reacts.
 - **Pointer constraints and relative motion** (D266, D267): the constraint state machine
   lives in `cl-wayland-server/src/pointer-constraints.lisp`, and the seat evaluates a
   surface's constraint at the three moments its answer can change -- pointer focus, motion,
@@ -1130,6 +1138,37 @@ first.  The framework decodes libinput's gesture event types 800-807 in
 `src/libinput.lisp`, including finger count, timestamp, swipe/pinch deltas, pinch
 absolute scale and angle delta, and end cancellation; `cf:inject-pointer-gesture` is the
 seam tests and a compositor use to inject the same events.
+
+**text-input-v3 and input-method-v1** (D270): `cl-wayland-server/src/text-input.lisp`
+owns `zwp_text_input_manager_v3` at version 2 and `zwp_text_input_v3`: one object per
+seat, pending state applied atomically at `commit`, `done` carrying the object's commit
+count, state invalidation on enter/leave and committed enable/disable, only one
+enabled text input per seat, validation of `available_actions` (`invalid_action`), the
+version-2 action/language/preedit-hint events and panel hints, and a cursor rectangle
+whose committed copy is applied on the focused surface's next commit.  The framework
+sends text-input events through `srv:send-text-input-preedit-string`,
+`-commit-string`, `-delete-surrounding-text`, `-done`, `-action`, `-language` and
+`-preedit-hint`.
+
+`cl-wayland-server/src/input-method.lisp` owns `zwp_input_method_v1` (a global rather
+than a manager: binding it makes the input method object), `zwp_input_method_context_v1`
+and the input panel's `zwp_input_panel_v1`/`zwp_input_panel_surface_v1` roles.  A
+context is created by `srv:send-input-method-activate` (with server-chosen id and
+`activate` event), receives surrounding_text, content_type, reset, invoke_action,
+commit_state and preferred_language through the `send-input-method-context-*` seams, and
+has a `serial` checked against the `commit_string`/`preedit_string` requests it makes.
+Context requests are hooks (`input-method-commit-string` and friends) whose defaults do
+nothing; the pending delete/cursor/styling state is recorded on the context and consumed
+by the next commit or preedit.  The framework's `src/input-method.lisp` bridge is the
+policy: when the focused text input commits enabled it activates a context on the first
+live input method and sends its state (with reset when the change cause is `other`); on
+disable, focus loss or text-input destruction it deactivates the context; preedit and
+commit requests whose serial matches are translated into text-input events and `done`,
+with delete_surrounding_text's cursor-relative span split into before and after lengths.
+Known limits: no real input method client or on-screen keyboard is exercised; the
+panel role state is exposed through `input-panel-surface-toplevel`/`-overlay` hooks
+with no placement policy; key, modifiers, keysym and language requests are hooks only;
+preedit styling and the old reset-commit string are not translated.
 
 **xdg-output, fractional-scale and viewporter**: one geometry slice.  `xdg-output`
 describes an output's logical rectangle and name; the state is kept on the `wl_output`

@@ -20,8 +20,16 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                (:file "src/client")
                (:file "src/display")
                (:file "src/global")
+               ;; Text-input focus follows the seat's keyboard focus and its
+               ;; version-2 cursor rectangle is applied at wl_surface.commit, so
+               ;; the state machine is loaded before SURFACE and SEAT.
+               (:file "src/text-input")
                (:file "src/shm")
                (:file "src/surface")
+               ;; The input-method contexts are linked to text inputs by the
+               ;; framework; the protocol objects only need the surface role
+               ;; hooks and the keyboard resource class.
+               (:file "src/input-method")
                (:file "src/subcompositor")
                (:file "src/region")
                (:file "src/xdg-shell")

@@ -59,6 +59,10 @@ system is written by hand."
           :components ((:wayland-protocol "relative-pointer-unstable-v1")))
          (:module "pointer-gestures"
           :components ((:wayland-protocol "pointer-gestures-unstable-v1")))
+         (:module "text-input"
+          :components ((:wayland-protocol "text-input-unstable-v3")))
+         (:module "input-method"
+          :components ((:wayland-protocol "input-method-unstable-v1")))
          (:module "xdg-output"
           :components ((:wayland-protocol "xdg-output-unstable-v1")))))))
      (:module "wlr-protocols"

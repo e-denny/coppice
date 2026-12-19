@@ -722,3 +722,82 @@ reaching the wire."
 (defmethod zwp-pointer-gesture-hold-v1.end
     ((object zwp-pointer-gesture-hold-v1) serial time cancelled)
   (send-event object +zwp-pointer-gesture-hold-v1-end+ serial time cancelled))
+
+;;; ---------------------------------------------------------------------------
+;;; Text input
+;;;
+;;; The enter, leave and text events zwp_text_input_v3 sends.  TEXT-INPUT.LISP
+;;; calls these; SEND-EVENT owns the dispatch and version gating, so action,
+;;; language and preedit_hint are skipped for a version-1 client.
+;;; ---------------------------------------------------------------------------
+
+(defmethod zwp-text-input-v3.enter ((object zwp-text-input-v3) surface)
+  (send-event object +zwp-text-input-v3-enter+ surface))
+
+(defmethod zwp-text-input-v3.leave ((object zwp-text-input-v3) surface)
+  (send-event object +zwp-text-input-v3-leave+ surface))
+
+(defmethod zwp-text-input-v3.preedit-string
+    ((object zwp-text-input-v3) text cursor-begin cursor-end)
+  (send-event object +zwp-text-input-v3-preedit-string+
+              text cursor-begin cursor-end))
+
+(defmethod zwp-text-input-v3.commit-string ((object zwp-text-input-v3) text)
+  (send-event object +zwp-text-input-v3-commit-string+ text))
+
+(defmethod zwp-text-input-v3.delete-surrounding-text
+    ((object zwp-text-input-v3) before-length after-length)
+  (send-event object +zwp-text-input-v3-delete-surrounding-text+
+              before-length after-length))
+
+(defmethod zwp-text-input-v3.done ((object zwp-text-input-v3) serial)
+  (send-event object +zwp-text-input-v3-done+ serial))
+
+(defmethod zwp-text-input-v3.action ((object zwp-text-input-v3) action serial)
+  (send-event object +zwp-text-input-v3-action+ action serial))
+
+(defmethod zwp-text-input-v3.language ((object zwp-text-input-v3) language)
+  (send-event object +zwp-text-input-v3-language+ language))
+
+(defmethod zwp-text-input-v3.preedit-hint
+    ((object zwp-text-input-v3) start end hint)
+  (send-event object +zwp-text-input-v3-preedit-hint+ start end hint))
+
+;;; ---------------------------------------------------------------------------
+;;; Input method
+;;;
+;;; The activate and deactivate events of zwp_input_method_v1 and the context
+;;; events of zwp_input_method_context_v1.  INPUT-METHOD.LISP calls these.
+;;; ---------------------------------------------------------------------------
+
+(defmethod zwp-input-method-v1.activate ((object zwp-input-method-v1) id)
+  (send-event object +zwp-input-method-v1-activate+ id))
+
+(defmethod zwp-input-method-v1.deactivate
+    ((object zwp-input-method-v1) context)
+  (send-event object +zwp-input-method-v1-deactivate+ context))
+
+(defmethod zwp-input-method-context-v1.surrounding-text
+    ((object zwp-input-method-context-v1) text cursor anchor)
+  (send-event object +zwp-input-method-context-v1-surrounding-text+
+              text cursor anchor))
+
+(defmethod zwp-input-method-context-v1.reset
+    ((object zwp-input-method-context-v1))
+  (send-event object +zwp-input-method-context-v1-reset+))
+
+(defmethod zwp-input-method-context-v1.content-type
+    ((object zwp-input-method-context-v1) hint purpose)
+  (send-event object +zwp-input-method-context-v1-content-type+ hint purpose))
+
+(defmethod zwp-input-method-context-v1.invoke-action
+    ((object zwp-input-method-context-v1) button index)
+  (send-event object +zwp-input-method-context-v1-invoke-action+ button index))
+
+(defmethod zwp-input-method-context-v1.commit-state
+    ((object zwp-input-method-context-v1) serial)
+  (send-event object +zwp-input-method-context-v1-commit-state+ serial))
+
+(defmethod zwp-input-method-context-v1.preferred-language
+    ((object zwp-input-method-context-v1) language)
+  (send-event object +zwp-input-method-context-v1-preferred-language+ language))
