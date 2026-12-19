@@ -168,10 +168,10 @@ assertions.  Returns UNTIL's value when it becomes true, or NIL when SECONDS exp
                         (wayland.server:xdg-toplevel-app-id toplevel)
                         (wayland.server:xdg-toplevel-configure-states toplevel))
                 (unless (equal (wayland.server:xdg-toplevel-title toplevel)
-                               "coppice nested")
+                               "rattoon nested")
                   (fail "the parent did not receive our title"))
                 (unless (equal (wayland.server:xdg-toplevel-app-id toplevel)
-                               "coppice")
+                               "rattoon")
                   (fail "the parent did not receive our app-id"))
                 (unless (member wayland.server:+xdg-toplevel-state-activated+
                                 (wayland.server:xdg-toplevel-configure-states toplevel))

@@ -412,8 +412,8 @@ to RESIZE-OUTPUT."
          (toplevel (wc:xdg-surface.get-toplevel shell)))
     (setf (nested-xdg-surface backend) shell
           (nested-toplevel backend) toplevel)
-    (wc:xdg-toplevel.set-title toplevel "coppice nested")
-    (wc:xdg-toplevel.set-app-id toplevel "coppice")
+    (wc:xdg-toplevel.set-title toplevel "rattoon nested")
+    (wc:xdg-toplevel.set-app-id toplevel "rattoon")
     (push (lambda (event &rest arguments)
             (declare (ignore arguments))
             (when (eq event :close)
@@ -497,7 +497,7 @@ the parent run its own reactor.  It defaults to NIL, which is right when the par
 another process, because then the socket read is all the waiting there is.
 COMPOSITOR-CLASS is passed through to MAKE-HEADLESS-COMPOSITOR and defaults to
 HEADLESS:HEADLESS-COMPOSITOR: the nested session runs that class's policy (cl-tinywl's,
-coppice's) for placement and input, so it behaves as that compositor does on an output
+rattoon's) for placement and input, so it behaves as that compositor does on an output
 of its own.
 
 Returns a NESTED-BACKEND.  The nested compositor's own display is

@@ -1,7 +1,7 @@
 ;;;; SPDX-FileCopyrightText: 2026 Edgar Denny
 ;;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;;
-;;;; Xwayland gate: a real headless coppice session, the real xwayland-satellite, and
+;;;; Xwayland gate: a real headless rattoon session, the real xwayland-satellite, and
 ;;;; a real X11 client (xprop) exercising on-demand startup, DISPLAY for children,
 ;;;; crash restart and display cleanup.
 ;;;;
@@ -16,7 +16,7 @@
 ;;;; serve another client.
 
 (require :sb-posix)
-(asdf:load-system "coppice")
+(asdf:load-system "rattoon")
 
 (in-package #:cl-user)
 
@@ -45,7 +45,7 @@
       (let ((value (funcall predicate)))
         (when value (return value))
         (when (> (get-internal-real-time) deadline) (return nil))
-        (coppice:advance session :timeout 0.01)))))
+        (rattoon:advance session :timeout 0.01)))))
 
 (defun read-file-if-present (path)
   "PATH's contents as a string, or an empty string when nothing was written."
@@ -83,10 +83,10 @@ not finish within TIMEOUT seconds."
     (let ((restarted (pump-until
                       session
                       (lambda ()
-                        (let ((current (coppice::xwayland-supervisor-process supervisor)))
+                        (let ((current (rattoon::xwayland-supervisor-process supervisor)))
                           (and current
                                (not (eq current process))
-                               (coppice:xwayland-process-alive-p current))))
+                               (rattoon:xwayland-process-alive-p current))))
                       10)))
       (check restarted "the supervisor restarted the satellite after a crash")
       (when restarted
@@ -109,31 +109,31 @@ not finish within TIMEOUT seconds."
          (lock-path nil))
     (unwind-protect
          (progn
-           (setf session (coppice:start :mode :headless
+           (setf session (rattoon:start :mode :headless
                                        :width 320 :height 240
                                        :workspace-count 1
                                        :display-name "wayland-0"
                                        :runtime-dir runtime-dir
                                        :state-file nil :config-path nil))
-           (setf compositor (coppice:session-compositor session))
-           (coppice:set-xwayland :enabled t)
-           (setf supervisor (coppice:compositor-xwayland-supervisor compositor))
+           (setf compositor (rattoon:session-compositor session))
+           (rattoon:set-xwayland :enabled t)
+           (setf supervisor (rattoon:compositor-xwayland-supervisor compositor))
            (check supervisor "a supervisor and its X11 listening socket were created")
-           (let ((display (coppice:xwayland-display compositor)))
+           (let ((display (rattoon:xwayland-display compositor)))
              (check display "a display was allocated (~A)" display)
              (when supervisor
-               (let ((number (coppice::xwayland-supervisor-display-number supervisor)))
-                 (setf socket-path (coppice::x11-socket-path number)
-                       lock-path (coppice::x11-lock-path number))
+               (let ((number (rattoon::xwayland-supervisor-display-number supervisor)))
+                 (setf socket-path (rattoon::x11-socket-path number)
+                       lock-path (rattoon::x11-lock-path number))
                  (check (probe-file socket-path)
                         "the filesystem X11 socket exists at ~A" socket-path)
                  (check (probe-file lock-path)
                         "and the display lock exists at ~A" lock-path)
-                 (check (null (coppice::xwayland-supervisor-process supervisor))
+                 (check (null (rattoon::xwayland-supervisor-process supervisor))
                         "nothing is running before an X client connects")
                  (check (search (format nil "DISPLAY=~A" display)
                                 (format nil "~{~A~^ ~}"
-                                        (coppice::spawn-environment compositor)))
+                                        (rattoon::spawn-environment compositor)))
                         "a child's environment points at this X display")
                  (multiple-value-bind (finished status output errors)
                      (run-xprop session display runtime-dir 20)
@@ -143,13 +143,13 @@ not finish within TIMEOUT seconds."
                           status (string-right-trim '(#\Newline) errors))
                    (check (search "_NET_SUPPORTING_WM_CHECK" output)
                           "xprop read the root window properties set by the satellite")
-                   (let ((process (coppice::xwayland-supervisor-process supervisor)))
-                     (check (and process (coppice:xwayland-process-alive-p process))
+                   (let ((process (rattoon::xwayland-supervisor-process supervisor)))
+                     (check (and process (rattoon:xwayland-process-alive-p process))
                             "on-demand startup left the satellite running")
-                     (when (and process (coppice:xwayland-process-alive-p process))
+                     (when (and process (rattoon:xwayland-process-alive-p process))
                        (check-restart session supervisor display runtime-dir process))))))))
       (when session
-        (ignore-errors (coppice:stop session)))
+        (ignore-errors (rattoon:stop session)))
       (when socket-path
         (check (not (probe-file socket-path)) "stopping removed the X11 socket"))
       (when lock-path

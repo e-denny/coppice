@@ -19,5 +19,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 exec sbcl --noinform --non-interactive --no-userinit --no-sysinit \
   "${sbcl_evals[@]}" \
   --load "$repo_root/scripts/screenshot.lisp" \
-  --eval '(uiop:quit (coppice-screenshot:main))' \
+  --eval '(uiop:quit (rattoon-screenshot:main))' \
   -- "$@"

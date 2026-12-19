@@ -18,7 +18,7 @@
   (:use #:cl #:rove)
   (:local-nicknames (#:ffi #:wayland.ffi))
   (:documentation
-   "Tests for coppice's eval channel: forms in, printed values out."))
+   "Tests for rattoon's eval channel: forms in, printed values out."))
 
 (in-package #:wayland.test.eval-channel)
 
@@ -38,7 +38,7 @@
 
 (defun start-session (directory &key (name "eval") read-only (deadline 5.0) socket)
   "A headless session with the eval channel on, in DIRECTORY, named NAME."
-  (coppice:start :mode :headless :width 200 :height 150
+  (rattoon:start :mode :headless :width 200 :height 150
                  :display-name name
                  :runtime-dir directory
                  :state-file nil :config-path nil
@@ -54,12 +54,12 @@ The runtime directory is removed afterwards whether BODY succeeds or signals."
           (,session (start-session directory :name ,name :read-only ,read-only
                                             :deadline ,deadline)))
      (unwind-protect (locally ,@body)
-       (coppice:stop ,session)
+       (rattoon:stop ,session)
        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 (defun channel-socket (session)
   "The eval socket's path for SESSION."
-  (coppice:eval-channel-path (coppice:session-eval-channel session)))
+  (rattoon:eval-channel-path (rattoon:session-eval-channel session)))
 
 (defun connect (session)
   "A connected client descriptor for SESSION's eval socket."
@@ -78,7 +78,7 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
         (collected (make-array 0 :element-type '(unsigned-byte 8)
                                :adjustable t :fill-pointer 0)))
     (loop repeat cycles
-          do (coppice:advance session :timeout timeout)
+          do (rattoon:advance session :timeout timeout)
              (loop
                (multiple-value-bind (count eof)
                    (ffi:read-into fd buffer 0 (length buffer))
@@ -130,7 +130,7 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
       (unwind-protect
            (progn
              (send fd "(+ 1")
-             (coppice:advance session :timeout 0.01)
+             (rattoon:advance session :timeout 0.01)
              (ok (equal "" (receive session fd :cycles 5))
                  "a form that is not complete yet is not an error, and not answered")
              (send fd " 2)")
@@ -204,23 +204,23 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
              (let ((reply (receive session fd)))
                (ok (search "read-only" reply)
                    (format nil "a definition is refused, got ~S" reply)))
-             (send fd "(length (coppice:workspaces))")
+             (send fd "(length (rattoon:workspaces))")
              (ok (equal "9" (string-trim '(#\Newline) (receive session fd)))
                  "a query is answered: the channel is a guard, not a closed door"))
         (ffi:close-fd fd)))))
 
 (deftest a-channel-that-was-not-asked-for-is-not-there
   (let* ((directory (make-runtime-directory))
-         (session (coppice:start :mode :headless :width 200 :height 150
+         (session (rattoon:start :mode :headless :width 200 :height 150
                                  :display-name "eval-off" :runtime-dir directory
                                  :state-file nil :config-path nil)))
     (unwind-protect
          (progn
-           (ok (null (coppice:session-eval-channel session))
+           (ok (null (rattoon:session-eval-channel session))
                "no --eval-socket, no channel")
-           (ok (not (probe-file (merge-pathnames "coppice-eval.sock" directory)))
+           (ok (not (probe-file (merge-pathnames "rattoon-eval.sock" directory)))
                "and no socket file was left behind"))
-      (coppice:stop session)
+      (rattoon:stop session)
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))
 
 ;;; ---------------------------------------------------------------------------
@@ -233,7 +233,7 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
           (directory (make-runtime-directory)))
       (unwind-protect
            (progn
-             (ok (signals (coppice:start :mode :headless :width 200 :height 150
+             (ok (signals (rattoon:start :mode :headless :width 200 :height 150
                                          :display-name "eval-clash" :runtime-dir directory
                                          :state-file nil :config-path nil
                                          :eval-socket path)
@@ -243,7 +243,7 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
 
 (deftest a-stale-socket-is-replaced
   (let* ((directory (make-runtime-directory))
-         (path (namestring (merge-pathnames "coppice-eval.sock" directory)))
+         (path (namestring (merge-pathnames "rattoon-eval.sock" directory)))
          (session nil))
     (unwind-protect
          (progn
@@ -261,5 +261,5 @@ tries the descriptor once.  An empty string means nothing arrived within CYCLES.
                     (ok (equal "11" (string-trim '(#\Newline) (receive session fd)))
                         "and answers, so it is the new channel that listens"))
                (ffi:close-fd fd))))
-      (when session (coppice:stop session))
+      (when session (rattoon:stop session))
       (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t)))))

@@ -95,8 +95,8 @@ and calling the framework `cl-wlroots` implies a binding.
 
 **Decision.** Umbrella repo `cl-wayland-project`; systems `cl-wayland-core`,
 `cl-wayland-client`, `cl-wayland-server`, `cl-compositor-framework`, `cl-tinywl`,
-`cl-coppice`. Lisp packages: `wayland.wire`, `wayland.protocol`, `wayland.server`,
-`wayland.client`, `cf` (nickname for `cl-compositor-framework`), `coppice`.
+`cl-rattoon`. Lisp packages: `wayland.wire`, `wayland.protocol`, `wayland.server`,
+`wayland.client`, `cf` (nickname for `cl-compositor-framework`), `rattoon`.
 
 ---
 
@@ -109,7 +109,7 @@ protocol XML file into Lisp forms, so adding a protocol needs no build-system su
 Hand-written protocol bindings rot; generated ones track `wayland-protocols` releases.
 
 **Decision.** Vendor `wayland.xml`, `wayland-protocols/*`, `wlr-protocols/*` and our own
-`coppice-*.xml` under `protocols/`. Provide an ASDF component type that turns any of them
+`rattoon-*.xml` under `protocols/`. Provide an ASDF component type that turns any of them
 into interface classes, enum keywords, opcode constants, dispatch tables and
 documentation strings. Generated code is *metadata-driven with static fast paths*: a
 runtime generic marshaller exists for protocols loaded after boot, but hot paths
@@ -175,7 +175,7 @@ because redefinition happens *between* dispatches, not inside them.
 
 ---
 
-## D10 — `cl-coppice` targets daily-driver parity, not Umbriel's eye candy
+## D10 — `cl-rattoon` targets daily-driver parity, not Umbriel's eye candy
 
 **Status:** accepted (user requirement)
 
@@ -202,7 +202,7 @@ s-expression config is read by `read`, validated as data, macro-expandable, and 
 code: keybinds can call named commands, layouts can be parameterised. TOML would mean a
 parser dependency and a second configuration language underneath the first.
 
-**Decision.** `~/.config/coppice/init.lisp` is the canonical config. It is a list of
+**Decision.** `~/.config/rattoon/init.lisp` is the canonical config. It is a list of
 declarative sections (`output`, `layout`, `bind`, `device`, `rule`, `layer-rule`, `startup`,
 `env`), read with `*read-eval*` bound to `nil` in a dedicated package, validated against a
 per-section schema, and applied atomically with rollback. Keybindings reference *registered
@@ -211,7 +211,7 @@ available only behind an explicit `(enable-lisp-config)` opt-in.
 
 Design details in [`docs/config-and-control.md`](docs/config-and-control.md).
 
-**Consequences.** No TOML parser; config is inspectable (`(coppice:current-config)`),
+**Consequences.** No TOML parser; config is inspectable (`(rattoon:current-config)`),
 diffable, and reloadable with precise diagnostics (line numbers, unknown keys, range
 errors). The REPL and the config speak the same language. Umbriel users need a translation
 table; a TOML compatibility reader is explicitly **not** planned, because it would
@@ -242,7 +242,7 @@ Its actual requirements were checked against the project's README, not assumed:
 **Decision.** Defer X to phase 6/7 and support `xwayland-satellite` as a supervised child
 process. On-demand activation uses its `-listenfd` mode (spawn with a display number and a
 listening fd, as niri does); otherwise it starts after compositor init and X clients get
-`DISPLAY` pointing at it. No X protocol code, no XWM, no X selection bridge in `cl-coppice`.
+`DISPLAY` pointing at it. No X protocol code, no XWM, no X selection bridge in `cl-rattoon`.
 
 **Consequences.** The Xwayland cost collapses from "thousands of lines" to "spawn and
 supervise a process", because we implement `xdg-shell` and `viewporter` anyway. X clipboard
@@ -264,7 +264,7 @@ patent grant and anti-tivoization terms, and is what river, niri and dwl use; "o
 the project can move to a future GPL version without tracking down every contributor.
 
 **Decision.** GPL-3.0-or-later for **all** systems — `cl-wayland-core`, `cl-wayland-client`,
-`cl-wayland-server`, `cl-compositor-framework`, `cl-tinywl`, `cl-coppice` — plus the
+`cl-wayland-server`, `cl-compositor-framework`, `cl-tinywl`, `cl-rattoon` — plus the
 documentation in `docs/`. One `LICENSE` at the repository root (the canonical GPL-3.0 text,
 already committed), SPDX headers in source files
 (`;; SPDX-License-Identifier: GPL-3.0-or-later`), and a short notice in each `.asd`.
@@ -280,7 +280,7 @@ unproblematic.
   the framework is a commons, and improvements to it flow back.
 - **Wayland clients are unaffected.** Firefox, kitty, GTK and Qt apps talk to the compositor
   over a socket using a protocol; that is not linking or a derivative work, so no client
-  becomes GPL by running on `cl-coppice`. The same holds for programs that send forms over the
+  becomes GPL by running on `cl-rattoon`. The same holds for programs that send forms over the
   eval channel.
 - Code that may be *copied* narrows: GPL-3 code (river, niri, dwl, sway where GPL) is
   compatible with attribution; GPL-2.0-only code is not, and neither is code with no license.
@@ -310,13 +310,13 @@ Common Lisp the running image is addressable, and a form is the message.
 
 **Decision.** No command registry and no IPC protocol.
 
-- The control surface is package `coppice`: exported command and query **functions** with
+- The control surface is package `rattoon`: exported command and query **functions** with
   lambda lists and docstrings (`focus`, `workspaces`, `dispatch`, `reload-config`, …).
 - Humans attach SLY/SLIME and evaluate anything, between dispatches (D9).
 - Non-image processes (scripts, bars, test harnesses) use a local **eval channel**: a 0600
   Unix socket that reads s-expressions and returns printed values, executes at safe points
   under a deadline, and never enters the debugger.
-- Events are closures: `(coppice:subscribe (lambda (event) …))` in the image; a client that
+- Events are closures: `(rattoon:subscribe (lambda (event) …))` in the image; a client that
   wants a stream sends that one form with its own stream captured. No event bus, no schema.
 - Panels, notifiers and lockers stay separate Wayland clients using protocols
   (`wlr-layer-shell`, `wlr-foreign-toplevel`, `ext-session-lock`), not IPC.
@@ -3784,7 +3784,7 @@ context exists -- **12 checks**, passing here.  A machine with no libEGL or no u
 driver answers 77 and the clause skips, because a GPU is what phase 5 adds and not
 what the framework requires: libEGL is loaded on demand, which is why
 `check-loads.sh` still reports `purity: no libwayland or libwlroots in the image` and
-`loaded cl-coppice`.  The suite goes from 502 to **506 tests in nineteen suites**
+`loaded cl-rattoon`.  The suite goes from 502 to **506 tests in nineteen suites**
 (`./scripts/run-tests.sh`, PASSED): four in `wayland.test.render` that make the seam
 an interface rather than a rename -- the default target comes from the reference
 renderer and knows its own geometry; a **second renderer defined in the test**, with
@@ -4177,7 +4177,7 @@ against the buffer it came from rather than counting frames; a second test takes
 is a region (the pointer band) and asserts the next frame copies exactly that band, paints
 nothing, and lands the same pixels.  Suite **515 -> 518 tests in nineteen suites**, gate
 **26 passed, 0 failed, 2 skipped**, parity unchanged at headless **53** and nested **62**
-with descriptors `4 -> 4`, `loaded cl-coppice`, purity clean.
+with descriptors `4 -> 4`, `loaded cl-rattoon`, purity clean.
 
 **Confirmed on the screen.**  The user ran the GPU path on VT 2 with an animating
 `weston-simple-shm`, a terminal and Emacs, and reported "looks much better";
@@ -4251,7 +4251,7 @@ assert that the frame paints that band and `compositor-frame-copy` is NIL.  That
 51% case, as a unit test.  Suite **518 -> 520 tests in nineteen suites**; gate **26
 passed, 0 failed, 2 skipped**; parity headless **53**, nested **62**, descriptors `4 -> 4`;
 clause 27 **9 checks** and clause 28 **8 checks**, both unchanged and both still exact;
-`loaded cl-coppice`, purity clean.
+`loaded cl-rattoon`, purity clean.
 
 The bug this slice was told about by an older test, which is the reason to record it: the
 first wiring let the *preparer* skip copying when it could not offer one, and the compositor
@@ -4324,7 +4324,7 @@ emacs look wrong — they are not even close", and no way to photograph the scre
    byte order would draw every frame with the wrong colours, and nothing in a frame says so.
 3. **A session takes its own screenshots**, because a pixel difference needs a file from
    both sides.  `Print` is bound to `write-screenshot`, which writes the frame to
-   `$XDG_CACHE_HOME/cl-coppice/screenshot-<time>-<frame>.png`.  Not a shortcut around
+   `$XDG_CACHE_HOME/cl-rattoon/screenshot-<time>-<frame>.png`.  Not a shortcut around
    screencopy (phase 6): a VT session's render target *is* the scanout buffer (D71), so the
    pixels the CRTC reads are in this process and asking for them is a function call.
 4. **The readback learns which way up a target is.**  Taking a screenshot exposed
@@ -4356,7 +4356,7 @@ blue (`#x0000FF`), and the readback-is-the-mapping check; **12 checks**.  Clause
 "the driver takes a client's pixel order", **13 checks**.  Suite **520 -> 521 tests in
 nineteen suites** (the screenshot's own test: a frame, a temporary cache directory, a file
 that begins with the PNG signature); gate **26 passed, 0 failed, 2 skipped**; parity
-headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-coppice`, purity clean.
+headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-rattoon`, purity clean.
 
 **Confirmed.**  The user re-ran the GPU path on VT 2 and reported "the colors are fixed, as
 well as the wheel behavior" — so the byte order reaches the screen as red-is-red, and a
@@ -4454,7 +4454,7 @@ a failed `wl_buffer` and a `failed` event instead, which is the recovery path th
 `wayland.test.dmabuf`: the filter, the empty-modifier rule, `MOD_INVALID`, names and the
 alpha rule, a renderer with no import path, drawability before and after an import, and the
 reference renderer refusing a dma-buf); gate **26 -> 27 passed, 0 failed, 2 skipped**; parity
-headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-coppice`, purity clean.
+headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-rattoon`, purity clean.
 
 What this does not do: no feedback object (v4+), so a client that insists on `main_device`
 and tranches cannot bind higher than 3 — which is most modern toolkits' *preferred* path but
@@ -4533,7 +4533,7 @@ does not depend on where the square is.)  The gate's own INCOMPLETE case changed
 for a one-plane format" (now legal) to "plane 2 without plane 1" (a genuine gap).  Suite
 unchanged at **528 tests in twenty suites**; gate **27 passed, 0 failed, 2 skipped**;
 clauses 26/27/28 unchanged; parity headless **53**, nested **62**, descriptors `4 -> 4`;
-`loaded cl-tinywl`, `loaded cl-coppice`; purity clean.
+`loaded cl-tinywl`, `loaded cl-rattoon`; purity clean.
 
 **Confirmed.**  The user re-ran the same VT-2 session with the fix and reported "I now see
 the multi-colored cube going diagonally across the top left corner of the screen -- looks
@@ -4601,7 +4601,7 @@ scale 2 becomes the surface's own rectangle and damage that starts outside keeps
 part inside (`wayland.test.scene`), and a rectangle whose far edge overflows 32 bits adds
 nothing while one that just fits is kept (`wayland.test.render`).  Suite **528 -> 530
 tests in twenty suites**; gate **27 passed, 0 failed, 2 skipped**; parity headless **53**,
-nested **62**, descriptors `4 -> 4`; `loaded cl-coppice`; purity clean.
+nested **62**, descriptors `4 -> 4`; `loaded cl-rattoon`; purity clean.
 
 What this does not do: the protocol layer still records a client's damage rectangle as it
 arrived, unvalidated; the clipping happens where the damage is used, which is the only
@@ -4656,7 +4656,7 @@ presenting for its 600 frames with no `VK_ERROR`.  So version 3 is enough for RA
 well as for EGL: the feedback objects of v4+ are still unimplemented, and still not
 required by any client tested here.  Suite unchanged at **530 tests in twenty suites**;
 gate **27 passed, 0 failed, 2 skipped**; parity headless **53**, nested **62**, descriptors
-`4 -> 4`; `loaded cl-coppice`; purity clean.
+`4 -> 4`; `loaded cl-rattoon`; purity clean.
 
 What this does not do: it does not test `vkcube`'s *presentation modes*, explicit sync or
 direct scanout (none of which phase 5 has); it does not raise the advertised
@@ -4742,7 +4742,7 @@ in `wayland.test.render` pin the surface-to-buffer mapping: 1:1, buffer scale 2,
 90-degree turn, 180 degrees, a rectangle hanging off the surface, one entirely outside it,
 and GTK's `(0 0 INT_MAX INT_MAX)` damage clipped to the buffer); gate **27 passed, 0
 failed, 2 skipped**; clauses 26/27/28/29 = **13/24/12/33**;
-parity headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-coppice`, purity
+parity headless **53**, nested **62**, descriptors `4 -> 4`; `loaded cl-rattoon`, purity
 clean.
 
 One defect was found in the gate itself while running it: clause 29's "the next frame
@@ -5447,29 +5447,29 @@ the next slice. What phase 4 has now is: items 1, 3 and 5 walked on 2026-11-27, 
 compositor that is *drawing* (D84-D86) but with those two exceptions open, and item 4 measured
 here.
 
-## D89 — The system, the directory and the remote are called `coppice`
+## D89 — The system, the directory and the remote are called `rattoon`
 
 **Date:** 2026-11-29
-**Status:** accepted and applied: ASDF system and directory `coppice/`, GitHub repository
-`e-denny/coppice`. Suite green, `loaded coppice`, purity clean.
+**Status:** accepted and applied: ASDF system and directory `rattoon/`, GitHub repository
+`e-denny/rattoon`. Suite green, `loaded rattoon`, purity clean.
 **Slice:** naming, not behaviour -- no code path changed
 
-The sixth system was called `cl-coppice`, and the `cl-` named the *language* on a repository
+The sixth system was called `cl-rattoon`, and the `cl-` named the *language* on a repository
 where every system is Common Lisp. It distinguished nothing: `cl-wayland-core` and
 `cl-tinywl` are equally Lisp. What it did was put a prefix between the name and everything that
-already used the short form -- package `coppice` (phase 0), `~/.config/coppice/init.lisp` (D11),
-`(coppice:reload-config)`, `coppice-cmd`, `coppice.layout`. The name people type was right the
+already used the short form -- package `rattoon` (phase 0), `~/.config/rattoon/init.lisp` (D11),
+`(rattoon:reload-config)`, `rattoon-cmd`, `rattoon.layout`. The name people type was right the
 first time; the system name was the outlier.
 
 **What moved.**
 
 | | before | after |
 |---|---|---|
-| ASDF system, `.asd` file | `cl-coppice`, `cl-coppice/cl-coppice.asd` | `coppice`, `coppice/coppice.asd` |
-| directory | `cl-coppice/` | `coppice/` (both files a `git mv`, so history follows) |
-| GitHub remote | `e-denny/cl-coppice` | `e-denny/coppice` (`gh repo rename`, `origin` updated) |
-| descriptive strings | `"cl-coppice"` make, `"cl-coppice nested"` title, `"cl-coppice"` app-id | `"coppice"`, `"coppice nested"`, `"coppice"` |
-| screenshot directory (D76) | `$XDG_CACHE_HOME/cl-coppice/` | `$XDG_CACHE_HOME/coppice/` |
+| ASDF system, `.asd` file | `cl-rattoon`, `cl-rattoon/cl-rattoon.asd` | `rattoon`, `rattoon/rattoon.asd` |
+| directory | `cl-rattoon/` | `rattoon/` (both files a `git mv`, so history follows) |
+| GitHub remote | `e-denny/cl-rattoon` | `e-denny/rattoon` (`gh repo rename`, `origin` updated) |
+| descriptive strings | `"cl-rattoon"` make, `"cl-rattoon nested"` title, `"cl-rattoon"` app-id | `"rattoon"`, `"rattoon nested"`, `"rattoon"` |
+| screenshot directory (D76) | `$XDG_CACHE_HOME/cl-rattoon/` | `$XDG_CACHE_HOME/rattoon/` |
 
 Sixteen files (seventeen with this entry), and three of them are the ones a gate reads: `scripts/check-loads.sh` loads the
 system by name, `scripts/nested-gate.lisp` asserts the title and app-id the nested backend sends
@@ -5479,24 +5479,24 @@ and the gate still describes what it checks. The rest is prose in `README.md`, `
 re-padded rather than left short.
 
 **Evidence.** 20 suites, **557 tests, 0 failed, 0 skipped**. `scripts/check-loads.sh` loads all
-six systems from a clean image and prints `loaded coppice`; the purity clause still reports
-`purity: no libwayland or libwlroots in the image`. `grep -rIn cl-coppice` outside `DECISIONS.md`
+six systems from a clean image and prints `loaded rattoon`; the purity clause still reports
+`purity: no libwayland or libwlroots in the image`. `grep -rIn cl-rattoon` outside `DECISIONS.md`
 returns nothing.
 
 **What this does not do.** It does not rewrite history. Entries D1-D88 keep the old string where
-it names what was run at the time -- `loaded cl-coppice` is a line of output from that day's
+it names what was run at the time -- `loaded cl-rattoon` is a line of output from that day's
 `check-loads.sh`, and editing it would make the record claim a command that was never run. This
 entry is the pointer for a reader who greps for the old name. Nor does it rename the checkout:
 the working directory stays `~/Projects/cl-wayland-project`, which was never the compositor's
 name. GitHub keeps a redirect from the old repository URL, so an existing clone keeps fetching
 without a `git remote set-url`; a *new* clone must use the new URL. And the one screenshot written before
-today is still in `~/.cache/cl-coppice/` (33 MB, 2026-11-28), where nothing will look for it
+today is still in `~/.cache/cl-rattoon/` (33 MB, 2026-11-28), where nothing will look for it
 again -- kept, not copied, not moved.
 
-**The lesson.** A placeholder name is cheap to choose and expensive to keep: `cl-coppice` sat in
+**The lesson.** A placeholder name is cheap to choose and expensive to keep: `cl-rattoon` sat in
 the plan, the docs, a gate's expected title and a cache path for six phases because renaming
 touched seventeen files. The prefix was never load-bearing -- the package inside the system was
-already `coppice` -- which is the sign of a name chosen before the project could tell you what it
+already `rattoon` -- which is the sign of a name chosen before the project could tell you what it
 was. Name the thing people type.
 
 ## D90 — A teardown that finds its descriptor closed is not a failure
@@ -6390,7 +6390,7 @@ the line says so instead of blaming the framebuffer.
 **Evidence.** One new test (577 total) covers all three verdicts and the shape of the line: the
 plane and framebuffer are named, an accepted probe prints `accepted` rather than a zero errno, a
 refused one carries the kernel's number, and two refusals are not reported as "the rectangles
-are the trigger".  `check-loads`: `loaded coppice`, no libwayland or libwlroots in the image.
+are the trigger".  `check-loads`: `loaded rattoon`, no libwayland or libwlroots in the image.
 `drm-gate`: 55 checks, 0 failed on `card1`.
 
 **What this does not do.** It does not fix the cursor plane, and it changes nothing on the
@@ -8521,11 +8521,11 @@ prints a zero it did not measure.
 
 ---
 
-## D137 -- `coppice` starts with a model, not a config: one output, nine workspaces, a layout
+## D137 -- `rattoon` starts with a model, not a config: one output, nine workspaces, a layout
 
 **Date:** 2026-12-02
 **Status:** implemented, tested and **walked with a real client**: **659 tests, 0 failed**
-(20 new in `wayland.test.coppice`); a headless session maps `weston-simple-shm` into
+(20 new in `wayland.test.rattoon`); a headless session maps `weston-simple-shm` into
 workspace 1, focuses it, places it at the output's origin, and hides it when workspace 2 is
 switched to.
 **Slice:** phase 6's core item -- the compositor object, one output, its workspaces, and a
@@ -8577,10 +8577,10 @@ says so before adding one.
 **What the slice deliberately leaves out.**  The session is headless.  Nested and DRM
 sessions, crash-safe shutdown and the state file are the rest of the roadmap's first core
 item; the output/workspace split is already the shape those need, because a second output
-is another `COPPICE-OUTPUT` in a list rather than a rewrite.  There is no config reader,
-no rules, no scrolling layout, no launch binding and no eval channel yet: `coppice:main`
+is another `RATTOON-OUTPUT` in a list rather than a rewrite.  There is no config reader,
+no rules, no scrolling layout, no launch binding and no eval channel yet: `rattoon:main`
 takes five options and the running image is reached by attaching a REPL.  The default
-socket name is `coppice-1`, not `wayland-0`, for the same reason tinywl uses `tinywl-1`:
+socket name is `rattoon-1`, not `wayland-0`, for the same reason tinywl uses `tinywl-1`:
 the session this compositor is developed inside very likely owns `wayland-0`.
 
 **The lesson.**  A workspace and a scene are both lists of windows, and the temptation is to
@@ -8596,7 +8596,7 @@ meaning.
 
 **Date:** 2026-12-02
 **Status:** implemented, tested and **walked in all three modes that this machine can
-walk**: **666 tests, 0 failed** (27 in `wayland.test.coppice`, seven new); a nested coppice
+walk**: **666 tests, 0 failed** (27 in `wayland.test.rattoon`, seven new); a nested rattoon
 inside the session this was written in took `weston-simple-shm`, titled it, and laid it out;
 a headless session on a temp `XDG_STATE_HOME` wrote `(:version 1 :outputs (("output-1"
 "1")))` with mode 0600 when SIGTERM ended it, and a session that finds a workspace name in
@@ -8613,14 +8613,14 @@ display and a frame in memory; a nested one is a window in somebody else's sessi
 VT one holds a seat, a card, an input driver and the right to program a CRTC.  Those are
 different things to open and different things to close in a different order, and the
 compositor is the one part they share.  So `SESSION` owns them, `START` opens them and
-`STOP` gives them back, and `COPPICE:*SESSION*` is what a REPL reaches.  `MAKE-COPPICE`
+`STOP` gives them back, and `RATTOON:*SESSION*` is what a REPL reaches.  `MAKE-RATTOON`
 stays as the headless constructor, which is also what the unit tests build when they want
 a model and not a screen.
 
 **A backend that creates the compositor needs a second entry point.**  The nested backend
 calls `MAKE-HEADLESS-COMPOSITOR` itself, with the class it was given, because it has to own
 the display from the first byte.  So the policy -- output, workspaces, bindings, state --
-moved into `INITIALIZE-COPPICE`, which runs after the compositor exists whichever backend
+moved into `INITIALIZE-RATTOON`, which runs after the compositor exists whichever backend
 made it.  A nested window resized by its parent updates the framework's compositor size,
 and `SYNC-OUTPUT-SIZE` copies that to the output once per cycle, so the layout follows the
 window rather than the size the session asked for at startup.
@@ -8678,7 +8678,7 @@ has to mean something stronger than `*READ-EVAL*` NIL.
 **The reader refuses every `#` macro, not just `#.`.**  `*READ-EVAL*` NIL stops `#.`, but
 `#'`, `#x`, `#\`, `#;` and the rest are still there, and a config file needs none of them.
 The readtable is a copy of the standard one with every dispatch macro replaced by a
-function that signals `CONFIG-ERROR`.  The symbols are read into `COPPICE.CONFIG`, a
+function that signals `CONFIG-ERROR`.  The symbols are read into `RATTOON.CONFIG`, a
 package with no functions in it, so a form is a list of symbols and values and nothing
 can be called on the way in.  The file is capped at 512 KiB, each form at 32 levels of
 nesting, and the file at 4096 forms; the line a form starts on comes from skipping
@@ -8749,11 +8749,11 @@ a shape.
 
 1. Declarative (the default): data, schema-checked, nothing evaluated.
 2. Lisp config: `(enable-lisp-config)` as the first form makes the file code, evaluated in
-   `COPPICE-USER` after the safe reader has read it.  The section forms remain available as
+   `RATTOON-USER` after the safe reader has read it.  The section forms remain available as
    macros that register the same data the default reader would have produced; `bind` quotes
    its action, so a binding is still checked data.
-3. Plugins: `(plugin "name")` loads `$XDG_CONFIG_HOME/coppice/plugins/name.lisp` (or an
-   explicit `:path`) into its own package, `COPPICE.PLUGIN/NAME`, once per session, before
+3. Plugins: `(plugin "name")` loads `$XDG_CONFIG_HOME/rattoon/plugins/name.lisp` (or an
+   explicit `:path`) into its own package, `RATTOON.PLUGIN/NAME`, once per session, before
    bindings resolve.  A plugin is a file, a package and a contract -- no shared-library ABI
    and no build step.
 
@@ -8819,12 +8819,12 @@ language with the syntax of code and the power of neither is the worst of both. 
 compositor whose entire state is an image should not be harder to extend than the editor
 whose state is an image.
 
-**Decision.**  `init.lisp` is read and evaluated in `COPPICE-USER`, with the declarative
-sections available as ordinary functions and macros from `COPPICE.CONFIG`.  There is no
+**Decision.**  `init.lisp` is read and evaluated in `RATTOON-USER`, with the declarative
+sections available as ordinary functions and macros from `RATTOON.CONFIG`.  There is no
 `enable-lisp-config` gate: the file is code, and a file made only of section forms is the
 simple case of code, not a different language.  The surface is everything the image can do:
 
-- **Definitions.**  `defun`, `defmacro`, `defmethod` and `setf` live in `COPPICE-USER`;
+- **Definitions.**  `defun`, `defmacro`, `defmethod` and `setf` live in `RATTOON-USER`;
   redefinition works because policy is called through symbols between dispatches
   (architecture §8).
 - **Hooks.**  Events have `-hook` variables with `add-hook` (`:append`), `remove-hook` and
@@ -8838,16 +8838,16 @@ simple case of code, not a different language.  The surface is everything the im
   applied after the definition it wraps, or re-applied on reload.  Stable targets are
   registered commands and documented generics.
 - **Plugins.**  `(load-plugin "name")` loads
-  `$XDG_CONFIG_HOME/coppice/plugins/name.lisp` into `COPPICE.PLUGIN/NAME`; `*plugin-path*`
+  `$XDG_CONFIG_HOME/rattoon/plugins/name.lisp` into `RATTOON.PLUGIN/NAME`; `*plugin-path*`
   is the load path, `load` and `require` are the other ways in, and an ASDF system in the
   plugin directory loads with `(asdf:load-system ...)`.  A plugin is a file, a package and a
   contract; there is no package manager.
 - **Commands and layouts** remain the two named extension points from D140 (`define-command`
   records the name, lambda list and docstring so `bind` and `(commands)` can see it; a
-  layout subclasses `coppice:layout`).
+  layout subclasses `rattoon:layout`).
 
 **What stays from the safety argument, and where it moves.**  The guarded path is the
-checker, not the loader.  `coppice --check-config` still uses the safe reader -- `*READ-EVAL*`
+checker, not the loader.  `rattoon --check-config` still uses the safe reader -- `*READ-EVAL*`
 NIL, every `#` macro refused, size and depth caps, line numbers -- and checks the declarative
 forms it can see without evaluating anything, and says so: a clean check means the file is
 well formed, not that it runs.  A config error at startup is reported with file and line and
@@ -9780,7 +9780,7 @@ where the arrangement says -- which is the tiling answer, and it is tested.
 
 The write-back is an `:after` method on the framework's `MOVE-GRAB` and `RESIZE-GRAB`, which are
 shared with tinywl and the framework's own tests, so it runs only when the grab's owner is a
-`COPPICE-COMPOSITOR`.  Without that guard the framework suite and tinywl's move tests fail with
+`RATTOON-COMPOSITOR`.  Without that guard the framework suite and tinywl's move tests fail with
 "no method for `COMPOSITOR-OUTPUTS`"; a method on another system's class is a method on that
 class everywhere, not only in the image that defined it.
 
@@ -9955,7 +9955,7 @@ pointer through `ON-POINTER-BUTTON` and `ON-POINTER-MOTION`, as `:AROUND` method
 event to the overview while it is up and call `next-method` otherwise.  `SWITCHER-KEY` was
 imported into `cf` but not exported from it, so the seam could only be reached through the
 backend package; exporting it is the framework change this slice needed, and it is the same
-one-line fix D159 records for `ON-POINTER-MOTION`.  Everything else is coppice's.
+one-line fix D159 records for `ON-POINTER-MOTION`.  Everything else is rattoon's.
 
 While the overview is up every key press is consumed, including the ones it does not use.  A
 key that fell through would be typed into a client the person cannot see, and Alt+Tab would
@@ -9986,7 +9986,7 @@ black screen.  The same bug applies to the desktop, because hiding a group hides
 setting their nodes invisible: a hidden window in the middle of a group would drop the draw
 items of the windows before it, and the damage diff would then never repaint them.  The fix is
 one form: the accumulator is returned outside the visibility test.  A scene test now checks that
-a hidden node in the middle of three visible ones leaves the other two drawn, and a coppice test
+a hidden node in the middle of three visible ones leaves the other two drawn, and a rattoon test
 reads a pixel of the painted overview so the overlay's drawing is not only a claim about nodes.
 
 **A repair that the view exposed.**  `OVERVIEW-SELECT` selected a group with `REGION-SELECT` and
@@ -10044,7 +10044,7 @@ a reload keeps the groups rather than resetting them because a cable was not in 
 **Names come from the backend.**  A DRM session names its output after the connector it
 programmed -- `eDP-1`, `HDMI-A-1` -- because that is the name a person reads on the monitor
 and the name the state file should remember a group under; a headless or nested session has no
-connector and keeps `output-1`, and `START`/`MAKE-COPPICE` take `:OUTPUT-NAME` for a session
+connector and keeps `output-1`, and `START`/`MAKE-RATTOON` take `:OUTPUT-NAME` for a session
 that wants another.  Names are compared case-insensitively, so `"edp-1"` finds `eDP-1`.
 
 **A rule may name an output, and the region name then means that output's region.**  A rule's
@@ -10070,7 +10070,7 @@ inside a block is reported at the line the block starts on, because the reader r
 for the forms the file has at the top level; the message names the region, group or split
 instead.  No per-output bindings and no per-output set of rules, no `:size`, `:scale` or `:transform` key
 (a tree is structure, not a presentation setting), and nothing here has met a real second
-output -- the tests add a second COPPICE-OUTPUT to the model, which is what a dock would add,
+output -- the tests add a second RATTOON-OUTPUT to the model, which is what a dock would add,
 but no card was programmed.
 
 ---
@@ -10566,7 +10566,7 @@ which is the same polling rule the client surface image already follows.
 compositor-owned image with an override flag; the named shape is a second compositor-drawn
 picture, but one the client chose.  Precedence is the client's surface, then the client's
 shape, then the compositor's own image, and `CURSOR-OVERRIDE-P` still puts the compositor's
-gesture picture above both.  That is what lets coppice show a resize arrow during a Super
+gesture picture above both.  That is what lets rattoon show a resize arrow during a Super
 drag and hand the pointer back to the client's I-beam when the gesture ends, without either
 side overwriting the other's pixels.
 
@@ -10978,7 +10978,7 @@ a "blank" here means black pixels, not a dark monitor.
 **The timeout asks a hook; the compositor names the program.**  A lock under
 ext-session-lock is a client's, so the framework cannot hold the session itself: the
 timeout calls `request-session-lock`, whose default says in the log that no lock client
-is configured.  coppice's `(idle :lock-command (...))` is that program; the flow starts
+is configured.  rattoon's `(idle :lock-command (...))` is that program; the flow starts
 it through `/usr/bin/env` with this session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`
 and the rest of the environment untouched, because a lock client started with the
 parent's socket would lock another compositor or none.  One attempt is made per idle
@@ -11009,7 +11009,7 @@ flight is cancelled when the lock is accepted.
 blank and the request hook; `session-lock.lisp` gains the focus save and restore, the
 cursor hiding and the input-ready pointer focus; `render-frame` and
 `scene-render-items` learn what a blank frame is; the key, button and motion injection
-paths record activity and route a locked session.  coppice's `src/lock.lisp` is the
+paths record activity and route a locked session.  rattoon's `src/lock.lisp` is the
 launcher and supervision, `(idle ...)` is a configuration section, `(lock)` is a
 command a key may be bound to, and `scripts/lock-demo.sh` is the consumer that drives
 the flow end to end -- a demonstration client that authenticates nobody and unlocks on
@@ -11020,7 +11020,7 @@ timeout, one attempt per period, input restarting the clock, no delays, an inhib
 locked session, waking, and a blank frame's pixels and buffer release) and four for what
 the flow adds to the lock (the pointer hidden, keys and clicks belonging to the lock
 client, a window that closed while locked, and the keyboard going back) -- plus five
-configuration tests and six coppice tests.  The full suite is 34 suites and 1072 tests,
+configuration tests and six rattoon tests.  The full suite is 34 suites and 1072 tests,
 all passing.
 
 ## D175 -- logind is a socket, not a library
@@ -11069,11 +11069,11 @@ scope holds the process, which a compositor launched from a terminal scope is no
 order is not a preference; the pid lookup failed on this machine while the environment
 named the session correctly.
 
-**Each signal is a hook, and coppice's policy is the same lock path as everything else.**
+**Each signal is a hook, and rattoon's policy is the same lock path as everything else.**
 `PrepareForSleep(true)` asks to lock before the machine goes down, `Session.Lock` asks to
 lock now, and `Session.Unlock` is noted and left to the lock client, because D173 makes
 the lock a client's and killing the client to obey the signal would turn a session
-manager's request into a way past the lock screen.  coppice answers sleep and Lock with
+manager's request into a way past the lock screen.  rattoon answers sleep and Lock with
 `lock-now`, which is the idle timeout's and the `(lock)` binding's own path, so there is
 one launcher and one supervision.  Waking logs whether the session came back locked and
 starts nothing.  The monitor is opened by `main`, polled once per cycle in `advance`, and
@@ -11089,7 +11089,7 @@ disagree with the session manager.  A product lock client with PAM is still nobo
 decision here (D174's demo authenticates nothing).
 
 **Landed.**  `cf.dbus` is the protocol and `cf.backend.headless`'s `logind.lisp` is the
-subscription and the hooks; coppice's `src/logind.lisp` is the policy, with
+subscription and the hooks; rattoon's `src/logind.lisp` is the policy, with
 `start-logind-monitor`, `poll-logind-monitor` and `stop-logind-monitor`.  Twenty-seven tests
 are new: thirteen for the wire and a connection scripted over a socket pair (the decoder
 against messages captured from `busctl`, the encoder's framing and body length, serial
@@ -11097,7 +11097,7 @@ matching across an intervening signal, an error reply's name and text, a refused
 a hung-up socket, and address parsing), ten for the monitor (the session from the
 environment, the address the connector is asked for, an error reply from logind, an
 unreachable bus, the three signals, an unrelated signal, a closed connection disabling the
-monitor once, and an idempotent close), and four for coppice's policy (sleep locks, waking
+monitor once, and an idempotent close), and four for rattoon's policy (sleep locks, waking
 does not, a logind lock uses the idle path, an unlock signal leaves the client alone, and a
 session with no monitor still runs).  The full suite is **36 suites and 1099 tests**, all
 passing, and `check-loads.sh` and `purity-check.sh` stay green.  The connector seam exists
@@ -11106,7 +11106,7 @@ same session: the keyword default that names the system bus was dropped when the
 `:CONNECTION` seam was added, so every unit test passed while a real run asked for address
 NIL and disabled the monitor.  A live re-run at the commit found it.
 
-**Evidence, live and end to end.**  A headless coppice with
+**Evidence, live and end to end.**  A headless rattoon with
 `(idle :timeout 600 :blank 900 :lock-command ("scripts/lock-demo.sh" "--unlock-after" "6"
 "--colour" "203040"))` logged `logind: watching /org/freedesktop/login1/session/_33 for
 sleep and lock signals`; `loginctl lock-session 3` produced `logind: the session has been
@@ -11151,10 +11151,10 @@ for its own sake: only a sleep that is waiting is released.  `prepare-for-sleep`
 gained a return contract: true means the compositor is arranging a lock and will call
 `release-sleep-inhibitor` when the locked frame is presented, and NIL means nothing more is
 coming -- the session is already locked, or there is no lock program, or it would not start --
-so the sleep must not wait.  coppice's method starts the client through `lock-now` (the idle
+so the sleep must not wait.  rattoon's method starts the client through `lock-now` (the idle
 timeout's own path), answers true when it started or when a client is already starting, and
 NIL when the session is already locked or cannot lock.  The release is the lock protocol's
-own moment: coppice's `session-lock-requested` after-method closes the descriptor, because
+own moment: rattoon's `session-lock-requested` after-method closes the descriptor, because
 that is the one hook that knows the locked frame is on screen.  Waking takes a new descriptor
 for the next sleep.
 
@@ -11172,26 +11172,26 @@ sleep then behaves exactly as it did before this decision, and nothing else chan
 **Landed.**  `cf.dbus` has `connection-unix-fd-p`, `reader-fd`, `message-fds`, descriptor
 sending and receiving, and the negotiation; `cf.backend.headless`'s `logind.lisp` has
 `take-sleep-inhibitor`, `close-sleep-inhibitor`, `release-sleep-inhibitor`, the two monitor
-slots and the grace parameter; coppice has the return contract and `release-sleep-hold`, and
+slots and the grace parameter; rattoon has the return contract and `release-sleep-hold`, and
 `session-lock-requested` releases through it.  Seventeen tests are new: seven for the wire (a
 descriptor round-tripping through an encoded message, an index with no descriptors, an
 agreed negotiation, a refused one, sending without negotiation, a real descriptor arriving
 with its reply across a socket pair, and a message naming more descriptors than arrived),
 seven for the monitor (the hold at open, a sleep with a frame coming, the locked frame
 releasing it, a sleep with nothing coming, the grace expiring, waking taking a new one, and
-closing letting go), and three for coppice (a sleep is held only when a lock is coming, a
+closing letting go), and three for rattoon (a sleep is held only when a lock is coming, a
 locked frame releases a waiting sleep, and a lock taken for its own sake leaves the hold
 alone).  The full suite is **36 suites and 1116 tests**, all passing; `check-loads.sh` and
 `purity-check.sh` stay green.
 
-**Evidence, live against the real bus.**  A headless coppice with the demo lock client logged
+**Evidence, live against the real bus.**  A headless rattoon with the demo lock client logged
 `logind: a sleep will wait for the session to be locked`, and `busctl`'s `ListInhibitors`
-showed the row `"sleep" "coppice" "the session is locked before the machine sleeps" "delay"
+showed the row `"sleep" "rattoon" "the session is locked before the machine sleeps" "delay"
 1000 …` beside NetworkManager's and UPower's.  `loginctl lock-session 3` locked the session
 (`session locked by client 1`, pixel `srgba(32,48,64,1)` at (20,20)) and the inhibitor was
 still listed while locked, with no `the sleep is no longer held` line: a lock taken for its
 own sake does not disarm the hold.  After the client unlocked, SIGTERM exited 0 and
-`ListInhibitors` no longer contained `coppice`, so the descriptor went with the monitor.
+`ListInhibitors` no longer contained `rattoon`, so the descriptor went with the monitor.
 
 **What is still not proven.**  A real suspend was not performed -- that would suspend the
 machine running the test -- so the `PrepareForSleep` half of the path is covered by the
@@ -11271,7 +11271,7 @@ protocol's refusals.  The full suite is **37 suites and 1133 tests**, all passin
 `check-loads.sh` and `purity-check.sh` stay green.
 
 **Evidence, live.**  `wayland-info` binds the new global and reports `wl_subcompositor,
-version 1`.  A headless coppice with `scripts/subsurface-demo.sh --offset 40,30` drew a
+version 1`.  A headless rattoon with `scripts/subsurface-demo.sh --offset 40,30` drew a
 200x150 window whose child surface was green at (45,35) inside the parent's colour; the same
 command with `--place below` showed the parent's colour at that pixel instead, and both runs
 exited 0.  The demo was written in this tree's own client library, which is what proves the
@@ -11309,7 +11309,7 @@ or a quarter turn.  Rectangles are rounded outwards and clipped to the layout re
 pixel too many costs a repaint, a pixel too few leaves a stale one.  A rectangle that
 lands on no buffer, or a surface with no buffer at all, is dropped rather than guessed at.
 
-**swaylock runs, and found a lifetime bug the tests could not.**  A headless coppice with
+**swaylock runs, and found a lifetime bug the tests could not.**  A headless rattoon with
 `swaylock -c 102030` now locks the session and paints #102030 over the whole output: a real
 third-party C client, binding `wl_compositor` 4, `wl_subcompositor`, `ext-session-lock`,
 `wl_shm` and `wl_seat`, with a lock surface and an indicator sub-surface.  Getting there
@@ -11341,7 +11341,7 @@ pool stays mapped until the surface moves on, the surface dying releases it, and
 replaced pending buffer is finished at once).  The full suite is **39 suites and 1145
 tests**, all passing; `check-loads.sh` and `purity-check.sh` stay green.
 
-**Evidence, live.**  `swaylock -c 102030` locked a headless coppice: the log read
+**Evidence, live.**  `swaylock -c 102030` locked a headless rattoon: the log read
 `session locked by client 1` and the screenshot was `srgba(16,32,48,1)` at (20,20), the
 centre and the far corner -- the client's colour over every pixel, drawn through a lock
 surface with an indicator sub-surface.  Killing swaylock left the session locked, as D173
@@ -11408,7 +11408,7 @@ are the session's decisions.
 "waybar" :layer :top)` is checked like every other section -- a namespace and a layer, both
 required, a duplicate refused, a suggestion for a misspelling -- and stored on the
 compositor beside the window rules.  The framework grew `effective-layer (compositor
-layer-surface)`, defaulting to the layer the client asked for; coppice answers with its
+layer-surface)`, defaulting to the layer the client asked for; rattoon answers with its
 rule's layer.  Stacking, the usable area and keyboard interactivity all read the effective
 layer rather than the protocol's state, so a bar moved to the background stops being a
 bar in every sense, and a reload arranges the layer surfaces again rather than waiting for
@@ -11416,11 +11416,11 @@ a commit.  The comparison is exact and case-sensitive: a namespace is the client
 protocol identifier, not a label.
 
 **The usable area is the region tree's root.**  `layer-usable-area` already subtracted
-every mapped positive zone; the missing step was for the layout to know.  Coppice's region
+every mapped positive zone; the missing step was for the layout to know.  Rattoon's region
 tree is now built and resized to that rectangle, so tiling, floating placement and the
 cascade inherit it, and `sync-usable-area` resizes the tree only when the area changed.
 The framework announces the area from an arrangement (`usable-area-changed`), which is the
-only moment a zone can change, and coppice's method rebuilds and lays out.  The cascade
+only moment a zone can change, and rattoon's method rebuilds and lays out.  The cascade
 default starts at the area's origin and wraps inside its size, so a new window is never
 placed under a bar.  A fullscreen request configures the usable size and moves the node to
 the area's origin, so the bar stays visible and the window's top row is not hidden under
@@ -11429,14 +11429,14 @@ That is a policy choice, recorded as one.
 
 **Landed.**  `cl-compositor-framework`: `effective-layer`, `usable-area-changed`, the
 compositor's remembered area, the cascade and fullscreen arithmetic, and `layer-node-rank`
-taking the compositor so a rule reaches stacking.  `coppice`: the `(layer-rule ...)`
+taking the compositor so a rule reaches stacking.  `rattoon`: the `(layer-rule ...)`
 section (schema, check, duplicate rule, storage), `compositor-layer-rules`,
 `layer-rule-layer`, the `effective-layer` method, `sync-usable-area`, and the
 `usable-area-changed` method.  Ten tests are new: two framework tests (the area is
 announced once per change; a cascade starts at the usable origin), one framework fullscreen
 test (the configure asks for the usable size and the node sits at its origin), five config
 tests (the section parses in order, needs both keys, validates the layer and refuses a
-duplicate, and applying stores and removes it) and two coppice tests (a rule decides the
+duplicate, and applying stores and removes it) and two rattoon tests (a rule decides the
 effective layer; a bar's zone becomes the region tree's root).  The full suite is **39
 suites and 1158 tests**, all passing; `check-loads.sh` and `purity-check.sh` stay green.
 
@@ -11514,7 +11514,7 @@ carrying the output, per-output fullscreen, screencopy and session-lock geometry
 output-aware `enter-surface`/`surface-outputs`/`surface-reaches-output-p`, placement under
 the pointer, per-output clamping and cascade, `add-output-global` now making a real
 rendering output (`make-headless-output`) and `remove-output-global` moving its windows to
-the primary one.  `coppice`: one `coppice-output` per framework output at that output's
+the primary one.  `rattoon`: one `rattoon-output` per framework output at that output's
 position, `sync-usable-area` and `sync-output-size` per output, and `add-output` /
 `remove-output` as the control surface a hotplug will use.  Thirteen tests are new: ten in
 a new `multi-output` suite (the translated and clipped draw list, each output drawing only
@@ -11523,7 +11523,7 @@ output's damage, which outputs a surface reaches and is told about, an exclusive
 one output's, fullscreen filling the output it names, a window mapping under the pointer,
 and removing an output moving its windows) plus three that changed with the contract (a
 second output is now captured from its own frame, an output with no target still fails,
-and coppice's second output gets its own regions, groups and place).  The full suite is
+and rattoon's second output gets its own regions, groups and place).  The full suite is
 **40 suites and 1170 tests**, all passing; `check-loads.sh` and `purity-check.sh` stay
 green.
 
@@ -11592,7 +11592,7 @@ frame -- stands.  The property is the CRTC's ACTIVE, not the connector's DPMS.
 
 **D141 implemented.**  D141 asked for a configuration with the flexibility of `init.el` and
 left the safety argument where it belongs -- in the checker, not the loader.  This is the
-slice that makes the file code: it is read and evaluated in `COPPICE-USER`, form by form,
+slice that makes the file code: it is read and evaluated in `RATTOON-USER`, form by form,
 before the first frame, and the declarative sections became sugar rather than a language.
 
 **The sections are macros that record the form they were written as.**  `(region main
@@ -11612,7 +11612,7 @@ explicit call for what is computed.
 session exists and its configuration is in force; `*config-reloaded-hook*` after a reload;
 `*window-mapped-hook*`, `*focus-changed-hook*`, `*workspace-switched-hook*` and
 `*window-closed-hook*` are wired by advising `cf:on-new-toplevel`, `cf:focus-surface`,
-`coppice:switch-workspace` and the group's `workspace-remove-window` -- one call per event,
+`rattoon:switch-workspace` and the group's `workspace-remove-window` -- one call per event,
 in the code that already knows the event, instead of a call sprinkled into four functions
 that a user then has to find.  `add-hook` keeps a function in a hook at most once (a reload
 repeats every call it wrote), `:append` decides order, and `run-hooks` calls each function
@@ -11636,13 +11636,13 @@ and leaves the running session untouched when the file does not validate; a defi
 new file no longer contains stays in the image, which is D140's asymmetry, kept.
 
 **Plugins are a file, a package and a contract.**  `(load-plugin "which-key")` reads
-`$XDG_CONFIG_HOME/coppice/plugins/which-key.lisp` into `COPPICE.PLUGIN/WHICH-KEY`
+`$XDG_CONFIG_HOME/rattoon/plugins/which-key.lisp` into `RATTOON.PLUGIN/WHICH-KEY`
 (`*plugin-path*` overrides the directory), where it may define anything, add hooks and
 advise; a missing plugin is an error at start rather than at the first key press.
 
-**Landed.**  `coppice/src/init.lisp` (a new file: the section-recording call, the six hooks,
+**Landed.**  `rattoon/src/init.lisp` (a new file: the section-recording call, the six hooks,
 advice, plugin loading, `load-config`, `eval-config-file`, `config-for-start`,
-`reload-config-for`, `(coppice:reload-config)`), the section macros and the two packages in
+`reload-config-for`, `(rattoon:reload-config)`), the section macros and the two packages in
 `src/package.lisp`, `CHECK-CONFIG-FORMS` factored out of `parse-config` in `src/config.lisp`,
 the session's loader and startup hook in `src/session.lisp`, and `--debug-config` and its
 usage line in `src/main.lisp`.  Sixteen tests are new, in a `wayland.test.init` suite: a
@@ -11659,7 +11659,7 @@ green.
 
 **Evidence, live.**  A session started headless (400x300, `--config` naming a file that
 defines a function, adds a `startup-hook`, advises `switch-workspace` and computes its
-`layout` section with `record-section`) logged `coppice: startup hook ran` and came up; the
+`layout` section with `record-section`) logged `rattoon: startup hook ran` and came up; the
 same binary's `--check-config` on a file containing `#.` answered "the #. reader macro is not
 allowed in a configuration file".  Exit 0 both ways.
 
@@ -11675,7 +11675,7 @@ should be checked with `--check-config` first.
 
 ## D184 -- The lock client is an external program, and swaylock is the one that was walked
 
-**Question.** Should coppice own a lock screen that authenticates -- PAM inside the
+**Question.** Should rattoon own a lock screen that authenticates -- PAM inside the
 compositor, a password prompt drawn in the scene -- or is the lock client a program of its
 own, chosen by the user?
 
@@ -11704,10 +11704,10 @@ forks *after* locking, so the supervised parent exits while the lock is held and
 reports "the lock client exited and the session stays locked" at error level: true of the
 process, false of the session.  The documented form is therefore
 `("swaylock" "-c" "101010")`, without `-f`.  The older docs recommended
-`("swaylock" "-f")` in one place and named a never-built `("coppice-lock" "-f")` in
+`("swaylock" "-f")` in one place and named a never-built `("rattoon-lock" "-f")` in
 another; both are wrong for this reason.
 
-**Landed.**  Nothing in `coppice` needed changing: `src/lock.lisp` already launches the
+**Landed.**  Nothing in `rattoon` needed changing: `src/lock.lisp` already launches the
 command through `env` with the session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`, tracks
 the child, remembers whether it locked, and leaves the session locked when it dies.  This
 slice changed the documented product path -- `docs/config-and-control.md` §5.2 and §5.9,
@@ -11822,14 +11822,14 @@ honest answer for a transport-only server.
 
 **The activation seam.**  `show-and-focus-surface` is a generic now.  A minimized client
 has no frame, so the framework's default -- make the node visible and focus it -- would
-draw a window the model does not contain.  Coppice's method restores it into its group and
+draw a window the model does not contain.  Rattoon's method restores it into its group and
 shows that group; the token path and the taskbar path therefore agree.
 
 **Commands.**  `(toggle-maximized)`, `(minimize)` and `(unminimize)` are in the command
 schema, and Super+m, Super+n and Super+Shift+n are bound by default: a key that hides a
 window with no key to bring it back is worse than no key at all.
 
-**Evidence.**  Eight new tests (seven in `wayland.test.coppice`, one in
+**Evidence.**  Eight new tests (seven in `wayland.test.rattoon`, one in
 `wayland.test.config`): the frame's area, hidden neighbours, the state array in the
 configure, the client's own request, a bar's request, the Super+m binding, minimize
 leaving the arrangement and the keyboard moving, the way back, activation, and a bar's
@@ -11882,7 +11882,7 @@ closes while on the list is dropped by `prune-workspaces`, like any other dead c
 `(scratchpad-toggle)`, in the command schema; Super+Shift+q closes, Super+Shift+x kills,
 Super+minus toggles the scratchpad and Super+Shift+minus moves the focused window to it.
 
-**Evidence.**  Five new tests (four in `wayland.test.coppice`, one in
+**Evidence.**  Five new tests (four in `wayland.test.rattoon`, one in
 `wayland.test.config`): closing asks and is idempotent and does nothing without focus;
 killing ends the client's connection; the scratchpad takes a window out of the
 arrangement, centres it at its own size, hides and returns it, and shows over whichever
@@ -11914,7 +11914,7 @@ the slice that finishes them.
 
 **Commands are ordinary functions plus a registry entry.**  `(define-command volume-up
 (&optional (step 5)) "Raise the volume by STEP." ...)` `defun`s the command where the form
-is written -- `COPPICE-USER` for a configuration, the plugin's package for a plugin -- and
+is written -- `RATTOON-USER` for a configuration, the plugin's package for a plugin -- and
 registers its name, required and optional arity, keyword options and docstring.  Only names
 the image did not have at build time need a registry; the built-ins are functions the
 schema already knows, which is D14's one path.  The checker reads optional arguments and
@@ -11995,15 +11995,15 @@ number) and `layer-surface-hidden-p (compositor layer-surface)` (default: NIL). 
 usable area, the surface's own placement and the arrangement all read them, so a hidden
 bar's pixels and the space it reserves change in the same arrangement -- a bar that is
 invisible but still reserves thirty pixels would be a hole at the top of every layout.
-The framework hides and shows the node in `arrange-layer-surfaces`; coppice answers the
+The framework hides and shows the node in `arrange-layer-surfaces`; rattoon answers the
 two questions from its rules and from a fullscreen window on the same output.
 
-**The trigger.**  Fullscreen is the framework's decision (D181), so coppice advises
+**The trigger.**  Fullscreen is the framework's decision (D181), so rattoon advises
 `toplevel-fullscreen-requested` and `toplevel-fullscreen-ended` and calls
 `refresh-layer-layout`: arrange the layers, recompute the usable area, place the windows.
 One arrangement keeps the pixels, the zone and the layout from disagreeing for a frame.
 
-**Evidence.**  Four new tests (three in `wayland.test.coppice`, one in
+**Evidence.**  Four new tests (three in `wayland.test.rattoon`, one in
 `wayland.test.config`): a rule that names an output applies only there, a rule with
 `:exclusive nil` leaves the whole output usable while the client still asks for its zone,
 and a smart-hide bar disappears and releases its zone for a fullscreen window and returns;
@@ -12036,15 +12036,15 @@ and no idle policy, and a new user had no example to copy.  The configuration mo
 documented (§5.1) but there was nothing in it.
 
 **The search order.**  A session reads the user's file, else the first
-`coppice/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default),
-else the file shipped in this tree, `coppice/config/init.lisp`.  `--check-config` with no
+`rattoon/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default),
+else the file shipped in this tree, `rattoon/config/init.lisp`.  `--check-config` with no
 path checks the same file, so the tool and the session agree about which file is in
 force.  The shipped file is a *typical* desktop, not a minimum: a terminal key, workspaces
 with master/stack, scrolling and monocle layouts, eight-pixel gaps and rounded borders, a
 bar and wallpaper at startup, rules for Firefox, pavucontrol and a picture-in-picture
 window, layer rules that put the bar on top and hide it for a fullscreen window, and an
 idle policy that locks through swaylock.  It is also the example a person copies to
-`~/.config/coppice/init.lisp`.
+`~/.config/rattoon/init.lisp`.
 
 **Starting programs.**  A configuration needs a way to launch the terminal it binds and
 the bar it wants at startup, so `SPAWN` starts a program through ENV with this session's
@@ -12074,7 +12074,7 @@ path, and the shipped file evaluates to a config with the terminal binding and a
 layout.  Suite **41 suites / 1227 tests**, loads and purity green.
 
 **What this does not do.**  No install step writes the file to `$XDG_DATA_DIRS`; a
-packaged build sets `*system-config-file*` or installs `coppice/config/init.lisp`, and a
+packaged build sets `*system-config-file*` or installs `rattoon/config/init.lisp`, and a
 checkout uses its own copy.  The default is a starting point, not a taste: it starts
 waybar and swaybg only when they are on PATH and locks through swaylock, and a machine
 without those gets the rest of it.  `startup`, `env`, `device` and `control` remain
@@ -12210,7 +12210,7 @@ per-output half of `install-region-tree`, which is what a screen that appears at
 rather than one shared vblank (a shared wait needs the completion attributed across CRTCs).
 The pointer is drawn into each screen's frames: the cursor-plane hook stays the compositor's, so
 a second screen has no plane of its own and the pointer is one frame behind there rather than
-moved by the card.  A screen's dmabuf formats are the first screen's (`make-coppice` gets one
+moved by the card.  A screen's dmabuf formats are the first screen's (`make-rattoon` gets one
 set).  And a second *physical* monitor is still untested: only HDMI-A-1 is connected on this
 machine, DP-1 has no EDID, so the live two-screen walk is deferred; the connector list, the
 screens, the layout and the per-output seam are covered by tests.
@@ -12229,7 +12229,7 @@ scanned-out pixel maps that index through `drm-scanout-buffers` first.
 **Evidence.**  Eleven new tests: four framework (a second output's own preparer/presenter is
 asked and its target used; a blank switches every output's signal; a one-output backend's
 compositor-level power hook still serves the primary; one output resized alone leaves the other's
-target alone), seven coppice (a relayout places outputs side by side in both spaces; removing an
+target alone), seven rattoon (a relayout places outputs side by side in both spaces; removing an
 output files its windows into the group of the same name on the first; a connector becomes a
 screen with its own seam, no framework target, its own name and position, and gives its window
 back when it goes; a plugged-in output gets the tree the file describes for it and leaves the
@@ -12274,7 +12274,7 @@ size and theme; and bindings on a scroll gesture.  Each is its own group in the 
 
 **Evidence.**  Five new configuration tests (an output's mode and scale from a string and
 a list, a settings-only block, refusals for a bad size, scale and unknown key; a keyboard
-section kept and its options joined, refusals, and only one section) and four coppice
+section kept and its options joined, refusals, and only one section) and four rattoon
 tests (a mode resizes the screen and its regions, a scale doubles the target while the
 layout size stays, a keyboard section installs the layout and the seat's text matches,
 and a layout that does not compile leaves the working keymap).  Suite: 41 suites / 1265
@@ -12288,7 +12288,7 @@ the earlier slice set out.
 
 **The section.**  `(pointer ...)` takes libinput's own vocabulary:
 `:accel-speed`, a number from -1 to 1 with 0 the device's own speed; `:accel-profile`,
-`:flat` or `:adaptive`; `:natural-scroll`, true or NIL; and the coppice-side
+`:flat` or `:adaptive`; `:natural-scroll`, true or NIL; and the rattoon-side
 `:focus-follows-mouse` and `:focus-delay`.  An absent key means each device's own answer,
 so `:natural-scroll NIL` is a statement (scroll the other way) and leaving the key out is
 not.  The section appears once, and a `(pointer ...)` inside an `(output ...)` block is
@@ -12304,7 +12304,7 @@ profile only when the device lists that bit.  Natural scrolling without a settin
 per-device default (on for a touchpad, off for a wheel); a setting wins for every device
 that can scroll, which is what a person asking for it means.
 
-**The focus half.**  `focus-follows-mouse` is coppice's policy, not libinput's: an `:after`
+**The focus half.**  `focus-follows-mouse` is rattoon's policy, not libinput's: an `:after`
 method on `cf:on-pointer-motion` focuses the window under the pointer through the same
 `shell-takes-keyboard-focus` question a press asks, so a bar, a notification, a lock screen
 and a drag-and-drop in flight are all left alone.  Following never raises a window -- a
@@ -12315,12 +12315,12 @@ rested"; `focus-follow-fired` is the step the timer takes, callable on its own s
 drives the clock instead of sleeping.
 
 **A missing macro, found on the way.**  D193 documented `(keyboard ...)` as a section form
-a Lisp file may write, but `coppice.config` had no `keyboard` macro -- only the data reader
+a Lisp file may write, but `rattoon.config` had no `keyboard` macro -- only the data reader
 knew the name -- so the shipped file's commented example would have been a call to an
 undefined function.  `keyboard` and `pointer` are both macros now, and a test evaluates a
 file that writes them.
 
-**Shipped file and docs.**  `coppice/config/init.lisp` and `docs/config-and-control.md`
+**Shipped file and docs.**  `rattoon/config/init.lisp` and `docs/config-and-control.md`
 gain a commented pointer example and a paragraph; the roadmap's input items record the
 session's acceleration and scrolling direction, and follow-the-mouse focus with its delay.
 
@@ -12328,7 +12328,7 @@ session's acceleration and scrolling direction, and follow-the-mouse focus with 
 from an absent key; refusals for each value type; and only one section, plus a refusal
 inside an `(output ...)` block), three libinput tests (the natural-scrolling decision, the
 profile bit, and that every C call these settings make resolves in the library), eight
-coppice tests (the settings reach the compositor, a later file turns following off, a
+rattoon tests (the settings reach the compositor, a later file turns following off, a
 motion does not steal the keyboard by default, it does when asked, a delay waits for the
 pointer to rest and restarts on every motion, a delay alone does not turn following on, a
 hidden window does not take the keys by being hovered, and a negative delay is refused), and
@@ -12361,7 +12361,7 @@ a rule that changed it would promise a per-window mode the compositor had alread
 for.  The framework gained the answer hook: `toplevel-decoration-mode-answer (surface
 toplevel requested)` is asked by `get_toplevel_decoration`, `set_mode` and `unset_mode`, the
 default agrees with the client and answers `:server-side` when the client asked for
-nothing, and coppice's method answers `:client-side` for every window in a session that
+nothing, and rattoon's method answers `:client-side` for every window in a session that
 asked for it.  The mode in force is recorded on the toplevel next to the requested one, so
 the frame follows the answer and not the request -- otherwise a client whose `server-side`
 request was answered `client-side` would get the compositor's bar over its own header bar.
@@ -12372,12 +12372,12 @@ for one), and a client that cannot negotiate decorations keeps one, because only
 compositor can give it a title.  Applying a configuration that changes the expectation
 answers the windows already on screen again, through `answer-decoration-modes`.
 
-**A guard for the section forms.**  D194 found that `coppice.config` had no `keyboard`
+**A guard for the section forms.**  D194 found that `rattoon.config` had no `keyboard`
 macro; this group could have repeated it with `gaps`.  Both are macros now, and a test
 walks the schema and asks for each section's `macro-function`, so the schema and the macro
 namespace cannot drift again without a failing test naming the section.
 
-**Shipped file and docs.**  `coppice/config/init.lisp` says its spacing once with a
+**Shipped file and docs.**  `rattoon/config/init.lisp` says its spacing once with a
 `(gaps ...)` section instead of on every layout line, and records what `:client-side t`
 would do; `docs/config-and-control.md` gains the spacing bullet, the `:client-side` bullet
 in the decoration section and the two sections in its sample and schema list; the framework
@@ -12385,13 +12385,13 @@ and roadmap docs carry the answer hook and the two settings.
 
 **Evidence.**  Three configuration tests (a decoration section expecting client-side
 decorations, including that a rule may not; a gaps section kept, and refusals for each type,
-an unknown key and a second section), five coppice tests (the session's spacing reaches every
+an unknown key and a second section), five rattoon tests (the session's spacing reaches every
 layout that names none and insets the client, a region's own gaps win, editing the section
 re-spaces, the negotiation is answered from the session, and the mode in force decides the
 bar), one init test (every schema section is a macro a file can write), and three new
 assertions in the server's decoration test (the mode in force after the default answer, a
 client-side answer, and unsetting).  The re-answer of windows already on screen is not
-unit-tested: a negotiated decoration object needs a client, which the coppice tests do not
+unit-tested: a negotiated decoration object needs a client, which the rattoon tests do not
 have.  Suite: 41 suites / 1290 tests green; loads and purity green.
 
 ## D196 -- A scrolling column's width is a fraction, and a scroll can be a key
@@ -12437,7 +12437,7 @@ parent, whose amounts are in units of its own.
 `default_scrolling_extent`), tab groups inside a column taking their own extents, and any
 animation when a column changes width.
 
-**Shipped file and docs.**  `coppice/config/init.lisp` shows a strip with the four presets
+**Shipped file and docs.**  `rattoon/config/init.lisp` shows a strip with the four presets
 and a half-width default, binds `Super+r` and `Super+Shift+r` to the extents, and binds
 `Super+ScrollDown`/`Up` to the groups; `docs/config-and-control.md` gains the extent
 paragraph in the layouts section, the binding table rows and a paragraph on scroll
@@ -12446,7 +12446,7 @@ bindings; the framework doc records the axis seam, and the roadmap both settings
 **Evidence.**  Three configuration tests (presets and a default extent kept, with refusals
 for an empty list, a fraction over one and a non-list; a binding whose key is a scroll
 direction, including duplicate refusal; the two extent commands checked with their
-arguments), eight coppice tests (a column takes the layout's default extent, a column's own
+arguments), eight rattoon tests (a column takes the layout's default extent, a column's own
 extent outranks it, cycling walks the presets and wraps both ways, `set-extent` refuses a
 width that is not a fraction, a master layout has no extent to cycle, a modifier and the
 wheel runs a command and an unmodified scroll does not, the sign of the axis picks the
@@ -12495,7 +12495,7 @@ each `$XDG_DATA_DIRS/icons` and `/usr/share/pixmaps`; a test binds the list, so 
 never depends on the machine it runs on.
 
 **The seam.**  `cursor-shape-image-for (compositor shape)` is what `sync-cursor-image`
-asks for a client's named shape, and coppice's method answers from the theme and the size.
+asks for a client's named shape, and rattoon's method answers from the theme and the size.
 The scene's own override picture is unchanged: the compositor's gesture shape still wins
 while the modifier is held (D159), and a configuration change redraws both pictures --
 `refresh-cursor` forces the compositor's shape and forgets the client-named one.
@@ -12504,7 +12504,7 @@ while the modifier is held (D159), and a configuration change redraws both pictu
 (the files' per-image delay), a size per output, and the `$XCURSOR_THEME`/`$XCURSOR_SIZE`
 environment defaults.
 
-**Shipped file and docs.**  `coppice/config/init.lisp` gains a commented `(cursor ...)`
+**Shipped file and docs.**  `rattoon/config/init.lisp` gains a commented `(cursor ...)`
 example, `docs/config-and-control.md` the section in its sample, a paragraph and the schema
 list, and the framework doc the module and the named-shape seam; the roadmap's "themed
 cursor" item is closed.
@@ -12515,22 +12515,22 @@ that is not a cursor, a short file, a file with no image, a truncated image, res
 its hotspot, a bad size, a theme directory and its refusal of a walking name, and a file
 read at a size), two configuration tests (the section kept with a symbol name, and refusals
 for the size range, a path in the theme, a wrong type and a second section), and five
-coppice tests (the session's size reaches the shapes and the arrow, a theme's file supplies
+rattoon tests (the session's size reaches the shapes and the arrow, a theme's file supplies
 the picture with its hotspot, a shape the theme lacks comes from the table, a broken file is
 a fallback, a client-named shape is themed, and a reload redraws the scene's cursor).
 Suite: 42 suites / 1320 tests green; loads and purity green.
 
-## D198 -- Two phase-6 items are dropped: the Umbriel TOML table and `coppice-cmd`
+## D198 -- Two phase-6 items are dropped: the Umbriel TOML table and `rattoon-cmd`
 
 **What a person asked for.**  Neither.  Asked what was left in phase 6, the author struck
 two items off the list rather than ordering them: the migration table from Umbriel's TOML
-keys and the `coppice-cmd` wrapper.  They were deleted from `docs/roadmap.md`, not left
+keys and the `rattoon-cmd` wrapper.  They were deleted from `docs/roadmap.md`, not left
 struck through, because that file is a plan for the work that remains and a line that will
 never be done is noise in it.
 
 **Why the table goes.**  Umbriel is the predecessor this project's feature set is measured
 against, but no configuration exists to migrate: the roadmap already carries the
-authoritative key reference for coppice's own sections, and a second table naming another
+authoritative key reference for rattoon's own sections, and a second table naming another
 compositor's spellings would document a program nobody runs here.  If someone appears with
 an Umbriel config to port, the table is a documentation task that can be done then, against
 a real file, instead of a guess now.
@@ -12561,7 +12561,7 @@ refused the result.
 
 **The hitch.**  `--check-config` evaluates nothing by design, so a file that wrote
 
-    (coppice:define-layout :centred (options) ...)
+    (rattoon:define-layout :centred (options) ...)
     (layout :default :centred :margin 8)
 
 was told its first form was code it could not check and its second form named an unknown
@@ -12576,7 +12576,7 @@ is never called.  The copy is what makes the name last exactly as long as the ch
 `--check-config` returns, the image has not gained a policy from a file it never loaded.  A
 name no form declared is still refused, with the registry's names as the expected list.
 
-**The example.**  `coppice/config/plugins/example.lisp` now carries all four shapes a plugin
+**The example.**  `rattoon/config/plugins/example.lisp` now carries all four shapes a plugin
 can add, smallest first: a command (`greet`), a hook (the startup greeting), a query
 (`workspace-names-now`) and a layout (`:centred`, the first frame two thirds of the region
 and the rest sharing the row beneath it, honouring the section's `:gaps` and `:margin`).  It
@@ -12587,8 +12587,8 @@ test therefore binds the registry to a copy so an example cannot change the cycl
 another test asserts.
 
 **The reference.**  §5.5 gains a table of what an extension may call and from which of the
-three packages -- `COPPICE.CONFIG` (sections), `COPPICE.INIT` (hooks, advice, plugins) and
-`COPPICE` (the compositor: queries, commands, the layout protocol and its geometry helpers)
+three packages -- `RATTOON.CONFIG` (sections), `RATTOON.INIT` (hooks, advice, plugins) and
+`RATTOON` (the compositor: queries, commands, the layout protocol and its geometry helpers)
 -- with the statement that anything outside it is internal.  §5.5's layout bullet named
 `layout-rectangles`, which is the count-based arithmetic the built-ins also implement for
 testing and is *not* required of a policy; that is corrected to `layout-frame-rects`.  §5.7
@@ -12605,7 +12605,7 @@ windows in a 800x600 region are laid out as 800x400 over two 400x200.  Suite: 42
 
 ## D200 -- Every exported function answers DOCUMENTATION, and advice stops erasing it
 
-**What a person asked for.**  The phase-6 item "package `coppice`: exported command/query
+**What a person asked for.**  The phase-6 item "package `rattoon`: exported command/query
 functions with docstrings and lambda lists; one path shared by keybindings, scripts and the
 REPL".  The path already was one -- a command is the function a key, a script and the REPL
 call -- but the documentation half had never been audited.
@@ -12664,8 +12664,8 @@ eval socket with a peer check, safe-point execution under a deadline, errors as 
 rather than a debugger, a read-only flag, and peer/form logging.  It is the item gate
 clause 8 waits on -- "forms over the eval channel agree with what is on screen".
 
-**The socket.**  `coppice --eval-socket [PATH]` opens it; with no path it is
-`$COPPICE_SOCKET` or `coppice-eval.sock` beside the Wayland socket, because that is the
+**The socket.**  `rattoon --eval-socket [PATH]` opens it; with no path it is
+`$RATTOON_SOCKET` or `rattoon-eval.sock` beside the Wayland socket, because that is the
 per-user runtime directory with the same lifetime and permissions.  The file is created with
 mode 0600, and each accepted peer's uid is read with `SO_PEERCRED` and compared with this
 process's: a peer of another uid is logged and closed before it becomes a connection object.
@@ -12701,15 +12701,15 @@ then asks for `(+ 2 2)`.
 **The read-only flag.**  `--eval-read-only` refuses a form whose head names a registered
 command or is a definition/assignment head (`setf`, `defun`, `load`, ...).  It is a guard
 against a script that meant to query -- the docs already promised no sandbox -- and the test
-checks both halves: `(coppice:close-window)` is refused, `(length (coppice:workspaces))` is
+checks both halves: `(rattoon:close-window)` is refused, `(length (rattoon:workspaces))` is
 answered.
 
-**SLYNK.**  `coppice --slynk [PORT]` loads `slynk` on demand and starts it on 127.0.0.1
+**SLYNK.**  `rattoon --slynk [PORT]` loads `slynk` on demand and starts it on 127.0.0.1
 (4005 by default).  It is not a dependency: a session that does not ask never pays for it, and
 one that asks on a machine without the system logs what to install and keeps running.  The
 two contracts stay distinct -- a person's REPL has the debugger; the eval channel never does.
 
-**The docs.**  §2.2 named `(coppice:focus :direction :down)`, `(coppice:dispatch :spawn
+**The docs.**  §2.2 named `(rattoon:focus :direction :down)`, `(rattoon:dispatch :spawn
 "kitty")` and an `enqueue` function that never existed, promised a token file that was never
 built, and described a `(control :eval-socket t)` section and a watchdog that do not exist.
 It now shows the real names and the real flags, states the auth and the read-only caveat as
@@ -12791,7 +12791,7 @@ that failed was a neighbour whose left edge sat exactly under the moving window'
 after the step -- the simplest possible flush snap.  `NEAREST-REACHED-LINE` now answers NIL
 when nothing is near, which is a state no coordinate can be mistaken for.
 
-**The default keys.**  `coppice/config/init.lisp` now binds `Super+Alt` and an arrow to
+**The default keys.**  `rattoon/config/init.lisp` now binds `Super+Alt` and an arrow to
 `(move-floating :direction ...)` and the same with Shift to `(resize-floating :direction ...)`.
 Super with an arrow already swap-moves the tiled window and Super+Ctrl moves the master
 divider, so Super and Alt together is the pair that was left; the built-in Alt map uses Alt
@@ -12809,7 +12809,7 @@ Super+Alt rows, the sentence that told a user to bind the nudge themselves is re
 "What does not" list no longer claims snapping to a window's edge, a grid or a default nudge
 key is missing.  `docs/roadmap.md` ticks the item.
 
-**Evidence.**  Four new tests in the coppice suite: a nudge lands flush against a neighbour; a
+**Evidence.**  Four new tests in the rattoon suite: a nudge lands flush against a neighbour; a
 narrow neighbour makes the moving window line up with its far edge; a grid line is taken when
 the binding asks for one and loses to a nearer neighbour's edge; a resize lands its moving edge
 flush against a neighbour.  The configuration dialect accepts `:grid` as a whole number or
@@ -12839,7 +12839,7 @@ neighbour (D191).  Resize: `Super+Ctrl+h` / `l` move the master divider by
 `adjust-master-ratio`, and `Super+r` / `Super+Shift+r` step a scrolling column through the
 layout's extents (D154, D196); `resize-floating` was unbound until D202, which bound it with
 `Super+Alt+Shift` and an arrow.  Floating move is the same pair without `Shift`.  Each key
-was read back from `coppice/config/init.lisp`, and the shipped map's own test asserts the
+was read back from `rattoon/config/init.lisp`, and the shipped map's own test asserts the
 forms.
 
 **The one thing that is not a binding.**  A dwindle frame split's ratio has no command at
@@ -13090,11 +13090,11 @@ is not what the line asked for.
 
 ## D208 -- A nested session draws at the parent output's scale
 
-**What was wrong.** Two sessions side by side, Umbriel on the left and coppice nested on
-the right, and coppice's text is blurry.  The parent runs at a fractional scale --
+**What was wrong.** Two sessions side by side, Umbriel on the left and rattoon nested on
+the right, and rattoon's text is blurry.  The parent runs at a fractional scale --
 `scale = 1.5` in `~/.config/umbriel/config.toml` on a 3840x2160 panel -- and tells the
 world so in `wl_output.scale: 2` (`wayland-info` against Umbriel).  The nested backend
-never asked: `NESTED-SCALE` read the *inner* compositor's own scale, which coppice's
+never asked: `NESTED-SCALE` read the *inner* compositor's own scale, which rattoon's
 command line defaulted to 1, and nothing in the parent's `wl_output` was bound at all.
 So the session drew a scale-1 buffer and Umbriel resampled it, which is exactly the
 roadmap's unchecked line, "scale from the parent output".
@@ -13105,7 +13105,7 @@ event on the backend.  `ADOPT-PARENT-SCALE` runs after the first roundtrip -- th
 arrive with it -- and before `CREATE-BUFFERS`, and sets the inner compositor's scale from
 it, so the output this session offers its clients, the buffers it hands the parent and
 the scene it draws are one number again (`NESTED-SCALE`).  `START-NESTED`'s `:scale` now
-defaults to NIL, meaning "the parent's"; a number still overrides it, and coppice's own
+defaults to NIL, meaning "the parent's"; a number still overrides it, and rattoon's own
 `--scale` still does too, because the CLI only passes one when a person said so.
 Headless and VT sessions keep 1, and nothing else about them changed.
 
@@ -13125,7 +13125,7 @@ ever reported something other than the ceiling.
 ```
 wayland-server [info] nested: the parent draws at scale 2, so this session does too
 wayland-server [info] nested: the parent gave us 1264x1386
-coppice: nested session on /run/user/1000/coppice-scale-test, 1264x1386, 9 workspaces
+rattoon: nested session on /run/user/1000/rattoon-scale-test, 1264x1386, 9 workspaces
 ```
 
 and `wayland-info` inside that session: `interface: 'wl_output', ... scale: 2`.  The
@@ -13158,7 +13158,7 @@ GTK3 3.24.52 in its client-side mode does not ask at all: it draws a header bar 
 binds the manager.  That is the whole finding, and it is one line of evidence:
 
 ```
-# inside a headless coppice with the user's configuration
+# inside a headless rattoon with the user's configuration
 interface: 'zxdg_decoration_manager_v1', version: 1, name: 6     # wayland-info
 
 # WAYLAND_DEBUG=client pavucontrol -- every mention of decoration
@@ -13223,7 +13223,7 @@ session-wide section: unchanged means not reapplied.
 
 **Evidence.**  Two new tests in `wayland.test.config` (the section is kept, a name is
 case-folded, an absent section leaves the gesture alone, :shift / a number / a duplicate
-section are refused) and one in `wayland.test.coppice` (with `(drag :modifier :alt)` a
+section are refused) and one in `wayland.test.rattoon` (with `(drag :modifier :alt)` a
 Super press starts no drag and an Alt press does, and the rectangle follows the pointer).
 The user's file now says `(drag :modifier :alt)` beside the key map that already moved to
 Alt.  Suite: 43 suites / 1354 tests green.
@@ -13241,7 +13241,7 @@ mouse" and is a policy about the bar, not about the modifier.
 frame: the client slid across the screen while the compositor's border and bar stayed
 where the arrangement put them, and on release the layout pass snapped it back.  The
 framework runs a client's `xdg_toplevel.move` as an interactive move grab on the window's
-scene node (`srv:TOPLEVEL-MOVE-REQUESTED`), with no notion of tiling; coppice writes the
+scene node (`srv:TOPLEVEL-MOVE-REQUESTED`), with no notion of tiling; rattoon writes the
 grab's result into the *frame's* rectangle only for a floating frame (`GRAB-ENDED` on a
 `move-grab`), and a tiled client is restored by the next layout pass.  So the drag was
 never going to be right for a tile: it moved the one thing the arrangement does not own.
@@ -13301,7 +13301,7 @@ the reload diffing every other session-wide section gets.
 **Where they appear is deliberate: in a child, not in this image.**  `SPAWN` and the lock
 launcher build the child's command as `/usr/bin/env NAME=VALUE ... program args`, so the
 variables land in the program the session starts and in everything *it* starts -- a bar
-spawned at startup hands them to the pavucontrol a click launches -- while `coppice`'s own
+spawned at startup hands them to the pavucontrol a click launches -- while `rattoon`'s own
 environment is untouched.  The session's `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are
 appended last, so a file that names `WAYLAND_DISPLAY` by mistake still gets a child that
 connects to this session.  Writing the variables with `setenv` was the alternative and was
@@ -13312,7 +13312,7 @@ it is not testable without forking a real program.
 **One refactor fell out of the warning column.**  `SPAWN` reads the environment through
 `CURRENT-SPAWN-ENVIRONMENT`, a no-argument query, instead of `(and *compositor*
 (spawn-environment *compositor*))`.  The first version produced a cold-build warning --
-"undefined variable: COPPICE::*COMPOSITOR*" attributed to `spawn.lisp`, with the variable
+"undefined variable: RATTOON::*COMPOSITOR*" attributed to `spawn.lisp`, with the variable
 provably `:SPECIAL` in the same compilation unit -- and the query form removed it and reads
 better: `spawn` asks what this session's words are, and does not carry the dynamic variable
 into a `let` initializer to ask.  `git worktree` at the previous commit builds clean, so the
@@ -13322,7 +13322,7 @@ comparison was made rather than assumed.
 `an-env-section-must-be-name-value-pairs` in `wayland.test.config`; in
 `wayland.test.init`, `a-spawned-program-is-told-to-speak-wayland` records what `spawn`
 hands the launcher with `*spawner*` replaced and checks the pairs are there beside
-`WAYLAND_DISPLAY=`, and that `(uiop:getenv "COPPICE_TEST_TOOLKIT")` is still NIL in the
+`WAYLAND_DISPLAY=`, and that `(uiop:getenv "RATTOON_TEST_TOOLKIT")` is still NIL in the
 image afterwards.  The shipped file and the user's copy both carry the six-variable block
 and `--check-config` reads 83 and 85 sections respectively.  Suite: 43 suites / 1357 tests
 green.
@@ -13360,25 +13360,25 @@ broken, which is why D208's own probe (a screenshot of a plain scale-2 session, 
 property of the surface, applied on the next commit -- so calling it twice costs nothing
 and neither order is special.
 
-**A latent bug found on the way.**  With a *coppice* session as the parent, the nested one
+**A latent bug found on the way.**  With a *rattoon* session as the parent, the nested one
 did not adopt at all: `BIND-PARENT-GLOBALS` scanned the registry globals after waiting only
 for `wl_compositor` and `wl_shm`, so a parent that announced those first left `wl_output`
 (and `wl_seat`, and `xdg_wm_base`) out of the list.  For Umbriel the order happened to suit;
-for coppice it did not, and the nested session silently ran at scale 1 with no input
+for rattoon it did not, and the nested session silently ran at scale 1 with no input
 devices.  A roundtrip after the registry request, before the binds are chosen, makes the
 list complete: the parent answers every `global` before the sync's `done`.
 
-**Evidence.**  Nested inside a headless coppice at scale 2 (`--size 1600x900 --scale 2`) on
+**Evidence.**  Nested inside a headless rattoon at scale 2 (`--size 1600x900 --scale 2`) on
 2026-12-08: the inner logs
 
 ```
 wayland-server [info] nested: the parent draws at scale 2, so this session does too
-coppice: nested session on /tmp/…/coppice-inner, 1280x800, 9 workspaces
+rattoon: nested session on /tmp/…/rattoon-inner, 1280x800, 9 workspaces
 ```
 
 and a `wlr-screencopy` capture of the parent shows the nested waybar at its intended size --
 the full module strip ("0% … Verizon_X93QCV (63%) … Caps Num 20:50") inside the window,
-crisp, where the broken run had ten enormous glyphs running off the edge.  With a coppice
+crisp, where the broken run had ten enormous glyphs running off the edge.  With a rattoon
 parent the same capture is the evidence for the roundtrip: before it, no adoption line and
 no input.  Suite: 43 suites / 1357 tests green; cold build clean.
 
@@ -13436,7 +13436,7 @@ doing it here is what makes the *first* pass right.  A rule's overrides come wit
 because `DECORATION-FOR-WINDOW` is the same function the sync uses.
 
 **Evidence.** `a-new-window-is-placed-inside-its-chrome-at-once` in
-`wayland.test.coppice`: with a two-pixel border and no bar, a fake window's frame answers
+`wayland.test.rattoon`: with a two-pixel border and no bar, a fake window's frame answers
 `:bar :never` and border 2 *before any explicit layout*, and the client's node sits at
 (2, 2) rather than (0, 0).  Live, in a headless session at 1000x600 with the shipped
 configuration and two `kitty` clients spawned through the eval channel: the second window
@@ -13457,10 +13457,10 @@ depend on each other.
 **What was wrong.**  Clicking a window that did not have the keyboard focused it, and its
 border kept the inactive colour; it became blue only when something else happened to lay
 the screen out.  The keyboard path was fine -- `focus-window` is a command, and every
-command path in coppice ends in `APPLY-LAYOUT`, whose last step is `SYNC-DECORATIONS`.
+command path in rattoon ends in `APPLY-LAYOUT`, whose last step is `SYNC-DECORATIONS`.
 The pointer path is not a command: the framework's click-to-focus lives in
 `CF:ON-POINTER-BUTTON`'s default method, which calls `focus-surface` and sends the button,
-and nothing on that path asks coppice to redraw anything.  The same was true of the
+and nothing on that path asks rattoon to redraw anything.  The same was true of the
 hover path -- follow-the-mouse calls `focus-surface` from `pointer.lisp` -- so a window
 focused by resting the pointer over it kept the colour of the window before it.
 
@@ -13472,20 +13472,20 @@ focused by resting the pointer over it kept the colour of the window before it.
   under the pointer and the chrome follows.
 - `focus-under-pointer`'s follow-the-mouse step, after `focus-surface`.
 
-Both are coppice's own code, so no advice is involved and a session with no configuration
+Both are rattoon's own code, so no advice is involved and a session with no configuration
 behaves the same.  `SYNC-DECORATIONS` resolves the active colour from
 `(first (compositor-focus-stack))`, which `focus-surface` has already updated by the time
 either caller returns.
 
-**Why not the advice seam.**  `coppice/src/init.lisp` already advises `cf:focus-surface`
+**Why not the advice seam.**  `rattoon/src/init.lisp` already advises `cf:focus-surface`
 to run the user's `*focus-changed-hook*`, and putting the redraw there would have covered
 every path at once.  It is installed by the configuration machinery, so a session started
 with `:config-path nil` -- every unit test, and any future bare session -- would not have
 it, and the fix would be invisible exactly where it is regression-tested.  The two
-explicit calls are where coppice's own focus changes happen; a third party calling
+explicit calls are where rattoon's own focus changes happen; a third party calling
 `cf:focus-surface` from a plugin is the case the hook exists for.
 
-**Evidence.**  `clicking-a-window-colours-its-border-active` in `wayland.test.coppice`:
+**Evidence.**  `clicking-a-window-colours-its-border-active` in `wayland.test.rattoon`:
 two windows, red active and blue inactive borders; the last-mapped window starts active,
 a press on the other moves both colours, and the test reads the *rendered* pixels rather
 than the decoration values.  Live, headless at 1000x600 with two `kitty` clients and the
@@ -13505,7 +13505,7 @@ before rendering and I had not; the new test now parks the pointer first and say
 
 **Not in this slice.**  A focus change made by a plugin or a third party outside these
 paths still waits for the next layout; giving `cf:focus-surface` a generic seam for it is
-a framework change, not a coppice one.  And a press that lands on a *layer surface* now
+a framework change, not a rattoon one.  And a press that lands on a *layer surface* now
 redraws the chrome with no window focused -- correct, since the keys really did leave the
 windows, but it is the first time a bar click recolours every frame.  Suite: 43 suites / 1359 tests
 green.
@@ -13551,7 +13551,7 @@ deciding whether chrome is on screen.  The record is the one answer, and it is n
 truthful.
 
 **Evidence.**  `a-commit-in-a-hidden-group-does-not-bring-its-chrome-back` in
-`wayland.test.coppice`: a window on group 1 behind a green active border and a bar,
+`wayland.test.rattoon`: a window on group 1 behind a green active border and a bar,
 `SWITCH-WORKSPACE "2"`, then a title change and `CF:ON-SURFACE-COMMIT` on the group-1
 window.  Before the fix the rendered pixel at (0,0) was the hidden frame's active border
 and the hidden frame's background covered the shown group's; after it, both are the
@@ -13579,7 +13579,7 @@ border, the tabs, the accent and the title positioned.  A frame that is drawn ag
 common case, creates nothing and skips the placement, so nothing changes for it.
 
 **Evidence.**  `a-group-drawn-for-the-first-time-puts-its-frame-at-the-margin` in
-`wayland.test.coppice`: a session with `(gaps :width 8 :margin 12)`, a four-pixel border
+`wayland.test.rattoon`: a session with `(gaps :width 8 :margin 12)`, a four-pixel border
 and an empty group 2 that has never been on screen; after the switch, the border's pixel
 is at x = 12 and nothing of the frame is at the output's origin.  Live, the same
 empty-workspace drawing shows the frame at (8, 8, 1879, 2061) in the scene's draw list
@@ -13599,8 +13599,8 @@ landed in that group, and "go to group 1" looked as if it had done nothing becau
 user was already past it.  The state file is a memory of where a *person* was; a new
 session's place is its first group unless somebody says otherwise.
 
-**The fix.**  `INITIALIZE-COPPICE` takes `RESTORE-WORKSPACE`, default NIL, and consults
-the state file only when it is true; `MAKE-COPPICE` and `START` pass it through, and the
+**The fix.**  `INITIALIZE-RATTOON` takes `RESTORE-WORKSPACE`, default NIL, and consults
+the state file only when it is true; `MAKE-RATTOON` and `START` pass it through, and the
 command line has `--restore-workspace` for the session that wants the old behaviour --
 the one a launcher on a VT can ask for, and the one to leave out while developing.
 `RESTORE-STATE` itself is unchanged: it still does what it says when it is called, so a
@@ -13618,10 +13618,10 @@ a `*startup-hook*` -- the code that runs after the sections are in force -- and 
 default needs no configuration at all.
 
 **Evidence.**  `a-new-session-starts-on-the-first-workspace` and
-`a-new-session-shows-the-workspace-it-remembers-when-asked` in `wayland.test.coppice`:
-the same state file recording `("output-1" "3")`, made by two `MAKE-COPPICE` calls that
+`a-new-session-shows-the-workspace-it-remembers-when-asked` in `wayland.test.rattoon`:
+the same state file recording `("output-1" "3")`, made by two `MAKE-RATTOON` calls that
 differ only in `:restore-workspace`.  `the-command-line-asks-for-the-remembered-workspace`
-pins the flag's spelling.  `coppice.sh --check-config` still accepts a user file with the
+pins the flag's spelling.  `rattoon.sh --check-config` still accepts a user file with the
 startup hook that pins group 1, and a headless session started against a state file
 saying `"2"` now shows group 1 while writing `"1"` back when the hook switches.  Suite:
 43 suites / 1363 tests green.
@@ -13673,7 +13673,7 @@ keeping: **a guarded path is only guarded where the guard starts** -- the error 
 **What was wrong.**  Dragging the pointer quickly down a GTK menu left a trail of blue
 rectangles where the highlighted row had been: 32x32 patches (the pointer's footprint at
 scale 2) and one whole row highlight, each holding the row's *old* pixels.  The trail was
-in coppice's own framebuffer -- `scripts/screenshot.sh` pointed at the session showed it,
+in rattoon's own framebuffer -- `scripts/screenshot.sh` pointed at the session showed it,
 while a capture of what the parent compositor displayed did not -- and a frame that had
 drawn it differed from a full repaint by 28,024 pixels.  So the compositor had painted
 something it later believed was painted, and nothing ever repaired it.
@@ -13815,7 +13815,7 @@ remembered so the next load can remove exactly what this one added.
 **What a load does.**  `BEGIN-CONFIGURATION` removes the previous file's keys, rules,
 layer rules, templates and session settings and puts the layouts back to the built-in
 default; it does not touch a region tree or move a client.  Then `load` evaluates the
-file in `COPPICE-USER`, with `*compositor*` bound to the session.  A form that signals
+file in `RATTOON-USER`, with `*compositor*` bound to the session.  A form that signals
 stops there: the forms before it have already changed the session, exactly as at a REPL;
 the loader reports the condition with the file and the session keeps running.  There is no
 rollback, because there is no prior configuration object to restore.
@@ -13839,7 +13839,7 @@ function and a loop, loads into a headless compositor, and the test reads the ke
 the group layouts, the region tree, the decoration, the rules and the session settings
 from the compositor.  `wayland.test.init` covers loading, reload, a failing load,
 `--check-config`, hooks, advice, plugins and the shipped configuration's key map.
-`wayland.test.coppice` covers the setters' effects on placement, gaps, output size and
+`wayland.test.rattoon` covers the setters' effects on placement, gaps, output size and
 hotplug.  Suite: 43 suites / 1264 tests green.
 
 **Not in this slice.**  An old `init.lisp` is not translated: the section names are gone
@@ -13886,7 +13886,7 @@ never asked.  It is the same distinction D42/D43 settled for dragging and clampi
 applied to where a window goes.  The result is that a CSD client's shadow is drawn where
 the client drew it and the visible window fills the slot the layout gave it.
 
-**Evidence.**  `wayland.test.coppice` gained three cases: a tiled window with a declared
+**Evidence.**  `wayland.test.rattoon` gained three cases: a tiled window with a declared
 geometry is placed by it; a decorated floating window dragged by its own title bar comes
 back to the rectangle the pointer made; a client that changes its geometry is put back at
 the frame's content origin.  A headless session with real pavucontrol places its node at
@@ -13911,7 +13911,7 @@ the content rectangle is square, the border ring is not.
    surface-local coordinates, NIL for the whole buffer.  `MAKE-BUFFER-ITEM` intersects
    the item with it (and with a viewport's destination when there is one), and clips the
    node's opaque rectangles with it, so a pixel that is not drawn cannot hide anything
-   above it.  Coppice sets it to the client's window geometry on every placement
+   above it.  Rattoon sets it to the client's window geometry on every placement
    (`PLACE-CLIENT-NODE`), and the commit that changes a client's geometry re-places and
    re-clips it.  A client that declares no geometry is its own window and is unclipped.
 2. **A frame's border is drawn above its client.**  `SCENE-PLACE-NODE-ABOVE` is the
@@ -13937,7 +13937,7 @@ its window from painting over chrome the compositor drew.
 frame; before, the same pixels were the border blended with the client's shadow.  The
 scene suite covers a clipped buffer's drawn region, a clipped opaque buffer not hiding
 the background outside its clip, placing a node above a sibling, and a non-hit-testable
-node being passed through; the coppice suite covers the placement's clip and the border
+node being passed through; the rattoon suite covers the placement's clip and the border
 drawing after its client.  Suite: 43 suites / 1272 tests green.
 
 ---
@@ -13954,14 +13954,14 @@ still meant the window before it: `TOGGLE-MAXIMIZED-WINDOW` looked up
 `(workspace-focused group)`, got the stale window's frame, and maximized that.  The same
 gap was in follow-the-mouse (`focus-under-pointer` calls `focus-surface` directly) and in
 activation: an xdg-activation token or a taskbar's `activate` reaches
-`CF:SHOW-AND-FOCUS-SURFACE`, whose default method focuses the surface, and coppice's
+`CF:SHOW-AND-FOCUS-SURFACE`, whose default method focuses the surface, and rattoon's
 override only handled the minimized case.  Activation carried a second mistake of the
 same family: a window whose group was not the one on its region was made visible and
 raised *over* the group on screen, because a region displays one group (`REGION-SHOW`).
 
 **The fix.**
 
-1. **`SYNC-FOCUSED-WINDOW`** (`coppice/src/compositor.lisp`) makes the model agree with
+1. **`SYNC-FOCUSED-WINDOW`** (`rattoon/src/compositor.lisp`) makes the model agree with
    the seat: it reads `(srv:seat-keyboard-focus seat)`, finds the frame and group that
    hold that client, and calls `WORKSPACE-FOCUS-WINDOW`, which also makes it the frame's
    shown tab and target.  The group's region also makes its output the focused one, as a
@@ -13984,10 +13984,10 @@ raised *over* the group on screen, because a region displays one group (`REGION-
 **Why.**  The group's focused client and the seat's keyboard focus are one fact seen from
 two sides, and a command that asks for "the focused window" has to get the window the
 person is typing in.  The command paths keep the two together by construction; these
-three do not, so they say what they mean explicitly, in coppice's own code, rather than
+three do not, so they say what they mean explicitly, in rattoon's own code, rather than
 through the configuration's advice -- the same reason D215 gave for the chrome.
 
-**Evidence.**  Four tests in `wayland.test.coppice`:
+**Evidence.**  Four tests in `wayland.test.rattoon`:
 `a-click-moves-the-focus-model-with-the-keyboard` (two windows; a press on the first
 leaves `workspace-focused` on it and `toggle-maximized-window` maximizes *its* frame --
 the test fails without the fix at both the model assertion and the maximize assertion),
@@ -14031,7 +14031,7 @@ statement order in four functions, and an explicit sync after the focus says wha
 chrome needs and survives someone reordering the layout later.
 
 **Evidence.**  `a-group-switch-colours-the-group-it-returns-to` in
-`wayland.test.coppice`: two windows with red and blue borders, switch to group 2, a
+`wayland.test.rattoon`: two windows with red and blue borders, switch to group 2, a
 window there, switch back, render -- the frame holding the keyboard is `#ff0000` and the
 other `#0000ff`.  Before the fix it reads blue and blue, which is exactly the reported
 screen.  `deleting-the-shown-group-colours-the-group-it-reveals` and
@@ -14069,7 +14069,7 @@ looked like a different window rather than the same window larger.  With the shi
 configuration's `(set-gaps :width 8 :margin 8)` that is 8 pixels on every side, and it is
 the same margin the frame came back to on restore.
 
-**The fix.**  `WORKSPACE-FRAME-RECTS` (`coppice/src/workspace.lisp`) computes the group's
+**The fix.**  `WORKSPACE-FRAME-RECTS` (`rattoon/src/workspace.lisp`) computes the group's
 area with `INSET-RECT` and the effective layout's `LAYOUT-MARGIN` -- the same helper and
 the same value every policy in `src/layouts/` uses -- and gives a maximized frame that
 rectangle.  A floating frame that is maximized takes the same area, because a maximized
@@ -14084,7 +14084,7 @@ alternative -- a separate "maximized margin" setting -- would have been a second
 a question the session had already answered once.
 
 **Evidence.**  `maximizing-a-frame-keeps-the-layouts-margin` in
-`wayland.test.coppice`: an 800x600 output, `(set-gaps :width 8 :margin 12)`, one fake
+`wayland.test.rattoon`: an 800x600 output, `(set-gaps :width 8 :margin 12)`, one fake
 window maximized.  Before the fix the window's scene node is at `(0 0)` and its client is
 asked for `800x600`; after, at `(12 12)` and `776x576`, and the configure still carries the
 `maximized` state.  Restoring puts the frame back where the layout puts it.  Every existing
@@ -14180,10 +14180,10 @@ builds a mask for a size nothing has drawn at yet.  Suite: 43 suites / 1282 test
 **What was wrong.**  `--gl` reached `start` as `:gl t` and only the *headless* branch of
 `START` ever read it.  The `:drm` branch built its compositor with
 `:renderer (or renderer (cf.render:reference-renderer))` and never looked at `gl`, so
-`coppice --drm --gl` -- the spelling `scripts/coppice.sh` documented as "take a VT and
+`rattoon --drm --gl` -- the spelling `scripts/rattoon.sh` documented as "take a VT and
 draw with the GPU" -- drew with pixman.  Nothing said so: the flag was accepted, the
 session started, and the pixels came from the CPU.  `cl-tinywl` had the step
-(`(when gl (make-gles2-renderer))` in its `START-VT`) from the beginning; coppice never
+(`(when gl (make-gles2-renderer))` in its `START-VT`) from the beginning; rattoon never
 copied it.
 
 **The fix.**  Acceleration is the default and the flags describe the exception.
@@ -14203,7 +14203,7 @@ copied it.
    floor and the GPU is the faster way to the same pixels, so a compositor must not become
    unable to start on a machine without EGL.  A silent fallback would make a broken GPU
    stack look like a slow one; the warning is the difference.
-4. **`scripts/coppice.sh` does not pass `--gl`.**  Its examples lose the flag and gain
+4. **`scripts/rattoon.sh` does not pass `--gl`.**  Its examples lose the flag and gain
    `--no-gl`, and its header says where the default lives.  A launcher that passed a
    renderer choice would be a second place deciding how a session draws.
 5. **A nested session draws through the parent's buffers**, so `--no-gl` is what it gets
@@ -14222,10 +14222,10 @@ driver, and `:config-path nil` sessions behave as they did.  The command line is
 "the GPU unless told otherwise" belongs, because the command line is the only caller with
 a person behind it.
 
-**Evidence.**  `the-command-line-runs-on-the-gpu` in `wayland.test.coppice`: no arguments
+**Evidence.**  `the-command-line-runs-on-the-gpu` in `wayland.test.rattoon`: no arguments
 gives `:gl t`, `--drm` gives `:gl t`, `--no-gl` gives NIL, `--gl` still gives `:gl t`, and
 `--gl --no-gl` gives NIL.  The renderer choice itself was exercised here, with
-`(coppice::gpu-renderer-or-reference)` answering a `GLES2-RENDERER` on this machine, and a
+`(rattoon::gpu-renderer-or-reference)` answering a `GLES2-RENDERER` on this machine, and a
 throwaway redefinition of `MAKE-GLES2-RENDERER` that signals `GLES2-ERROR` making it answer
 the `PIXMAN-RENDERER` after logging
 
@@ -14234,7 +14234,7 @@ session: the GPU could not be opened (GLES2 renderer: probe: this machine has no
 EGL); drawing with the reference renderer. Pass --no-gl to ask for this.
 ```
 
-A headless session by command line started and served a client in both modes (`./scripts/coppice.sh
+A headless session by command line started and served a client in both modes (`./scripts/rattoon.sh
 --headless` and the same with `--no-gl`).  The VT path is not exercised here -- this
 machine's DRM/VT gates are not part of the hermetic suite -- so `:DRM`'s renderer line is
 read, not run: it is the same two lines `cl-tinywl`'s `START-VT` has had since D138's
@@ -14245,7 +14245,7 @@ green.
 
 ## D230 — A command line with no mode takes the screen
 
-**What was wrong.**  `coppice` typed at a text console started and drew nothing.  With no
+**What was wrong.**  `rattoon` typed at a text console started and drew nothing.  With no
 mode, `parse-arguments` asked one question -- does WAYLAND_DISPLAY name a live socket --
 and answered `:nested` when it did and **`:headless`** when it did not.  On a TTY there is
 no parent, so the answer was the test backend: the session ran for real (it took the
@@ -14258,7 +14258,7 @@ work and shows nothing, which reads as a rendering bug rather than as the wrong 
 compositor it was started from or takes the screen, because those are the two things a
 person starting a compositor means.  `:HEADLESS` -- memory, injection input -- has to be
 asked for by name, which is what it already said about itself in the usage text.  The
-seat-refused message stops advising `--drm`, since that is now what `coppice` does by
+seat-refused message stops advising `--drm`, since that is now what `rattoon` does by
 itself, and names `--headless` as the way to run without a seat.
 
 **Why not fall back to headless when the seat is refused.**  It was the obvious way to
@@ -14269,7 +14269,7 @@ was asked, and saying so is the answer.  The refusal also costs nothing to reach
 happens before anything is programmed -- so the error is the first thing printed.
 
 **Evidence.**  `the-command-line-takes-the-screen-when-there-is-no-parent` in
-`wayland.test.coppice`: `DEFAULT-MODE` with a parent answers `:nested`, without one
+`wayland.test.rattoon`: `DEFAULT-MODE` with a parent answers `:nested`, without one
 `:drm`, a bare command line never answers `:headless` (the assertion is written as a
 member test, so it holds on a machine with a parent and on one without), and a
 WAYLAND_DISPLAY naming a socket that is not there is not a parent.
@@ -14278,9 +14278,9 @@ Run here with WAYLAND_DISPLAY unset, which is what a TTY looks like, on a machin
 seat is already owned by the session it was started from:
 
 ```
-$ env -u WAYLAND_DISPLAY ./scripts/coppice.sh
-coppice: a VT session needs a seat this user may take, and this one was refused
-(session open-seat failed: Function not implemented (errno 38)): start coppice from a
+$ env -u WAYLAND_DISPLAY ./scripts/rattoon.sh
+rattoon: a VT session needs a seat this user may take, and this one was refused
+(session open-seat failed: Function not implemented (errno 38)): start rattoon from a
 text console, not from inside a compositor that already owns the screen (--headless
 draws into memory and takes no seat)
 ```
@@ -14293,13 +14293,13 @@ tests green.
 
 ## D231 — The card is the one with a screen on it, not card0
 
-**What was wrong.**  `coppice` on a text console refused to start:
+**What was wrong.**  `rattoon` on a text console refused to start:
 `/dev/dri/card0 failed: No such file or directory`.  The card was a default, spelled out
 in three places -- `START`'s `:card`, `OPEN-VT-OUTPUT`'s `:path`, `cl-tinywl`'s `START-VT`
 -- as `/dev/dri/card0`, which is a guess.  On this machine there is no `card0` at all: the
 only GPU is `/dev/dri/card1` (amdgpu, `HDMI-A-1` connected), which is why every DRM
 example in `docs/testing.md` passes `--card /dev/dri/card1` by hand.  D230 made
-`coppice` on a console take the VT, so a guess that had been wrong all along became the
+`rattoon` on a console take the VT, so a guess that had been wrong all along became the
 first thing a person meets: the right mode, and then no screen.
 
 **The fix.**  A card is not a screen -- what makes it one is a connector with something
@@ -14338,7 +14338,7 @@ virtual /dev/dri/card1         NIL
 ```
 
 and `/dev/dri` holds exactly `card1` and `renderD128`.  `a-session-takes-the-card-that-has-a-screen`
-in `wayland.test.coppice` pins the preference over a directory of three card nodes, with
+in `wayland.test.rattoon` pins the preference over a directory of three card nodes, with
 the two questions as function designators so no card is opened: a real card with a screen
 wins over a virtual one, a virtual card is better than no screen, a card with a screen
 wins over the cards without one, no screen anywhere leaves the first card, and no card at
@@ -14347,7 +14347,7 @@ all answers NIL.  Suite: 43 suites / 1285 tests green.
 **Not verified here.**  The session's own path -- seat, then `choose-card`, then the
 screen -- needs a VT, and this environment refuses the seat (D230's evidence).  The three
 pieces it is made of are each checked: `choose-card` here, `open-vt-output` by the DRM
-gates, and the seat by starting a session on a console.  `coppice --drm --card PATH` is
+gates, and the seat by starting a session on a console.  `rattoon --drm --card PATH` is
 unchanged for anyone who wants to name the card.
 
 ## D232 — An opaque item is a promise the renderer has to keep
@@ -14414,7 +14414,7 @@ not.  The test fails on the old predicate and passes on this one.  Suite: 43 sui
 
 ## D233 — A session says which display it is, and takes the agent socket back
 
-**What was wrong.**  A `git push` from a shell that a coppice session had started could not
+**What was wrong.**  A `git push` from a shell that a rattoon session had started could not
 reach the SSH agent, and failed with
 
 ```
@@ -14441,25 +14441,25 @@ not in the session.
 session manager's environment; one started from a text console inherits the login
 environment, which has no agent socket in it.  Measured on the machine where this was found:
 `/usr/bin/umbriel` carried `SSH_AUTH_SOCK=/run/user/1000/gcr/ssh` in its own environment,
-while the `sbcl` running coppice carried `XDG_SESSION_TYPE=tty` and nothing else, and every
+while the `sbcl` running rattoon carried `XDG_SESSION_TYPE=tty` and nothing else, and every
 child — terminal, shell, the tool that pushed — therefore carried nothing.  `/usr/bin/niri-session`
 and umbriel's launcher show the other half of the same problem from the other side:
 `systemctl --user import-environment` and `dbus-update-activation-environment`, which
-`scripts/coppice.sh` did not do at all.  The user manager was still advertising
+`scripts/rattoon.sh` did not do at all.  The user manager was still advertising
 `WAYLAND_DISPLAY=wayland-0` — the nested session's parent — while the session in front of a
-person was `coppice-1`, so anything bus-activated opened on the other compositor.
+person was `rattoon-1`, so anything bus-activated opened on the other compositor.
 
 **The decision.**  Two transfers, in opposite directions, both in the launcher's hands or in
 the session's, and both best effort.
 
-1. `scripts/coppice.sh` reads `SSH_AUTH_SOCK` out of `systemctl --user show-environment` when
+1. `scripts/rattoon.sh` reads `SSH_AUTH_SOCK` out of `systemctl --user show-environment` when
    the environment has none, and exports it before the image loads.  It imports nothing else:
    `PATH` and `EDITOR` belong to the shell that started the session, and the user manager is
    not a source of truth for them.
 2. Once the Wayland socket is bound, the session publishes its own name with `systemctl
    --user set-environment WAYLAND_DISPLAY=…` and `dbus-update-activation-environment
    --systemd WAYLAND_DISPLAY=…` (`PUBLISH-DISPLAY-NAME`, called from `MAIN`).  It cannot be
-   the launcher's job: coppice chooses the socket name, so the name does not exist until
+   the launcher's job: rattoon chooses the socket name, so the name does not exist until
    `START` has made it.  It is not `START`'s job either, for the reason the logind monitor is
    not: a compositor a test builds must not reach for the user manager.
 
@@ -14470,7 +14470,7 @@ whose socket does not answer, which fails loudly at connect time instead of quie
 client somewhere else.
 
 **Evidence.**  `publishing-tells-both-the-user-manager-and-d-bus` and
-`publishing-skips-commands-that-are-not-there` in `wayland.test.coppice` fake the two
+`publishing-skips-commands-that-are-not-there` in `wayland.test.rattoon` fake the two
 commands on `PATH` and assert the exact assignment each is given, and that a machine with
 neither is silent and still answers the name.  The launcher's block was run on its own in
 four environments: unset and a live user manager (took `/run/user/1000/gcr/ssh`), already set
@@ -14511,7 +14511,7 @@ reloaded left the dialog open on screen in the stack until it was closed and reo
    `:reapply t` reaches `WORKSPACE-FLOAT-WINDOW` through `REAPPLY-WINDOW-RULES`, before
    `:size` measures the frame that will hold it.  A rule can therefore take effect on the dialog that is already up.
 3. **The shipped configuration names the dialogs that belong to no window**: `zenity` (the
-   askpass shim `scripts/coppice.sh` users reach, and D233's route) and `gcr-prompter` (gcr's
+   askpass shim `scripts/rattoon.sh` users reach, and D233's route) and `gcr-prompter` (gcr's
    own passphrase box), beside the polkit agent's.  A dialog sets no parent for a compositor to
    recognise it by, so "float every transient" is not available as a policy and each program
    needs its line.
@@ -14556,9 +14556,9 @@ sharp.
 
 **The decision.**  The same contract, built here rather than borrowed (D1, D2).
 
-1. **The scale is a positive rational** on the framework output and on coppice's model:
+1. **The scale is a positive rational** on the framework output and on rattoon's model:
    `3/2`, `1.5` and `"1.5"` are one value (`PARSE-SCALE-VALUE` rationalises a float).  No
-   integer check survives in `cf:set-output-scale`, `coppice:set-output-scale`,
+   integer check survives in `cf:set-output-scale`, `rattoon:set-output-scale`,
    `--scale` or `configure-output`.
 2. **One conversion, rounded once.**  The scene already multiplied layout by the scale and
    rounded (`SCALE-COORDINATE`, `SCALE-LENGTH`), the same rounding wlroots' scene applies to
@@ -14622,7 +14622,7 @@ is a 1502-pixel target); `wayland.test.output-protocols` pins the three answers 
 number -- mode 1200x900 for an 800x600 layout, `wl_output.scale` 2, preferred_scale 180;
 `wayland.test.text` pins the bitmap path's next-whole-scale raster drawn at 1.5 and the
 shaped path's fractional resolution; `wayland.test.screencopy` pins a 3/2 output's device
-buffer and its rounded region edges; `wayland.test.coppice` pins `1.5` stored as 3/2, the
+buffer and its rounded region edges; `wayland.test.rattoon` pins `1.5` stored as 3/2, the
 unchanged layout with a 600x450 target, that 0, -2 and `"big"` are refused with the old
 scale intact, and `LAYOUT-SIZE-FOR-MODE`: 3840x2160 at 3/2 is 2560x1440, the same panel at
 2 is 1920x1080, and 1001x667 at 3/2 is 668x445 -- the round *up* a screen one pixel past
@@ -14638,7 +14638,7 @@ branch performs on the next switch back.  Suite: 43 suites / 1302 tests green.
 
 ## D236 — A configuration's modifier is the session's, not a literal
 
-**What was wrong.**  The shipped map is Super.  That is right on a TTY, where coppice owns
+**What was wrong.**  The shipped map is Super.  That is right on a TTY, where rattoon owns
 the keyboard, and wrong nested: Umbriel -- and every other parent -- takes Super for its
 own bindings and never passes a press with Super down to the child, so inside a nested
 window the whole map was silent.  The reverse edit was the one made by hand: the live
@@ -14686,7 +14686,7 @@ underneath: on a TTY session `Alt+Escape` still quits after the file has taken
 `Super+Escape` for the lock.
 
 **Evidence.**  The shipped file and the live file were each loaded into a headless
-compositor with `COPPICE:*SESSION*` bound to a `:DRM` session and then a `:NESTED` one, and
+compositor with `RATTOON:*SESSION*` bound to a `:DRM` session and then a `:NESTED` one, and
 the binding table read back.  DRM: `q` 64 close, `q` 65 quit, `x` 65 kill, `Left` 64 focus,
 65 move, 72 nudge, 73 resize, `h` 68 master ratio, `r` 68 reload.  Nested: the same keys at
 8, 9, 12 and 13 (`Alt`, `Alt+Shift`, `Alt+Ctrl`, `Alt+Ctrl+Shift`), with `Alt+Left` still
@@ -14765,7 +14765,7 @@ green.
 ## D238 — A seat's pause is the input driver's pause, and the framework wires it
 
 **What was wrong.** A VT session lost its pointer and its keyboard for good after the first
-VT switch away and back. On this machine the report was: start coppice on TTY2, switch to
+VT switch away and back. On this machine the report was: start rattoon on TTY2, switch to
 TTY1, switch back -- the desktop comes back, then the screen goes dark, the pointer does
 not move, no keybinding answers, and the kernel's own `Ctrl+Alt+F1` does not either, so the
 only way out is a reboot.
@@ -14777,7 +14777,7 @@ not told: it keeps devices whose fds the kernel has already closed, its event lo
 loses them (a closed fd is dropped from an epoll set), and nothing ever opens them again.
 `libinput_suspend`/`libinput_resume` are the documented way to say "the devices may have
 been through this", and `cl-tinywl` has called them around the seat's disable and enable
-since the VT slice -- but that wiring lived in the compositor, so `coppice` never had it.
+since the VT slice -- but that wiring lived in the compositor, so `rattoon` never had it.
 Grepping the tree for `suspend-input` found two call sites, both in `cl-tinywl`.
 
 The escape half follows from the first, and is worth writing down because it is what makes
@@ -14797,9 +14797,9 @@ and is unaffected because both calls are idempotent behind the driver's flag.
 
 Three smaller things in the same slice, all of them about the *other* half of the report.
 
-`coppice`'s VT session now logs one line on each side of a switch ("the seat is disabled;
+`rattoon`'s VT session now logs one line on each side of a switch ("the seat is disabled;
 the screen and the devices are gone", "the seat is enabled; the screen is programmed
-again"): a VT switch was completely silent in coppice's log, which is why this defect had
+again"): a VT switch was completely silent in rattoon's log, which is why this defect had
 to be reported from memory rather than read back afterwards.
 
 A hook on the seat's availability that fails is now logged, not only kept in
@@ -14882,7 +14882,7 @@ VT switch.
    socket is another one. Otherwise the new key is recorded against the same scanout and
    nothing moves, because the only thing that changed is the card's words.
 
-`coppice` says when any of this happens: `:unplugged`, `:replugged` and `:reprogrammed` each
+`rattoon` says when any of this happens: `:unplugged`, `:replugged` and `:reprogrammed` each
 log a line naming the connector, since each of them is a second of no picture. A *plain* VT
 switch back is now supposed to reach none of them, which is what makes the next occurrence
 readable: a session that logs one has found something else.
@@ -14905,7 +14905,7 @@ three log lines are what will say which of the three it was if it is still there
 
 ## D240 — A compositor that stops listening must stop holding the keyboard
 
-**What was wrong.** A coppice session wedged on its VT was a machine with no way out: no
+**What was wrong.** A rattoon session wedged on its VT was a machine with no way out: no
 key binding answered, and neither did the kernel's own `Ctrl+Alt+F1` or Magic SysRq, so
 the only exit was holding the power button. That was reported as a hang, and the hang was
 real, but the trap is a second failure stacked on it, and it was the second one that made
@@ -14925,11 +14925,11 @@ There is nothing to copy from the compositors this project compares itself to. n
 hardcodes `KEY_XF86Switch_VT_1..12` to `Action::ChangeVt`, umbriel maps
 `XKB_KEY_XF86Switch_VT_*` to `wlr_session_change_vt`, sway does the same in
 `keyboard_execute_compositor_binding`: all three put the chord in their own event loop and
-have the same exposure. What they have that coppice does not is a smaller loop and no
+have the same exposure. What they have that rattoon does not is a smaller loop and no
 stop-the-world GC, which is why they are wedged less often rather than differently.
 
 **The decision.** The release stops depending on the loop the way the loop depends on
-nothing: `coppice` starts a thread, `start-stall-guard`, for as long as it holds a seat,
+nothing: `rattoon` starts a thread, `start-stall-guard`, for as long as it holds a seat,
 and `advance` records the monotonic time of each completed cycle. The guard checks that
 record four times a second; when no cycle has finished for `*stall-seconds*` (10 s, long
 enough that a slow frame, a big layout or one evaluation in a cycle is not mistaken for a
@@ -14948,7 +14948,7 @@ thread down with the loop; the answer to that is a watchdog in the launcher, in 
 process, and it is not this. And a session that was killed leaves `70` behind as the
 receipt, which is what a launcher or a service unit can tell a stall from an Alt+Escape.
 
-**Evidence.** `wayland.test.coppice` gains two tests: a finished cycle moves the heartbeat
+**Evidence.** `wayland.test.rattoon` gains two tests: a finished cycle moves the heartbeat
 and never backwards, and a guard given a live heartbeat stays quiet while one given a
 silent heartbeat reports exactly once, carrying how long the loop was silent. Both pass
 `ON-STALL` instead of the exit, which is why a fire is observable in a test image at all.
@@ -14976,11 +14976,11 @@ the frame is (8,38) 2544x1394 between an 8-pixel margin and an 8-pixel gap under
 30-pixel bar, and the border is drawn at exactly the right edge and bottom. Only the
 client is narrow, and its height is the tile's (clipped at the frame's bottom edge).
 
-The configure is a request, and coppice asked once. `place-window` sends the slot's size
+The configure is a request, and rattoon asked once. `place-window` sends the slot's size
 and then suppresses further asks while the *last sent* configure equals the slot, so a
 client that did not take that configure is never asked again -- and the configure it did
 not take is the one that arrives with the map. Measured on this machine with the same
-geometry, the same rule and the same Firefox: coppice sends `0x0` (the initial "you
+geometry, the same rule and the same Firefox: rattoon sends `0x0` (the initial "you
 choose"), then `2540x1364` with the activated state in the same cycle as the map, and the
 client answers with a window of **2508x1364** -- 32 pixels short -- and stays there for as
 long as nothing asks again. Firefox clamps a configure that is nearly the output's width
@@ -15008,7 +15008,7 @@ geometry it declared -- was considered and rejected: it fixes the band by drawin
 client's decoration shadow over the slot it does not own, and a client that means to be
 smaller than its slot would be drawn bigger than it asked for.
 
-**Evidence.** `wayland.test.coppice` gains one test on the recording toplevel: a commit
+**Evidence.** `wayland.test.rattoon` gains one test on the recording toplevel: a commit
 whose window geometry is one pixel narrower than the slot asks for the slot again; the
 same answer a second time asks nothing; and a client that took its size is never asked.
 Green live, on a real client: `weston-simple-shm` commits every frame, and with its
@@ -15131,7 +15131,7 @@ windows are chosen without a keyboard (D206) -- the one place the overview still
 something the screen does not.  If a stack should instead show only its shown tab, that is
 a separate decision about how to choose a tab.
 
-**Evidence.** `wayland.test.coppice` gains three tests: a frame whose decoration draws no
+**Evidence.** `wayland.test.rattoon` gains three tests: a frame whose decoration draws no
 bar has no title in the overlay and a picture that is the whole frame; a frame with a bar
 draws its title inside the bar, the picture starts where the bar ends, the title node sits
 above the picture rather than over it, and the font it is shaped at is smaller than the
@@ -15169,7 +15169,7 @@ is a view of the model at the moment it opened (D146), and re-showing it compute
 That is the price of not owning the keyboard: the alternative is an overlay that can
 disable the configuration that started it.
 
-**Evidence.** `wayland.test.coppice` gains `a-bound-key-still-runs-behind-the-overview`:
+**Evidence.** `wayland.test.rattoon` gains `a-bound-key-still-runs-behind-the-overview`:
 with the overview up, Ctrl+Alt+F1 runs the binding registered for it and the overview stays
 up; `j` is still the overview's; Escape still closes it.  The walk owed is the reported
 one: Super+o, then Ctrl+Alt+F2, then the screenshot key.
@@ -15234,7 +15234,7 @@ reported one: Super+o with Firefox on workspace 2, and Alt+Tab over it.
 **What was wrong.** Opening a terminal showed a small rectangle -- the terminal at its own
 default size -- for a moment, and then the terminal filled the frame. On the reported
 session it reads as "a very quick flash, probably a single refresh". Measured on a headless
-coppice session with a real `kitty` as the client, it was worse than one refresh:
+rattoon session with a real `kitty` as the client, it was worse than one refresh:
 
 ```
 t=0.252  toplevel mapped, node 1011x663        <- kitty's own default buffer
@@ -15246,7 +15246,7 @@ Four refreshes at 60 Hz, and the cause is the order of the xdg-shell handshake r
 anything in the draw. A client's first commit carries no buffer: it is the client saying
 "tell me my size". That commit was answered with the initial configure's `0x0` -- the
 protocol's "you choose" -- so kitty picked 1011x663 and committed it, and only when the
-*window mapped* did coppice know its slot and ask for the real size. A buffer node's size is
+*window mapped* did rattoon know its slot and ask for the real size. A buffer node's size is
 its buffer (`node-width` on a `buffer-node`), so for those 70 ms the small buffer was drawn
 at its own size inside a full-size frame. The frame's chrome was already there, so what a
 person saw was the wrong terminal, not an empty slot.
@@ -15255,7 +15255,7 @@ person saw was the wrong terminal, not an empty slot.
 written, and it answers by placing the window then and there:
 `srv:initial-toplevel-size` (a generic in `cl-wayland-server`, default `0x0`, so a demo
 server and every test are unchanged) is answered by the framework through
-`cf:initial-window-size`, a compositor's policy. Coppice's answer is not a prediction: its
+`cf:initial-window-size`, a compositor's policy. Rattoon's answer is not a prediction: its
 `on-new-toplevel` has already run, the window is in its frame, the layout has asked the
 client for the slot's content size, and `toplevel-wanted-size` is that number. So the
 client's first buffer is already the size its slot will be, and nothing needs resizing.
@@ -15303,13 +15303,13 @@ instead of drawing is cleaned up as before. On a layout change the *existing* wi
 resize a round trip late; that is a resize of a window already on screen and not this
 decision's subject.
 
-**Evidence.** `wayland.test.coppice` gains `a-window-is-given-its-slot-before-it-draws` (a
+**Evidence.** `wayland.test.rattoon` gains `a-window-is-given-its-slot-before-it-draws` (a
 toplevel with no buffer is answered its slot, is in its group, survives a prune, and has
 never mapped) and `a-frame-is-not-drawn-before-its-window-draws` (no chrome and no title,
 then the first buffer brings the frame and the keyboard with it); the framework's own
 fixtures now say a mapped window has been on the screen, which is the fact the prunes read.
 The real-client evidence is a new gate, `scripts/first-frame-gate.sh` (`make first-frame`):
-a `kitty` against a headless coppice session is seen at its buffer-less commit with the
+a `kitty` against a headless rattoon session is seen at its buffer-less commit with the
 initial configure already carrying `1280x800`, in a frame with a scene node, with the
 frame's chrome hidden; the only size it is ever drawn at is `1280x800`; and after it maps it
 holds the keyboard and its pixels are in the frame -- 10 checks. A one-off readback of the
@@ -15344,7 +15344,7 @@ two terminals on workspace 4 found it.
 `apply-layout` after it has made the model follow the keyboard -- `sync-focused-window`
 is what the click-to-focus, follow-the-mouse and activation paths already call. The
 fourth path is the framework's own: a window that maps takes the keyboard inside
-`SURFACE-COMMITTED`, before coppice's `on-surface-commit` runs, so that method now brings
+`SURFACE-COMMITTED`, before rattoon's `on-surface-commit` runs, so that method now brings
 the model and the chrome into step when the seat's keyboard focus is the committing
 surface and the frame's recorded active flag disagrees. The recorded flag is what keeps
 every later commit of a terminal from paying a layout pass; and the newly mapped window's
@@ -15365,7 +15365,7 @@ border and bar are drawn around it. One side effect of the same pass: switching 
 `workspace-visible-clients` answer and could not happen while a focus change skipped the
 layout.
 
-**Evidence.** `wayland.test.coppice` gains
+**Evidence.** `wayland.test.rattoon` gains
 `a-focus-change-scrolls-a-scrolling-strip` (`focus-window :previous` moves the client
 nodes from the overflowed strip's positions to the unshifted ones) and
 `a-click-scrolls-a-scrolling-strip` (a press on the second column focuses it and scrolls
@@ -15414,7 +15414,7 @@ half still starts at the left inset while the strip fits, so a strip of three th
 columns is shifted only when the fourth arrives. The overview uses the same arithmetic,
 so its picture is still of the strip rather than of the visible part of it.
 
-**Evidence.** `wayland.test.coppice`'s `a-new-scrolling-column-opens-beside-the-one-before-it`
+**Evidence.** `wayland.test.rattoon`'s `a-new-scrolling-column-opens-beside-the-one-before-it`
 takes a 900-wide region with `:default-extent 1/2` and checks the three client nodes at
 x = `0`, `450` and `-450` with the focus on the newest;
 the strip's own tests in `wayland.test.windows` now expect the right-anchored offsets
@@ -15481,7 +15481,7 @@ entered from floating still arranges the frames by its own rule, because `FRAME-
 kept but ignored; switching back to floating later records the tiling rectangles then in
 force, not the old floating ones.
 
-**Evidence.** `wayland.test.coppice` gains
+**Evidence.** `wayland.test.rattoon` gains
 `a-raised-window-carries-its-decoration-with-it` (focus the middle of three windows and
 check every frame's background, title, accent, client and border are five consecutive
 entries in the scene's child list, with the focused client above the others) and
@@ -15542,7 +15542,7 @@ bar focuses and raises it, the same way clicking its client does.  The keyboard 
 the pointer agree about which frames are free, and a maximized frame is left to the
 maximize state.  A client whose frame draws no chrome keeps every pixel of its content.
 
-**Evidence.** `wayland.test.coppice` gains five tests:
+**Evidence.** `wayland.test.rattoon` gains five tests:
 `a-window-in-a-floating-layout-is-dragged-with-super-and-the-left-button` (switch a group
 to `:floating` and Super-drag one of its tree frames),
 `a-floating-layout-window-is-nudged-from-where-it-is-drawn` (a cascaded frame with no
@@ -15593,7 +15593,7 @@ event-driven frames.
    says nothing draws the pixels it always did.  The frame's background node carries the
    blur; its shadow node is drawn only when the frame has a shown client and a non-zero
    blur, so an empty slot has no shadow and a fade to zero removes the blur with it.
-4. **Motion is a coppice animation clock, not a retained timeline.**  `coppice` gains
+4. **Motion is a rattoon animation clock, not a retained timeline.**  `rattoon` gains
    `set-animations` (`:workspace-duration`, `:overview-duration`, `:easing`) with
    zero-duration defaults, five named easing curves (`:linear`, `:ease-in-cubic`,
    `:ease-out-cubic`, `:ease-in-out-cubic`, `:ease-out-quad`) or a function, a list of
@@ -15614,7 +15614,7 @@ event-driven frames.
 
 **Consequences.** A configuration can ask for frosted translucent frames and soft
 shadows with the decoration keys, and for workspace crossfades and overview motion with
-`set-animations`; the shipped `coppice/config/init.lisp` turns all four on as the
+`set-animations`; the shipped `rattoon/config/init.lisp` turns all four on as the
 starting point, while the built-in defaults and every existing test keep their pixels
 and timing unchanged.  Blur is a GLES2 offscreen pass on the real desktop and a correct
 CPU reference fallback elsewhere; damage behind a blurred frame is conservatively
@@ -15626,7 +15626,7 @@ the effects list.
 
 **Evidence.** `wayland.test.render` gains six tests: the kernel's symmetry and sum, a
 blurred edge and rounded corner, a soft shadow's falloff and opacity, and a node's
-opacity fading a subtree; `wayland.test.coppice` gains five: a floating frame's shadow,
+opacity fading a subtree; `wayland.test.rattoon` gains five: a floating frame's shadow,
 a floating frame's blurred backdrop, a linear workspace crossfade at start, half way and
 at its end, an overview opening and closing with fade and slide, and animation settings
 stored and reset.  Both `render-gles2-gate` (22 checks) and a direct GPU smoke check of
@@ -15710,7 +15710,7 @@ physics drag with clamped tuning keys.
 
 **Consequences.**  A configuration can write the full animation section in Lisp:
 per-event curves, springs, styles, dims and drag tuning, with the shipped
-`coppice/config/init.lisp` as a desktop starting point.  `DEFINE-CURVE` makes a shared
+`rattoon/config/init.lisp` as a desktop starting point.  `DEFINE-CURVE` makes a shared
 curve a name, and springs get their own duration without a duration being chosen by
 the author.  Every existing test keeps its instant pixels and timings because the
 built-in durations remain zero and the shipped configuration is what turns motion on.
@@ -15721,14 +15721,14 @@ overview motion continue to use the same list and timer.  Custom animation effec
 rounded client clipping are not implemented; the accepted `:effect` key has no
 renderer behind it.
 
-**Evidence.**  `wayland.test.coppice` gains eleven tests covering curve resolution
+**Evidence.**  `wayland.test.rattoon` gains eleven tests covering curve resolution
 and named registration, per-event settings and clamped drag tuning, popin opening at
 half scale and full opacity, move and resize timelines (including the frame stretch
 when resizing), unfocused shading and its focus fade, rule opacity, minimize and
 restore, closing fade with node takeover, the scratchpad dim/blur backdrop, workspace
 slide/reveal configuration, overview workspace-curve navigation, and a physics drag
 that creates deformed tiles and settles back to the live client node.  The full suite
-reports 43 suites, 1348 tests, 0 failed, 0 skipped; the coppice suite alone has 294 tests.
+reports 43 suites, 1348 tests, 0 failed, 0 skipped; the rattoon suite alone has 294 tests.
 
 ## D253 — Mesh warp, shadow lattice, reveal wipe and unstretched resize animation
 
@@ -15775,7 +15775,7 @@ three gaps and for a way to avoid the stretched text.
    shown client node keeps its captured scale and is moved with the frame's origin and
    clipped to the interpolated content rectangle.  A new-size client buffer therefore stays
    at native glyph size while the growing frame reveals it instead of scaling the buffer and
-   snapping at the end.  `coppice`'s `on-surface-commit` skips the decoration and window
+   snapping at the end.  `rattoon`'s `on-surface-commit` skips the decoration and window
    position resync while a `:layout-frame` animation is in flight, which would otherwise
    jump the animated window to the final slot for one commit.  Hit testing is unchanged
    because only the visual node geometry during the transition is clipped; the model's
@@ -15789,24 +15789,24 @@ chrome (including its title) still scales with the animated rectangle.  The full
 is the evidence gate for the renderer paths and the transition.
 
 **Evidence.**  New tests cover bitmap mesh warping and shadow mesh deformation in
-`wayland.test.render`, a workspace reveal wipe in `wayland.test.coppice`, and the updated
-resize/resize-clip and drag-physics mesh assertions in `wayland.test.coppice`.  The full
+`wayland.test.render`, a workspace reveal wipe in `wayland.test.rattoon`, and the updated
+resize/resize-clip and drag-physics mesh assertions in `wayland.test.rattoon`.  The full
 suite reports 43 suites, 1351 tests, 0 failed, 0 skipped.
 
 ## D254 — Resize animations refresh the window-geometry clip, and animation keys match by value
 
-**Context.**  On the real desktop, after switching a master/stack group to `:floating`, dragging windows and switching back to `:master`, all four terminal frames went to the new layout width but the stack terminals' client pixels stopped at the *old* width, leaving a strip of frame background on the right of each.  The master terminal happened to look right because its old width was wider than the new slot.  Kitty sets `xdg_surface.set_window_geometry`; the master/stack round trip also exposed a `set-layout` ratio reset (the new layout starts at its default 0.55), which made every frame resize on the way back.  Separately, the test file's D253 reveal test had an unclosed form: all 61 tests after it in `wayland.test.coppice` were nested inside its body and registered while it ran instead of executing as tests.
+**Context.**  On the real desktop, after switching a master/stack group to `:floating`, dragging windows and switching back to `:master`, all four terminal frames went to the new layout width but the stack terminals' client pixels stopped at the *old* width, leaving a strip of frame background on the right of each.  The master terminal happened to look right because its old width was wider than the new slot.  Kitty sets `xdg_surface.set_window_geometry`; the master/stack round trip also exposed a `set-layout` ratio reset (the new layout starts at its default 0.55), which made every frame resize on the way back.  Separately, the test file's D253 reveal test had an unclosed form: all 61 tests after it in `wayland.test.rattoon` were nested inside its body and registered while it ran instead of executing as tests.
 
 **What was wrong.**  `ON-SURFACE-COMMIT` skips `resync-frame-decoration` and `resync-window-position` while a `:layout-frame` animation is in flight so the animation is not jumped to the final rectangle.  `resync-window-position` also refreshes the client node's `buffer-node-clip` from the client's window geometry, so skipping it left an old geometry clip in place.  The client answered the resize configure with a new, wider buffer and new window geometry, but the node was still clipped to the old width; when the animation finished it only released its own `node-clip-rect`, leaving the stale buffer-node clip forever.  In the test file, the unbalanced reveal test and a misplaced close in the physics test cancelled out at EOF, hiding the missing close from the reader while the suite reported the nested tests' names after they were registered at runtime.  And `CANCEL-ANIMATION` matched list keys with `EQ`, so a fresh equal key such as `(:BORDER FRAME)` never cancelled the in-flight animation; only `CANCEL-LAYOUT-ANIMATIONS`, which passed the stored key object itself, worked.
 
 **The decision.**
 1. `SYNC-WINDOW-GEOMETRY-CLIP` updates a client node's buffer clip from its declared `xdg_surface.window_geometry` without placing the node; `PLACE-CLIENT-NODE` calls it after positioning, and `ON-SURFACE-COMMIT` calls it during an active `:layout-frame` animation.  Position and the animation's own content clip remain owned by the animation, while the geometry clip follows the client's new buffer.
 2. `CANCEL-ANIMATION` matches keys with `EQUAL`, and `START-ANIMATION`'s docstring says so.  Keys are values -- symbols for singleton animations, lists for per-frame or per-surface ones -- and a fresh equal list must find and finish the existing animation.
-3. Close the reveal test and fix the physics test's nesting so every `DEFTEST` in `tests/unit/coppice.lisp` is a top-level form and runs.  `SET-LAYOUT`'s reset of a policy's own options to defaults is left as documented (it keeps gaps and margin); the ratio change was not the clipping bug but is what made each frame take the animation path.
+3. Close the reveal test and fix the physics test's nesting so every `DEFTEST` in `tests/unit/rattoon.lisp` is a top-level form and runs.  `SET-LAYOUT`'s reset of a policy's own options to defaults is left as documented (it keeps gaps and margin); the ratio change was not the clipping bug but is what made each frame take the animation path.
 
-**Consequences.**  A window resized by an animated layout ends at its native configured width with no leftover frame-background strip, and all clients that declare window geometry are clipped to the size they last committed.  Repeated focus/border/dim/opacity/physics animations cancel and finish their predecessor instead of stacking stale finishes.  The coppice test suite now actually executes all 298 tests (the 61 previously nested tests included all of D252/D253's motion and renderer assertions); they pass.  No change to the documented `SET-LAYOUT` option semantics.
+**Consequences.**  A window resized by an animated layout ends at its native configured width with no leftover frame-background strip, and all clients that declare window geometry are clipped to the size they last committed.  Repeated focus/border/dim/opacity/physics animations cancel and finish their predecessor instead of stacking stale finishes.  The rattoon test suite now actually executes all 298 tests (the 61 previously nested tests included all of D252/D253's motion and renderer assertions); they pass.  No change to the documented `SET-LAYOUT` option semantics.
 
-**Evidence.**  `wayland.test.coppice` gains `a-client-commit-during-a-resize-animation-refreshes-its-geometry-clip`, `cancelling-an-animation-matches-list-keys-by-value`, and `a-new-layout-animation-cancels-the-one-it-replaces`; all fail before the fixes and pass after.  The full suite reports 43 suites, 1354 tests, 0 failed, 0 skipped; `wayland.test.coppice` alone reports 298 tests, 0 failed, 0 skipped.
+**Evidence.**  `wayland.test.rattoon` gains `a-client-commit-during-a-resize-animation-refreshes-its-geometry-clip`, `cancelling-an-animation-matches-list-keys-by-value`, and `a-new-layout-animation-cancels-the-one-it-replaces`; all fail before the fixes and pass after.  The full suite reports 43 suites, 1354 tests, 0 failed, 0 skipped; `wayland.test.rattoon` alone reports 298 tests, 0 failed, 0 skipped.
 
 ## D255 — The physics drag snapshot stays above the frame chrome
 
@@ -15835,7 +15835,7 @@ press until settlement, with its chrome underneath and its border on top; decora
 syncs during the drag cannot hide it.  The snapshot is moved in the scene each frame it
 already updated its mesh, so the draw list is unchanged when nothing else changed.
 
-**Evidence.**  The physics drag test in `wayland.test.coppice` now asserts the snapshot
+**Evidence.**  The physics drag test in `wayland.test.rattoon` now asserts the snapshot
 is above the frame's background after a pointer motion, which is the step that used to
 hide it.  The full suite reports 43 suites, 1354 tests, 0 failed, 0 skipped.
 
@@ -15873,7 +15873,7 @@ Unrelated flat rectangles and text keep their existing draw path.
 **Evidence.**  `wayland.test.render` gains
 `a-rounded-rect-mesh-warps-a-shape-over-its-grid` (fill and border band), and
 `wayland.test.scene` gains `a-meshed-chrome-node-carries-its-warp-into-the-draw-list`
-(rectangle and text items).  The physics drag test in `wayland.test.coppice` now asserts
+(rectangle and text items).  The physics drag test in `wayland.test.rattoon` now asserts
 the frame background and border carry meshes, deform off their rest grid with the client,
 and have their temporary meshes cleared when the drag settles.  The full suite reports 43
 suites, 1356 tests, 0 failed, 0 skipped.
@@ -15887,7 +15887,7 @@ frame background inside the inner border arc.
 
 **What was wrong.**  `cf.scene` had only an axis-aligned clip pair: `buffer-node-clip` was
 a surface-local rectangle and `node-clip-rect` was a layout-space reveal rectangle.
-`CF.RENDER:COMPOSITE-BUFFER` had no way to mask a buffer path, and coppice's frame
+`CF.RENDER:COMPOSITE-BUFFER` had no way to mask a buffer path, and rattoon's frame
 decoration knew its radius only while drawing the frame's own shapes, never when placing
 the client node.
 
@@ -15910,7 +15910,7 @@ the client node.
    distance, using the same half-pixel ramp as the reference renderer.  Both blend OVER
    when a clip is present, because an opaque XRGB buffer's transparent clipped corners must
    let the target show through.
-3. **Coppice derives the radii from the frame decoration.**  `WINDOW-CLIP-RADII` answers
+3. **Rattoon derives the radii from the frame decoration.**  `WINDOW-CLIP-RADII` answers
    the frame's inner radius, `max(0 radius - border-width)`, on only the corners the content
    rectangle shares with the frame: bottom corners with a top bar, top corners with a
    bottom bar, all four with no bar, and NIL for a square decoration.  `SYNC-WINDOW-GEOMETRY-CLIP`,
@@ -15927,7 +15927,7 @@ registry remain open under the roadmap's other scene effects.
 
 **Evidence.**  `wayland.test.render` gains `a-rounded-clip-cuts-a-clients-corners` (centre,
 edge, antialiased arc, and a clip rectangle smaller than the buffer), `wayland.test.scene`
-gains `a-buffer-nodes-rounded-clip-reaches-its-draw-item`, and `wayland.test.coppice` gains
+gains `a-buffer-nodes-rounded-clip-reaches-its-draw-item`, and `wayland.test.rattoon` gains
 `a-clients-rounded-clip-follows-the-frames-decoration` for the top-bar, bottom-bar, barless
 and square cases.  The full suite reports 43 suites, 1359 tests, 0 failed, 0 skipped; the
 GLES2 renderer gate reports 22 checks, 0 failed, confirming the clipped-texture program
@@ -15971,9 +15971,9 @@ shader against.
    through the same item clip.  Rect and shadow items do not carry effects, so an
    ancestor's effect reaches the picture-bearing leaves -- a client's buffer, a bitmap or
    a text raster -- and not the frame's border or a blurred backdrop.
-4. **Coppice validates `:effect` and fades it through transitions.**  `SET-ANIMATIONS`
+4. **Rattoon validates `:effect` and fades it through transitions.**  `SET-ANIMATIONS`
    resolves `:effect` against the registry, refuses an unknown name, and stores the
-   normalized keyword; `DEFINE-EFFECT` is re-exported through `COPPICE` and `COPPICE.CONFIG`.
+   normalized keyword; `DEFINE-EFFECT` is re-exported through `RATTOON` and `RATTOON.CONFIG`.
    Window open, close and minimize, workspace transitions and the overview apply the
    configured effect at full strength when the transition starts and fade its progress to
    zero as it settles, restoring each node's previous effect on finish or cancellation.
@@ -15990,7 +15990,7 @@ and sandboxed sockets) are still open.
 
 **Evidence.**  `wayland.test.render` gains `named-effects-are-registered-and-validated`,
 `an-effect-warps-the-rectangle-it-is-given`, `a-clipped-effect-leaves-pixels-outside-its-clip-alone`
-and `a-scene-node-effect-reaches-its-picture-item`; `wayland.test.coppice` gains
+and `a-scene-node-effect-reaches-its-picture-item`; `wayland.test.rattoon` gains
 `named-effects-are-validated-configured-and-cleared-on-reload`,
 `a-window-open-effect-fades-to-identity` and `a-workspace-effect-fades-across-the-switch`.
 `scripts/render-gles2-gate.sh` gains seven checks (a built-in effect at progress zero and
@@ -16059,7 +16059,7 @@ common sRGB frame is unchanged: equal descriptions skip the transform and retain
 pixels and path.  Reference-white anchoring maps an SDR output's positive values linearly
 below reference white and clips above it when the output has no headroom; a Windows-scRGB
 output encodes 1.0 as 80 cd/m² and peak PQ white as R=G=B=125.  Colour management is a
-framework seam, not a coppice config option yet (no `CONFIGURE-OUTPUT` key names a
+framework seam, not a rattoon config option yet (no `CONFIGURE-OUTPUT` key names a
 description), and the DRM backend still signals SDR.
 
 **Evidence.**  `wayland.test.color-management` adds ten tests covering the manager's
@@ -16113,7 +16113,7 @@ a configuration could not request variable refresh.
    alongside `ATOMIC_NONBLOCK` on the atomic path; the scanout caches the device's
    `DRM_CAP_ASYNC_PAGE_FLIP` or `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` answer.  A driver that
    advertises async flips but refuses one falls back to a synchronous flip and stops asking
-   on that scanout.  `coppice`'s `configure-output` accepts `:adaptive-sync t|nil` (and the
+   on that scanout.  `rattoon`'s `configure-output` accepts `:adaptive-sync t|nil` (and the
    `:adaptive-sync-p` spelling), stores it with the output's other settings and applies it
    through the framework setter.
 4. **Tests and docs record the contract.**  `tests/unit/tearing-control.lisp` covers the
@@ -16121,7 +16121,7 @@ a configuration could not request variable refresh.
    manager destruction, adaptive-sync metadata/hooks and the per-frame tearing decision;
    `tests/unit/drm-modeset.lisp` covers the async flag on both scanout present paths, VRR
    property discovery on connector and CRTC, legacy refusal, async-flip capability, the VT
-   hook wiring and the async flip through a VT frame; `tests/unit/coppice.lisp` covers
+   hook wiring and the async flip through a VT frame; `tests/unit/rattoon.lisp` covers
    `configure-output :adaptive-sync`.  `docs/framework.md`, `docs/config-and-control.md`,
    `docs/memory-and-rendering.md`, `docs/roadmap.md` and `PLAN.md` describe the resulting
    contract.
@@ -16137,7 +16137,7 @@ Hardware exercise of VRR on a real panel and a driver's async-flip path remains 
 card run; the unit tests cover the state machine, property lookup and flag plumbing.
 
 **Evidence.**  `wayland.test.tearing-control` adds eight tests and `wayland.test.drm-modeset`
-and `wayland.test.coppice` add six and one respectively, covering the protocol state
+and `wayland.test.rattoon` add six and one respectively, covering the protocol state
 machine, output adaptive-sync metadata and hooks, connector/CRTC `VRR_ENABLED` discovery,
 the legacy refusal note, asynchronous flip flags, and the VT presenter passing a tearing
 surface through to an async flip.  The full suite reports 45 suites, 1391 tests, 0 failed,
@@ -16244,14 +16244,14 @@ sockets, display lock, satellite process or `DISPLAY` propagation.
    2 (the server still implements the v1 requests and ignores the newer ones).  This is the
    minimum the satellite binds; the protocol layer's refusal of unknown versions stays the
    same.
-2. **Coppice owns the X11 display and its sockets.**  A new `coppice/src/xwayland.lisp`
+2. **Rattoon owns the X11 display and its sockets.**  A new `rattoon/src/xwayland.lisp`
    claims a display number starting at 0 by creating `/tmp/.X<n>-lock` with `O_CREAT|O_EXCL`
    and this process's pid (new `wayland.ffi:create-exclusive-file`), treats a lock whose pid
    is not in `/proc` as stale, and binds both `/tmp/.X11-unix/X<n>` and its abstract-namespace
    twin (the abstract bind is a new `:abstract` mode on `wayland.ffi:listen-unix-socket`).
    Both listening descriptors are registered with the display reactor.  A
    `(set-xwayland :enabled t :command '(...))` setter stores the setting on the compositor,
-   opens the display at once, and is re-exported through `coppice.config`; the built-in default
+   opens the display at once, and is re-exported through `rattoon.config`; the built-in default
    is off and the shipped configuration enables it when `program-found-p` finds
    `xwayland-satellite` (the user's live configuration carries the same block).  The
    `--check-config` path binds `*xwayland-defer*` so checking a file never claims a display or
@@ -16297,9 +16297,9 @@ validation, live/stale lock handling, xdg-shell version 2, config load/reload, c
 display deferral, on-demand launch with preserved descriptors, `DISPLAY` in child and spawn
 environments, backoff crash restart and stable-run reset, failed-launch retry, and session
 teardown; `wayland.test.io` adds three tests for exclusive lock files, abstract sockets and
-inheritable duplication, and `wayland.test.coppice` adds one for publishing `DISPLAY`.
+inheritable duplication, and `wayland.test.rattoon` adds one for publishing `DISPLAY`.
 `scripts/xwayland-gate.sh` runs the real `xwayland-satellite` and `xprop` against a headless
-coppice session and reports `xwayland-gate: 16 checks, 0 failed`; `--check-config` accepts both
+rattoon session and reports `xwayland-gate: 16 checks, 0 failed`; `--check-config` accepts both
 the shipped and the live user configuration without leaving an X socket.  The full suite
 reports 47 suites, 1424 tests, 0 failed, 0 skipped.  `./scripts/purity-check.sh` reports
 `purity: ok` and `./scripts/check-loads.sh` reports `purity: no libwayland or libwlroots in
@@ -16325,7 +16325,7 @@ a roleless commit with no buffer is accepted.  The bufferless null attach and co
 the satellite model X11 window creation unusably strict.  Once the `xdg_surface` exists,
 the next commit still sends the initial configure through the normal handshake.
 
-**Consequences.**  `xwayland-satellite` can map X11 windows: under a headless coppice
+**Consequences.**  `xwayland-satellite` can map X11 windows: under a headless rattoon
 session xterm's surface maps (`toplevel 32 mapped (title "sh")`), takes keyboard focus and
 exits 0.  A surface with a real buffer attached or committed before `get_xdg_surface`
 still gets `xdg_wm_base.error.role`.  No protocol objects or versions change, and the
@@ -16336,7 +16336,7 @@ by `get_xdg_surface`/`get_toplevel` is accepted and the next commit produces the
 configure, while the same sequence with a buffer attached is refused with
 `xdg_wm_base.error.role`.  `WAYLAND_DEBUG=1` recorded xwayland-satellite 0.8.3 sending
 `wl_surface.attach(<nil>)`, `wl_surface.commit`, then `xdg_wm_base.get_xdg_surface`, and
-the probe against a headless coppice session now starts xterm and maps its toplevel.
+the probe against a headless rattoon session now starts xterm and maps its toplevel.
 The full suite reports 47 suites, 1426 tests, 0 failed, 0 skipped, and
 `scripts/xwayland-gate.sh` reports `xwayland-gate: 16 checks, 0 failed`.
 
@@ -16393,3 +16393,66 @@ descriptor-lifetime test to hold the plane fd open across the resource destroy u
 reports 47 suites, 1427 tests, 0 failed, 0 skipped.  `render-dmabuf-gate.sh` reports
 32 checks, 1 failed on `vkcube stopped presenting`, the same failure on the baseline
 commit.
+
+## D265 — The system, the directory and the remote are called `rattoon`
+
+**Date:** 2026-12-19
+**Status:** accepted and applied: ASDF system and directory `rattoon/`, GitHub repository
+`e-denny/rattoon`. Suite green, `loaded rattoon`, purity clean.
+**Slice:** naming, not behaviour -- no code path changed
+
+**Context.** The name `coppice` is carried by other GitHub projects -- among them
+`fertile-org/coppice` (165 stars), `steventroughtonsmith/coppice` (174),
+`QuilibriumNetwork/coppice-client` and `pkhuong/coppice` -- so the project could not be
+found by its own name and shared a search term with unrelated software.  The name was
+chosen for the woodland image: a coppice is the new growth off a cut stump, a
+continuation of the StumpWM lineage (D89).  A replacement had to keep that image and
+own its name on GitHub.
+
+**Decision.** Rename the system, its directory, the GitHub remote, the package family,
+the test suite and the launcher to `rattoon`, and rewrite every mention in the code,
+the docs and this log.  A ratoon is the shoot that grows back from the stump of a
+harvested crop -- the same image as coppice, in one word.  The standard spelling
+`ratoon` already names five tiny GitHub repositories (0-1 stars); the older spelling
+`rattoon` names nothing on GitHub and is used here.
+
+**What moved.**
+
+| | before | after |
+|---|---|---|
+| ASDF system, `.asd` file | `coppice`, `coppice/coppice.asd` | `rattoon`, `rattoon/rattoon.asd` |
+| directory | `coppice/` | `rattoon/` (a `git mv`, so history follows) |
+| GitHub remote | `e-denny/coppice` | `e-denny/rattoon` (`origin` updated) |
+| launcher | `scripts/coppice.sh` | `scripts/rattoon.sh` |
+| test file, package, suite | `tests/unit/coppice.lisp`, `wayland.test.coppice` | `tests/unit/rattoon.lisp`, `wayland.test.rattoon` |
+| Lisp packages | `COPPICE`, `COPPICE-USER`, `COPPICE.INIT`, `COPPICE.CONFIG`, `COPPICE.PLUGIN/*` | `RATTOON`, `RATTOON-USER`, `RATTOON.INIT`, `RATTOON.CONFIG`, `RATTOON.PLUGIN/*` |
+| macros | `WITH-COPPICE`, `WITH-COPPICE-SESSION`, `MAKE-COPPICE`, `INITIALIZE-COPPICE` | `WITH-RATTOON`, `WITH-RATTOON-SESSION`, `MAKE-RATTOON`, `INITIALIZE-RATTOON` |
+| environment variables | `COPPICE_CONFIG`, `COPPICE_SOCKET`, `COPPICE_TEST_TOOLKIT`, `COPPICE_TEST` | `RATTOON_CONFIG`, `RATTOON_SOCKET`, `RATTOON_TEST_TOOLKIT`, `RATTOON_TEST` |
+| user files | `$XDG_CONFIG_HOME/coppice/init.lisp`, `$XDG_STATE_HOME/coppice/state.sexp`, `$XDG_CACHE_HOME/coppice/` | the same under `rattoon/` |
+| eval socket | `coppice-eval.sock` | `rattoon-eval.sock` |
+| descriptive strings | `"coppice"` make, `"coppice nested"` title, `"coppice"` app-id, `"coppice-check"` display name | `"rattoon"`, `"rattoon nested"`, `"rattoon"`, `"rattoon-check"` |
+
+Seventy-eight files in code and docs changed, four of them renames.
+
+**Consequences.** The compositor, its package, its configuration directory, its state
+file, its launcher and its GitHub repository carry one name that collides with nothing.
+An existing clone must update its remote (`git remote set-url origin
+git@github.com:e-denny/rattoon.git`) or rely on GitHub's redirect from the old URL.  A
+live user configuration moves from `~/.config/coppice/init.lisp` to
+`~/.config/rattoon/init.lisp` (moved on this machine, with the state file under
+`~/.local/state/rattoon/`); any `(coppice:...)` form outside this tree names a package
+that no longer exists.
+
+**Evidence.** 47 suites, **1427 tests, 0 failed, 0 skipped**.  `scripts/check-loads.sh`
+loads all six systems from a clean image and prints `loaded rattoon`; the purity clause
+reports `purity: no libwayland or libwlroots in the image`, and
+`scripts/purity-check.sh` reports `purity: ok`.  `scripts/rattoon.sh --check-config`
+loads `~/.config/rattoon/init.lisp` and reports `config: ... loaded`.
+`grep -rIn coppice .` outside this entry returns nothing.
+
+**What this does not do.**  It does not rewrite git history.  Unlike D89 it *does*
+replace the old name inside earlier entries of this log, at the user's instruction, so
+an older evidence line that quoted a command's output now says `rattoon` where the tool
+of the day printed the old name, and D89's own table for the `cl-` prefix rename reads
+`cl-rattoon` -> `rattoon`; this entry is the record of what the name was before.  The
+screenshots under `~/.cache/cl-coppice/` (the pre-D89 name) stay where they are.

@@ -15,7 +15,7 @@ revise after each phase, not a promise.
 2. **Gate before next phase.** A phase is done when its gate passes on a clean checkout,
    not when the interesting part is written.
 3. **One demo per phase**, recorded, because motivation is a resource.
-4. **Every bug fixed at the layer that owns it.** No protocol workarounds in `coppice`.
+4. **Every bug fixed at the layer that owns it.** No protocol workarounds in `rattoon`.
 5. **No speculative abstraction.** The framework grows because a compositor needed a
    module, not because wlroots has one.
 
@@ -48,7 +48,7 @@ empty `.asd` per system; `protocols/` populated with pinned XML.
 - [x] timerfd timers with nearest-deadline timeout computation; repeating timers
 - [x] eventfd wakeups + command queue (for threads, REPL and the control channel later)
 - [x] signalfd for `SIGCHLD`/`SIGTERM`/`SIGUSR1`; `SIGPIPE` ignored
-      (SBCL's process objects reap children; coppice's Xwayland supervisor uses them, D262)
+      (SBCL's process objects reap children; rattoon's Xwayland supervisor uses them, D262)
 - [x] idle callbacks; dispatch-order tests
 - [ ] re-entrancy guard is tested; the 50 ms watchdog log and the per-cycle dispatch
       budget arrive with the connection layer that can attribute a slow cycle
@@ -557,7 +557,7 @@ bullets of phase 5's exit gate are met.
 
 ---
 
-## Phase 6 — `coppice` v1 (14-20 weeks)
+## Phase 6 — `rattoon` v1 (14-20 weeks)
 
 Core
 - [x] compositor object, named workspaces, a master/stack layout, and a headless session
@@ -583,7 +583,7 @@ Core
       the log line just over 10 s followed by a `Ctrl+Alt+F1` the kernel answers.
       *Not covered:* a wedged runtime (stop-the-world GC), which needs a watchdog in the
       launcher, in another process
-- [x] lisp config (D141, D183): `init.lisp` loaded and evaluated in `COPPICE-USER`, each
+- [x] lisp config (D141, D183): `init.lisp` loaded and evaluated in `RATTOON-USER`, each
       component set by an ordinary function or macro (`set-default-layout`, `define-region`,
       `define-key`, `set-environment-variables` and the rest), a fresh configuration applied
       only when the whole file loaded, startup diagnostics that report and recover, and
@@ -595,19 +595,19 @@ Core
       `(plugin-unload "name")` -- hooks and advice are recorded with the source that
       installed them, so an unload removes exactly them and deletes the package (D188).
       *Not yet:* an ASDF system offered from the plugin directory
-- [x] config reload: `(coppice:reload-config)`, SIGHUP and a one-second write-date poll of
+- [x] config reload: `(rattoon:reload-config)`, SIGHUP and a one-second write-date poll of
       the file; the previous file's keys, rules and settings are removed, then the file is
       evaluated into the running compositor (D188, D222)
 - [x] config tooling: `(compositor-config-file)` names the file a session is running
       (D139, D188, D222)
-- [x] a typical configuration ships in `coppice/config/init.lisp` and is what a session
+- [x] a typical configuration ships in `rattoon/config/init.lisp` and is what a session
       with no user file reads; `SPAWN` starts the programs it binds and lists, and
       `--check-config` loads a Lisp file without starting a session (D190)
 - [x] layout subclasses as the geometry extension point, an example plugin that carries
       one, and the extension API reference in `docs/config-and-control.md` (D199); a
       `define-layout` a file writes is registered when the form is evaluated, so a layout
       setter below it loads
-- [x] package `coppice`: exported command/query functions with docstrings and lambda lists;
+- [x] package `rattoon`: exported command/query functions with docstrings and lambda lists;
       one path shared by keybindings, scripts and the REPL (D14, D200); advice no longer
       erases the documentation of the function it wraps
 - [x] control channel (D201): the opt-in eval socket (`--eval-socket [PATH]`) at mode 0600
@@ -789,7 +789,7 @@ Window management
       `:tags` region; `create-workspace` and `delete-workspace` make and remove a group
       (an empty one -- a group holding windows is refused); `set-layout` and
       `cycle-layout` choose the policy and keep the gaps and margin.  All of it is bound
-      in `coppice/config/init.lisp`, which is also what a session with no user file reads.
+      in `rattoon/config/init.lisp`, which is also what a session with no user file reads.
       Moving a window to another output, and a default key for nudging a floating window,
       are not in the map
 - [x] the keyboard follows the pointer when a file says so: `SET-POINTER` with
@@ -918,14 +918,14 @@ Session
 - [x] lock screen flow; idle timeouts; logind sleep/lid; child process supervision.
       *Landed (D174):* the idle clock and its two delays, the blank (a frame with no
       items, the pointer hidden, buffers still released), the lock request hook and
-      coppice's `SET-IDLE-POLICY`, `LOCK-NOW` command and lock-client launcher with
+      rattoon's `SET-IDLE-POLICY`, `LOCK-NOW` command and lock-client launcher with
       this session's environment, the supervision that notices an exit, the unlock
       focus restore, and the locked-session input policy (no switcher, grabs or
       bindings; presses and keys to the lock surface; the pointer hidden; a drag
       cancelled).  `scripts/lock-demo.sh` is the consumer that drives the whole flow
       end to end.  *Landed (D175):* a D-Bus client spoken over the socket
       (`src/dbus.lisp`) and the subscription to logind's `PrepareForSleep` and the
-      session's `Lock`/`Unlock` (`src/logind.lisp`); coppice locks on sleep and on a
+      session's `Lock`/`Unlock` (`src/logind.lisp`); rattoon locks on sleep and on a
       lock request through the same path, and leaves the unlock to the lock client.
       *Landed (D176):* a delay inhibitor for sleep -- `NEGOTIATE_UNIX_FD` and
       `SCM_RIGHTS` in the D-Bus client, the descriptor taken when the monitor opens,
@@ -946,7 +946,7 @@ Session
 
 **Gate:** the daily-driver checklist in PLAN §5, phase 6 — a full week of real use.
 
-**Demo:** the author's desktop for a week, with `coppice` in the process list.
+**Demo:** the author's desktop for a week, with `rattoon` in the process list.
 
 ---
 
@@ -969,7 +969,7 @@ Session
       descriptions exposed and changeable on framework outputs, and reference/GLES2
       gamut and transfer tone mapping through a per-item colour transform.  The DRM
       backend does not yet program the connector's `HDR_OUTPUT_METADATA` blob or
-      `Colorspace` property, and coppice has no configuration setter for an output's
+      `Colorspace` property, and rattoon has no configuration setter for an output's
       description; both are backend/config follow-ups to this slice.
 - [x] VRR / adaptive sync, tearing control (D260).
       `wp_tearing_control_manager_v1` and `wp_tearing_control_v1` (one object per surface,

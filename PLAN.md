@@ -16,7 +16,7 @@ Build, from the socket up and entirely in Common Lisp:
 3. a **compositor framework** that does wlroots' job — backends, renderer, scene graph,
    seat, output and shell protocol state machines — without wlroots;
 4. **`cl-tinywl`**, a working port of tinywl, to prove the framework;
-5. **`coppice`**, a compositor usable as a daily driver, functionally in Umbriel's
+5. **`rattoon`**, a compositor usable as a daily driver, functionally in Umbriel's
    territory.
 
 The stretch goal is a compositor whose behaviour can be changed by editing a running
@@ -29,7 +29,7 @@ Lisp image: layouts, focus policy, keybindings, effects, all live.
 | Protocol layer | Our client lists the globals of a real compositor; our server serves a real client; wire codec passes byte-exact tests and a fuzz harness. |
 | Framework | Headless and nested backends render a scene with pixman and drive input from libinput and from a nested parent; DRM/KMS drives a real TTY with dumb buffers and page flips. |
 | `cl-tinywl` | Behaviourally 1:1 with `tinywl.c`: click to focus, drag to move, Alt+drag to resize, Alt+F1 cycle, Alt+Esc quit, running nested under an existing session and on a TTY. |
-| `coppice` v1 | You can use it as your desktop for a week: kitty/foot, a browser, clipboard, screenshots, session lock, two outputs, hotplug, suspend/resume, no crashes. |
+| `rattoon` v1 | You can use it as your desktop for a week: kitty/foot, a browser, clipboard, screenshots, session lock, two outputs, hotplug, suspend/resume, no crashes. |
 
 The through-line: **always have something runnable.** Every phase ends with a demo, not
 with a refactor.
@@ -40,7 +40,7 @@ with a refactor.
 
 ```
   ┌──────────────────────────────────────────────────────────────────────┐
-  │ coppice            layouts, workspaces, rules, config, control       │
+  │ rattoon            layouts, workspaces, rules, config, control       │
   │ cl-tinywl           the 900-line reference compositor                │
   ├──────────────────────────────────────────────────────────────────────┤
   │ cl-compositor-framework                                              │
@@ -95,7 +95,7 @@ them speak Wayland.
 | `cl-wayland-server` | core | `wayland.server`: display, socket + lock file, accept, `global`, `resource`, `client` (SO_PEERCRED), versioning, serials, `wl_display`/`wl_registry`/`wl_callback`, error + teardown |
 | `cl-compositor-framework` | server (and client for the nested backend) | `cf.*` modules listed in §3.1; owns every policy-bearing `wl_*` global |
 | `cl-tinywl` | framework | one file of compositor policy, deliberately close to `tinywl.c`'s shape |
-| `coppice` | framework | layouts, workspaces, rules, config, live control, session |
+| `rattoon` | framework | layouts, workspaces, rules, config, live control, session |
 
 **Layering rule:** `cl-wayland-server` implements only globals that carry no policy
 (`wl_display`, `wl_registry`, `wl_callback`). Everything a user could disagree about —
@@ -118,7 +118,7 @@ Full rationale in `DECISIONS.md`; the ones that constrain phases 0-6:
 - **D7** CLOS subclassing instead of vtables; generic functions instead of
   `wl_signal`/`wl_listener`.
 - **D9** One thread owns the display; other threads post commands through `eventfd`.
-- **D10** `coppice` v1 is daily-driver scope, no eye candy.
+- **D10** `rattoon` v1 is daily-driver scope, no eye candy.
 - **D14** The REPL is the control surface: exported functions, SLYNK for humans, a local eval
   channel for scripts. No command registry, no IPC protocol, no event bus.
 
@@ -901,7 +901,7 @@ the expensive half of the old full repaint was compositing the terminal, not fil
 screen around it, so the pixels removed were the cheap ones.  The next 4K drag win is the
 composite (`--gl`), not the damage arithmetic.
 
-### Phase 6 — `coppice` v1: daily driver (12-17 weeks)
+### Phase 6 — `rattoon` v1: daily driver (12-17 weeks)
 
 Reduced from 14-20 by D14: the IPC message layer, its schemas and its conformance tests are
 gone; the control surface is exported functions plus a small eval channel.
@@ -951,7 +951,7 @@ gone; the control surface is exported functions plus a small eval channel.
   rules for bars/notifications.  *Landed (D157):* app-id and title matching → region, group,
   layout and a floating window, first match wins; size, output and `:reapply` are not in the
   schema yet.
-- **Config:** `~/.config/coppice/init.lisp` (D11), loaded into the running image as
+- **Config:** `~/.config/rattoon/init.lisp` (D11), loaded into the running image as
   ordinary Lisp: each component has a setter (`set-default-layout`, `define-region`,
   `define-key`, `set-environment-variables` and the rest) that changes the compositor as
   it runs; reload resets the previous file's settings and evaluates the file again,
@@ -959,7 +959,7 @@ gone; the control surface is exported functions plus a small eval channel.
   source of truth.  Layouts, hooks, advice and plugins extend the image and may redefine
   existing functions (D141, D222; design in
   [`docs/config-and-control.md`](docs/config-and-control.md)).
-- **Control surface:** package `coppice` of command and query functions, SLYNK for the human
+- **Control surface:** package `rattoon` of command and query functions, SLYNK for the human
   REPL, and a local eval channel (0600 socket, forms in and printed values out, deadline, no
   debugger) for scripts, bars and tests. No command registry, no JSON protocol, no event bus
   (D14).
@@ -996,7 +996,7 @@ gone; the control surface is exported functions plus a small eval channel.
   *Landed (D172):* `xdg-activation` v1 and `wlr-foreign-toplevel-management` v3 -- a
   display-wide, single-use, expiring token, the taskbar's manager and handles with title,
   app-id, output, state and parent events, and activate / close / fullscreen requests
-  (maximize and minimize are hooks a compositor's layout answers, and coppice does: D186);
+  (maximize and minimize are hooks a compositor's layout answers, and rattoon does: D186);
   `scripts/toplevels.sh`
   is the consumer, and a click now focuses and raises.
   *Landed (D173):* `ext-session-lock` v1 -- the manager, the lock answered with exactly one
@@ -1009,7 +1009,7 @@ gone; the control surface is exported functions plus a small eval channel.
   supervised child that holds the lock, the unlock focus restore, and the locked-session
   input policy; `scripts/lock-demo.sh` drives it end to end.  *Landed (D175):* logind --
   a D-Bus client spoken over the socket, the `PrepareForSleep` and session `Lock`/`Unlock`
-  subscription, and coppice's policy that locks on sleep and on a lock request and leaves
+  subscription, and rattoon's policy that locks on sleep and on a lock request and leaves
   the unlock to the lock client.  *Landed (D176):* the logind delay inhibitor -- descriptor
   passing on the D-Bus client, the hold taken at monitor open, released when the locked
   frame is presented, re-taken on wake and bounded by a four-second grace.  *Landed
@@ -1089,12 +1089,12 @@ a region tree in the state file (structure belongs to the configuration, D143).
 6. Hotplug, suspend/resume, VT switch: no crash, no lost clients.
 7. Restart the compositor config 20 times live: no crash, bindings actually change, a
    broken config leaves the previous one running.
-8. A scripted control check: forms over the eval channel (`(coppice:workspaces)`,
-   `(coppice:dispatch :focus :direction :down)`) agree with what is on screen and behave
+8. A scripted control check: forms over the eval channel (`(rattoon:workspaces)`,
+   `(rattoon:dispatch :focus :direction :down)`) agree with what is on screen and behave
    exactly like the same keybinding; a runaway form is aborted by the deadline.
 9. A full working week without a compositor crash.
 
-**Demo:** the author's own desktop, for a week, with `coppice` in the process list.
+**Demo:** the author's own desktop, for a week, with `rattoon` in the process list.
 
 ### Phase 7 — Parity and polish (open-ended)
 
@@ -1172,7 +1172,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | `wlr_data_device_manager_create`, `seat_request_set_selection` | phase 6 (clipboard) |
 | `seat_request_cursor` | phase 5 (client cursor surfaces; a `set_cursor` surface is not a window and is not composited) |
 
-## 8. `coppice` v1 scope (from Umbriel's feature list)
+## 8. `rattoon` v1 scope (from Umbriel's feature list)
 
 | Umbriel feature | v1 | Phase | Note |
 |---|---|---|---|
@@ -1187,7 +1187,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4, gestures/tablets 7 |
 | input methods | no | 7 | |
 | pointer lock/confinement | no | 7 | |
-| Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); coppice owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |
+| Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rattoon owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |
 | layer shell, session lock, screencopy | yes | 6 | |
 | screen sharing via portal | yes (screencopy) | 6 | |
 | live-reloaded config with diagnostics | yes | 6 | s-expressions (D11), see `docs/config-and-control.md` |
@@ -1213,12 +1213,12 @@ and CF already owned, so the port calls them instead of writing them again.
 ## 10. Open questions
 
 1. **SDK/extensibility**: should `cl-compositor-framework` be pitched at “other Lisp
-   compositor authors” (documented API, stable) or kept as `coppice`'s internal engine?
+   compositor authors” (documented API, stable) or kept as `rattoon`'s internal engine?
    The former roughly doubles documentation effort and constrains refactoring.
 2. **Layouts as external programs**: with D14, layouts are objects in the image. Is an
    out-of-tree generator protocol (river-style) ever wanted, or is that compatibility we
    decline?
-3. **Where does `coppice`'s line sit** between compositor and shell? Panels, notifiers and
+3. **Where does `rattoon`'s line sit** between compositor and shell? Panels, notifiers and
    lockers stay separate Wayland clients for crash isolation and reach state over the eval
    channel; the open part is whether a Lisp panel ships in-tree.
 4. **Testing hardware**: is a second machine (Intel/NVIDIA) available as a test target?

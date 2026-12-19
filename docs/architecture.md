@@ -15,7 +15,7 @@ cl-wayland-project/
 │   ├── wayland/                 wayland.xml (core)
 │   ├── wayland-protocols/       stable/, unstable/, staging/
 │   ├── wlr-protocols/           layer-shell, screencopy, foreign-toplevel, …
-│   └── coppice/                 our own protocols, if any (none planned: control is Lisp, D14)
+│   └── rattoon/                 our own protocols, if any (none planned: control is Lisp, D14)
 ├── cl-wayland-core/
 │   ├── cl-wayland-core.asd
 │   └── src/  packages.lisp  ffi-util.lisp  wire.lisp  object.lisp  io.lisp
@@ -53,7 +53,7 @@ cl-wayland-project/
 ├── cl-wayland-asdf/              the :wayland-protocol ASDF component (build time)
 ├── cl-wayland-protocols/         generated metadata, one component per XML file
 ├── cl-tinywl/       tinywl.lisp  main.lisp
-├── coppice/         package.lisp  layout.lisp  frame.lisp  workspace.lisp
+├── rattoon/         package.lisp  layout.lisp  frame.lisp  workspace.lisp
 │                    region.lisp  state.lisp  compositor.lisp  cursor.lisp
 │                    drag.lisp  overview.lisp  config.lisp  session.lisp  main.lisp
 │                    layouts/   master-stack.lisp  dwindle.lisp  floating.lisp
@@ -151,7 +151,7 @@ frame, D92) are walked; hotplug is walked (D62: the cable is polled, an unplug g
 the screen back while keeping the card, and a replug programs it again -- several cycles on
 2026-11-27), suspend/resume is walked (D63: the sleep is read from the two clocks, the
 frame after it is full, and the CRTC is reprogrammed if the kernel did not keep it -- several
-suspends on 2026-11-27, fully redrawn each return), and the soak was the last item, measured at 4 h 27 min (D88). `coppice` and a nested window on a foreign compositor are still
+suspends on 2026-11-27, fully redrawn each return), and the soak was the last item, measured at 4 h 27 min (D88). `rattoon` and a nested window on a foreign compositor are still
 their plan.
 
 Phase 5's screen is atomic, and the pointer is on a plane. `cf.backend.drm` programs a mode as
@@ -192,7 +192,7 @@ clause it failed, and the only claim left for the card to make is that it accept
 | `wayland.server` | `wl.server` | display, globals, resources, clients |
 | `cl-compositor-framework` | `cf` | framework, one sub-package per module (`cf.backend`, `cf.scene`, …) |
 | `tinywl` | — | the tutorial compositor |
-| `coppice` | `coppice` | the daily-driver compositor: outputs, workspaces, layouts and the control surface |
+| `rattoon` | `rattoon` | the daily-driver compositor: outputs, workspaces, layouts and the control surface |
 
 Generated protocol symbols (`wl-surface`, `xdg-toplevel`, `+wl-surface-error-invalid-scale+`,
 `wl-surface.attach`) live in a package named after the protocol (`WAYLAND`, `XDG-SHELL`),
@@ -325,7 +325,7 @@ for logging, and no unwinding crosses live protocol state) and `handler-case` at
 boundary. `*debug-on-error*` defaults to `nil` in the dumped binary and `t` in the REPL.
 
 Interactivity is preserved differently: attaching a REPL does **not** interrupt the main
-thread. `(coppice:defer (lambda () …))` enqueues work; `(coppice:inspect-surface id)` reads a
+thread. `(rattoon:defer (lambda () …))` enqueues work; `(rattoon:inspect-surface id)` reads a
 consistent snapshot. A watchdog timer logs when a dispatch takes longer than 50 ms, which
 is the diagnostic you actually want when a client "hangs".
 
@@ -357,7 +357,7 @@ The point of writing this in Lisp. Constraints:
 - Changing a backend's configuration (mode, scale, layout) goes through the same commit path
   as a normal reconfigure, so a bad reload cannot leave a half-applied output state.
 - The config is Lisp and is evaluated between dispatches, like `init.el`: its setters change
-  the running compositor, it defines functions in `coppice-user`, loads plugins into one
+  the running compositor, it defines functions in `rattoon-user`, loads plugins into one
   package each, adds hooks, advises named functions and may redefine existing ones.  Call
   sites are symbol calls, so a redefinition is visible on the next event (D141, D222,
   docs/config-and-control.md §5.5).
@@ -393,7 +393,7 @@ any GUI framework, any JSON library or IPC framework (there is no IPC layer to f
 - Request functions: `wl-surface.attach` (client side sends, server side handles).
 - Events: keyword `:configure`, dispatched through `on-configure` generic functions.
 - Framework: `cf-surface`, `cf-output`, `cf:render-frame`.
-- Compositor policy: `coppice:master-count`, `coppice:switch-workspace`, `coppice:layout-rectangles`.
+- Compositor policy: `rattoon:master-count`, `rattoon:switch-workspace`, `rattoon:layout-rectangles`.
 - Predicates end in `-p`; `p`/`mapped-p` written out (`mapped-p`, not `mapped?`).
 
 ## 11. What is deliberately absent

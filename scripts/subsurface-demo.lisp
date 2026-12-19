@@ -23,14 +23,14 @@
 
 (asdf:load-system "cl-wayland-client")
 
-(defpackage #:coppice-subsurface-demo
+(defpackage #:rattoon-subsurface-demo
   (:use #:cl)
   (:local-nicknames (#:wc #:wayland.client)
                     (#:ffi #:wayland.ffi))
   (:export #:main
            #:run-demo))
 
-(in-package #:coppice-subsurface-demo)
+(in-package #:rattoon-subsurface-demo)
 
 (defparameter +answer-timeout+ 5
   "Seconds to wait for a compositor's answer before an error is signalled.")

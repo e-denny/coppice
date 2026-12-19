@@ -42,7 +42,7 @@ through SLIME.
    earlier.
 2. Live modification of a running compositor is the killer feature; it needs a safe
    interruption design, not just a SWANK port (see `architecture.md` §6).
-3. Modes/desktops as first-class objects are a good shape for `coppice`'s layouts.
+3. Modes/desktops as first-class objects are a good shape for `rattoon`'s layouts.
 
 **Not taken:** it depends on `cl-wayland` — CFFI bindings over libwayland — plus 8 other
 CFFI shims (`cl-drm`, `cl-gbm`, `cl-egl`, `cl-libinput`, `cl-xkb`) and CEPL. That stack is
@@ -76,7 +76,7 @@ are those). It is also the strongest evidence there is for D14.
   `(:shell "/bin/sh -c ")`), shared by keybindings, the command prompt and completion. We do
   not have this yet — `cl-tinywl`'s bindings are closures in a key table, and everything else
   is the REPL. It is the missing middle between "a key runs a closure" and "type a form at the
-  REPL", and it is the shape `coppice`'s command surface should take.
+  REPL", and it is the shape `rattoon`'s command surface should take.
 
 **Not taken:**
 - **The wire in the middle, where it exists.** The built-in live channel is the input box; for
@@ -95,7 +95,7 @@ are those). It is also the strongest evidence there is for D14.
   is data-as-code with a shape (§5 of `config-and-control.md`), a reload reports which form
   failed instead of entering the debugger, and nothing needs restarting to be redefined.
 - **An input line inside the window manager.** StumpWM's box draws itself in the WM's own
-  mode line. `coppice` has no in-WM prompt: a form is typed into an editor's REPL attached to
+  mode line. `rattoon` has no in-WM prompt: a form is typed into an editor's REPL attached to
   the image, or piped to the eval socket (§2 of `config-and-control.md`). Whether a compositor
   should own a prompt at all — and if so, that it is a layer-shell client and not the
   compositor drawing a text field — is an open question here, not a decision.
@@ -138,7 +138,7 @@ only option.
 
 ## niri — the scrolling layout, and per-output workspaces
 
-**Taken:** the semantics of the scrolling column layout (`coppice` v1's second layout):
+**Taken:** the semantics of the scrolling column layout (`rattoon` v1's second layout):
 columns of fixed width, new windows open as new columns, focus moves between columns, widths
 adjust by consuming/expelling neighbours, workspaces are per-output and vertical. Umbriel's
 scrolling layout is itself inspired by niri, so this is the shortest path to "functionally
@@ -149,14 +149,14 @@ similar".
 ## Umbriel — the feature target
 
 wlroots + C++23 + a SceneFX fork (`umbrielfx`). MIT. Its README, `docs/user/*` and
-`SCOPE.md` are the specification for `coppice`.
+`SCOPE.md` are the specification for `rattoon`.
 
 **Taken:** the feature taxonomy and the user-facing expectations: scrolling/dwindle/master/
 stacking layouts, per-output workspaces, window and layer rules, blur/shadows/animations,
 HDR/VRR/tearing/direct scanout/explicit sync, touchpad gestures, input methods, Xwayland,
 layer shell, session lock, screencopy, live-reloaded config with diagnostics, and runtime
 inspection. Also its discipline: `SCOPE.md` says what the project declines, which is how a
-compositor stays maintainable. `coppice` gets the same document with different contents
+compositor stays maintainable. `rattoon` gets the same document with different contents
 (v1 = daily driver, no eye candy, per D10).
 
 **Not taken:** SceneFX's rendering model (we start with a plain scene graph and pixman), TOML

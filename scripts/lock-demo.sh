@@ -20,5 +20,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 exec sbcl --noinform --non-interactive --no-userinit --no-sysinit \
   "${sbcl_evals[@]}" \
   --load "$repo_root/scripts/lock-demo.lisp" \
-  --eval '(uiop:quit (coppice-lock-demo:main))' \
+  --eval '(uiop:quit (rattoon-lock-demo:main))' \
   -- "$@"

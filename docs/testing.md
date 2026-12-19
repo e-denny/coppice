@@ -286,7 +286,7 @@ Phase 3e (the client library and a nested session) adds the fifteenth:
     headless compositor, a nested backend connected to it as a *client* (the completed client
     library: surface, pool, two shm buffers, attach/commit, seat devices, the xdg-shell
     handshake), and `weston-eventdemo` running against the nested compositor's own socket. The
-    gate asserts: the parent sees a mapped, titled ("coppice nested"), app-id'd and
+    gate asserts: the parent sees a mapped, titled ("rattoon nested"), app-id'd and
     activated xdg_toplevel, and its keyboard focus is our nested surface; the parent's frame
     equals the nested compositor's own target at five sample points *and* has content of its
     own (the parent's own cursor is parked in a corner, because it is not part of the nested
@@ -1017,7 +1017,7 @@ Phase 5's fourth piece adds the twenty-ninth:
 30. **A window opens once, at its slot** (`scripts/first-frame-gate.sh`,
     `scripts/first-frame-gate.lisp`). A `kitty` -- a system binary with its own libwayland,
     which picks a size of its own when it is told "you choose" -- is started against a headless
-    coppice session of 1280x800 with no configuration, and **ten checks** hold the order of the
+    rattoon session of 1280x800 with no configuration, and **ten checks** hold the order of the
     handshake: the toplevel's first configure already carries a size and it is `1280x800`, the
     client has no buffer at that moment (so the compositor knew the size before the client
     drew), the window is in a frame with a scene node, and that frame's chrome is hidden --
@@ -1041,7 +1041,7 @@ render node or no timeline-syncobj capability answers 77 (SKIP); the protocol st
 commit errors, waits and releases are pinned by the `wayland.test.syncobj` unit suite.
 
 A second phase-7 gate, **`scripts/xwayland-gate.sh`** (`scripts/xwayland-gate.lisp`), runs a
-real `xwayland-satellite` against a headless coppice session and a real `xprop`: the session
+real `xwayland-satellite` against a headless rattoon session and a real `xprop`: the session
 starts nothing until the client connects, the satellite's `-listenfd` descriptors reach
 Xwayland, `DISPLAY` is in a child's environment, killing the satellite triggers a supervised
 restart that serves a second `xprop`, and stopping the session removes the socket and lock.

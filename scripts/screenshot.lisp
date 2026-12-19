@@ -33,7 +33,7 @@
 
 (asdf:load-system "cl-compositor-framework")
 
-(defpackage #:coppice-screenshot
+(defpackage #:rattoon-screenshot
   (:use #:cl)
   (:local-nicknames (#:wc #:wayland.client)
                     (#:ffi #:wayland.ffi)
@@ -41,7 +41,7 @@
   (:export #:capture
            #:main))
 
-(in-package #:coppice-screenshot)
+(in-package #:rattoon-screenshot)
 
 (defparameter +capture-timeout+ 5
   "How long to wait for a frame's answers, in seconds.

@@ -25,7 +25,7 @@
 
 OUTPUT is the wl_output resource a client just bound, at version 1 to 4.  It is
 reported at position 0,0 with no known physical size or subpixel order, under
-the make coppice and the model demo output, with the normal transform and one
+the make rattoon and the model demo output, with the normal transform and one
 1024x768 mode at 60 Hz marked current.
 
 wl_output.done comes last, after every property, because a client that waits for
@@ -39,7 +39,7 @@ NIL when OUTPUT was too old for it."
                       0 0                         ; X and Y.
                       0 0                         ; Physical size, unknown.
                       0                           ; Subpixel order, unknown.
-                      "coppice" "demo output"     ; Make and model.
+                      "rattoon" "demo output"     ; Make and model.
                       0)                          ; Normal transform.
   (wl-output.mode output
                   1                           ; Flags: current.
@@ -47,7 +47,7 @@ NIL when OUTPUT was too old for it."
                   60000)                      ; Refresh in mHz.
   (wl-output.scale output 1)
   (wl-output.name output "HEADLESS-1")
-  (wl-output.description output "coppice phase-1 demo output")
+  (wl-output.description output "rattoon phase-1 demo output")
   (wl-output.done output))
 
 (defun make-demo-display (&key (display-name (uiop:getenv "WAYLAND_DISPLAY"))

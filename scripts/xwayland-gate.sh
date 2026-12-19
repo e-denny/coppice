@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Edgar Denny
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The Xwayland gate: a real headless coppice session starts the real
+# The Xwayland gate: a real headless rattoon session starts the real
 # xwayland-satellite on demand, a real libxcb client (xprop) connects, the
 # satellite is killed and restarted, and teardown removes the X11 socket and lock.
 # A machine without xwayland-satellite or xprop is a skip (77).

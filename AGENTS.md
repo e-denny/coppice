@@ -9,8 +9,8 @@ without wasting a session.
 A Wayland stack in Common Lisp, from the socket up, with no libwayland and no wlroots
 (D1, D2). Six systems: `cl-wayland-core` (wire, objects, reactor, protocol codegen),
 `cl-wayland-client`, `cl-wayland-server`, `cl-compositor-framework` (`cf.*`: scene,
-renderer, seat, DRM, libinput), `cl-tinywl` (the parity target), and `coppice` (the
-daily-driver compositor; layouts, workspaces, rules, config). `coppice` is the product;
+renderer, seat, DRM, libinput), `cl-tinywl` (the parity target), and `rattoon` (the
+daily-driver compositor; layouts, workspaces, rules, config). `rattoon` is the product;
 everything else is the stack it stands on.
 
 ## Where the truth lives
@@ -64,7 +64,7 @@ two-line change: the component in `tests/cl-wayland-tests.asd` and the name in
   that is D231, and the fix is to pick the card with a connected connector, not to pass
   a path by hand.
 - A VT session needs a free TTY; a nested session needs a live `WAYLAND_DISPLAY` and
-  `XDG_RUNTIME_DIR` (the user runs coppice nested inside umbriel on `coppice-1`, or on
+  `XDG_RUNTIME_DIR` (the user runs rattoon nested inside umbriel on `rattoon-1`, or on
   TTY2). The running session's log goes to the tty it was started from, not a file.
 - `scripts/lib.sh` is the one hermetic SBCL invocation: this checkout on ASDF's source
   registry plus CFFI from Quicklisp (found at `~/Packages/quicklisp/setup.lisp`). Use
@@ -93,8 +93,8 @@ should take, instead of going quiet — "did this hang?" has been asked in most 
   keyboard after the chrome was resolved. Both have produced a trail of "wrong window
   focused" bugs (D216–D226).
 - The same symptom can come from a layer below. Check whether the question belongs to
-  `coppice` (policy) or `cl-compositor-framework` (scene, seat, render). Fix it in the
-  layer that owns it — no protocol workarounds in `coppice`.
+  `rattoon` (policy) or `cl-compositor-framework` (scene, seat, render). Fix it in the
+  layer that owns it — no protocol workarounds in `rattoon`.
 - Purity is a deliverable: `./scripts/purity-check.sh` must stay green, and nothing may
   link, load or map libwayland or wlroots.
 
@@ -107,9 +107,9 @@ should take, instead of going quiet — "did this hang?" has been asked in most 
 - Keep the tree clean at the end: no stray PNGs, logs, or experiment files in the repo.
   Use `/tmp` (or `$HOME`) for scratch output.
 - `--check-config` validates a configuration file without starting a session:
-  `./scripts/coppice.sh --check-config` (or `coppice:check-config`).
+  `./scripts/rattoon.sh --check-config` (or `rattoon:check-config`).
 - A configuration file edit reloads the running session automatically (file watcher),
-  and `SIGHUP` reloads it too. A reload re-evaluates the file in `coppice-user`; it does
+  and `SIGHUP` reloads it too. A reload re-evaluates the file in `rattoon-user`; it does
   not recompile the compositor's own Lisp, so a fix in `cl-*/src` needs a restart.
 
 ## House style
@@ -130,11 +130,11 @@ should take, instead of going quiet — "did this hang?" has been asked in most 
 
 - Keep the scope to what was asked. A one-line keybinding does not need a helper
   function, a new module, or a change in another file. Ask before widening scope.
-- The user tests by hand (nested session, TTY, their own `~/.config/coppice/init.lisp`)
+- The user tests by hand (nested session, TTY, their own `~/.config/rattoon/init.lisp`)
   and reports what they saw; their screenshots arrive as PNGs, named as "the most recent
   screenshot" — `ls -t ~/*.png ~/Pictures/Screenshots/*.png | head` and look at the
   newest ones before guessing at a symptom.
-- The user's config is `~/.config/coppice/init.lisp`; `coppice/config/init.lisp` is the
+- The user's config is `~/.config/rattoon/init.lisp`; `rattoon/config/init.lisp` is the
   shipped default that a session with no user file reads. A binding added to one usually
   belongs in both, but the user file is the one that is live.
 - Report findings, not intentions: what changed, what was verified, what was not.

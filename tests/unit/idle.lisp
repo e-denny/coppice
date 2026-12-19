@@ -7,7 +7,7 @@
 ;;;; by calling CF:IDLE-TICK with a timestamp rather than by sleeping; the one test that
 ;;;; sleeps is the one that checks the timer really drives it.  A recording compositor
 ;;;; stands in for a lock client, because starting one is a program's job
-;;;; (coppice/src/lock.lisp) and a test image must not fork.
+;;;; (rattoon/src/lock.lisp) and a test image must not fork.
 ;;;;
 ;;;; The test under "What the screen shows" uses a raw client, because "the screen is
 ;;;; black" and "a client whose window was covered still gets its buffer back" are

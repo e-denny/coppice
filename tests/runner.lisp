@@ -74,7 +74,7 @@
     wayland.test.activation-toplevels
     wayland.test.session-lock
     wayland.test.tinywl
-    wayland.test.coppice
+    wayland.test.rattoon
     wayland.test.windows
     wayland.test.config
     wayland.test.xwayland

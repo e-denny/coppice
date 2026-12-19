@@ -7,7 +7,7 @@
 #
 #   /usr/bin/kitty                     -> the client: it picks a size of its own when it
 #                                         is told "you choose", which is the flash
-#   scripts/first-frame-gate.lisp      -> a coppice session, the configure it sent, the
+#   scripts/first-frame-gate.lisp      -> a rattoon session, the configure it sent, the
 #                                         sizes the window was drawn at, and the pixels
 #
 # What this gate is for: the compositor must know a window's slot at the commit that

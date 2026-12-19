@@ -41,7 +41,7 @@
   :license "GPL-3.0-or-later"
   :version "0.0.1"
   :depends-on ("rove" "cl-wayland-core" "cl-wayland-protocols" "cl-wayland-client"
-               "cl-wayland-server" "cl-compositor-framework" "cl-tinywl" "coppice")
+               "cl-wayland-server" "cl-compositor-framework" "cl-tinywl" "rattoon")
   :serial t
   :components ((:file "runner")
                (:module "unit"
@@ -88,7 +88,7 @@
                              (:file "activation-toplevels")
                              (:file "session-lock")
                              (:file "tinywl")
-                             (:file "coppice")
+                             (:file "rattoon")
                              (:file "windows")
                              (:file "config")
                              (:file "xwayland")

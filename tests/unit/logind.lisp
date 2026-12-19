@@ -9,7 +9,7 @@
 ;;;; suite runs equally in a container and on a machine with no logind.
 ;;;;
 ;;;; The hooks are recorded rather than performed, because what a compositor does with
-;;;; "the machine is going to sleep" is coppice's policy, which has its own test; this file
+;;;; "the machine is going to sleep" is rattoon's policy, which has its own test; this file
 ;;;; is about the plumbing that gets the signal from the bus to the hook.
 
 (in-package #:cl-user)

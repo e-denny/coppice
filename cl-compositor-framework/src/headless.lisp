@@ -594,7 +594,7 @@ can change while a client is bound."
         ;; layout region into device pixels with it; only the protocol's scale event
         ;; is a whole number, and that is rounded up below.
         (srv:output-scale output) scale)
-  (wl-output.geometry output 0 0 0 0 0 "coppice" "headless" 0)
+  (wl-output.geometry output 0 0 0 0 0 "rattoon" "headless" 0)
   (wl-output.mode output 1 (round (* width scale)) (round (* height scale)) 60000)
   ;; wl_output.scale is an integer, and the ceiling is the useful one: a client without
   ;; fractional-scale draws at that density and this compositor samples it down, which
@@ -901,7 +901,7 @@ RENDERER is the renderer to draw with, and the reference renderer is made when i
 NIL; every target this compositor makes, now or after a resize, comes from it.
 
 COMPOSITOR-CLASS is the class of the object returned: a compositor (cl-tinywl,
-coppice) subclasses HEADLESS-COMPOSITOR and passes its own class, which is how policy
+rattoon) subclasses HEADLESS-COMPOSITOR and passes its own class, which is how policy
 -- placement, what a pointer press means, what a key does -- is added to the framework
 without a hook table (classes, not vtables).
 

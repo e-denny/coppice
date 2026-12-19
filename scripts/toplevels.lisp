@@ -21,13 +21,13 @@
 
 (asdf:load-system "cl-wayland-client")
 
-(defpackage #:coppice-toplevels
+(defpackage #:rattoon-toplevels
   (:use #:cl)
   (:local-nicknames (#:wc #:wayland.client))
   (:export #:main
            #:list-toplevels))
 
-(in-package #:coppice-toplevels)
+(in-package #:rattoon-toplevels)
 
 (defparameter +answer-timeout+ 5
   "How long to wait for the compositor's answers, in seconds.")

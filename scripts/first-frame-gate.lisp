@@ -29,7 +29,7 @@
 ;;;; The output is 1280x800 with no configuration, so the slot of a lone window is the
 ;;;; whole output: no bar, no border and no gap is the default decoration.
 
-(asdf:load-system "coppice")
+(asdf:load-system "rattoon")
 
 (in-package #:cl-user)
 
@@ -100,7 +100,7 @@ it: polling for a boolean and then looking again would race the client."
        (sizes '()))
   (unwind-protect
        (progn
-         (setf session (coppice:start :mode :headless
+         (setf session (rattoon:start :mode :headless
                                       :width *width* :height *height*
                                       :workspace-count 1
                                       :display-name "wayland-0"
@@ -109,7 +109,7 @@ it: polling for a boolean and then looking again would race the client."
                                       :state-file nil
                                       :config-path nil
                                       :gl t))
-         (let ((compositor (coppice:session-compositor session)))
+         (let ((compositor (rattoon:session-compositor session)))
            (setf process
                  (sb-ext:run-program client (list "-o" "single_instance=no")
                                      :wait nil
@@ -144,17 +144,17 @@ it: polling for a boolean and then looking again would race the client."
                                (not (wayland.server:surface-current-buffer surface)))
                           "the client has not committed a buffer yet, which is the moment
                            the compositor had to know the size")
-                   (check (and (coppice:window-frame surface compositor)
+                   (check (and (rattoon:window-frame surface compositor)
                                (cf:surface-scene-node surface))
                           "the window is in a frame with a scene node already")
                    ;; 3. Nothing is drawn for it: the frame's chrome waits for the first
                    ;;    buffer.  Asked of the nodes rather than of the pixels because
                    ;;    the client can commit while a frame is being read back, and this
                    ;;    is the state that decides the picture either way.
-                   (let* ((frame (coppice:window-frame surface compositor))
-                          (nodes (and frame (coppice::frame-decoration-nodes frame)))
+                   (let* ((frame (rattoon:window-frame surface compositor))
+                          (nodes (and frame (rattoon::frame-decoration-nodes frame)))
                           (background (and nodes
-                                           (coppice::frame-decoration-nodes-background
+                                           (rattoon::frame-decoration-nodes-background
                                             nodes))))
                      (check (and background
                                  (not (cf.scene:node-visible-p background)))
@@ -198,7 +198,7 @@ it: polling for a boolean and then looking again would race the client."
     (when (and process (sb-ext:process-alive-p process))
       (ignore-errors (sb-ext:process-kill process 15))
       (ignore-errors (sb-ext:process-close process)))
-    (when session (ignore-errors (coppice:stop session))))))
+    (when session (ignore-errors (rattoon:stop session))))))
 
 (format t "~%first-frame-gate: ~D failure~:P~%" *failures*)
 (uiop:quit (if (zerop *failures*) 0 1))

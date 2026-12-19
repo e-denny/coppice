@@ -493,7 +493,7 @@ toplevels the close request went to."
 ;; screenshot instead of describing a colour in prose.
 
 (defvar *screenshot-directory* nil
-  "Where screenshots go; NIL means the XDG cache directory under coppice/.
+  "Where screenshots go; NIL means the XDG cache directory under rattoon/.
 
 A special rather than an argument, because the binding that calls WRITE-SCREENSHOT
 has no arguments to give it, and a test that writes into somebody's cache leaves
@@ -502,7 +502,7 @@ rubbish behind for a person to find later.")
 (defun screenshot-directory ()
   "Where screenshots go, made if it is missing: *SCREENSHOT-DIRECTORY*, or the cache."
   (let ((directory (or *screenshot-directory*
-                       (merge-pathnames "coppice/" (uiop:xdg-cache-home)))))
+                       (merge-pathnames "rattoon/" (uiop:xdg-cache-home)))))
     (ensure-directories-exist directory)
     directory))
 

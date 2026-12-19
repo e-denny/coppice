@@ -1,8 +1,8 @@
-# coppice
+# rattoon
 
 A Wayland stack written in Common Lisp, from the socket up.
 
-The repository is named for where the stack is going: `coppice`, a daily-driver compositor.
+The repository is named for where the stack is going: `rattoon`, a daily-driver compositor.
 Everything that makes it possible is here too — the protocol implementation, the server, the
 compositor framework, and a tinywl port — as the six systems below.
 
@@ -62,7 +62,7 @@ target without DRM master, so the hardware path can be gated on a machine whose 
 the display (D54). Purity (no
 libwayland, no wlroots) runs over all of it. The gate exits 0.
 
-Phase 6 has started: `coppice` has its compositor object and the window model -- outputs
+Phase 6 has started: `rattoon` has its compositor object and the window model -- outputs
 divided into regions, a region showing one of its groups, a group arranging frames that hold
 one window, a tab stack, or an empty slot; two grouping models (`:desktops` and `:tags`)
 chosen per region; three layouts (master/stack, dwindle, floating); a client displayed once
@@ -136,7 +136,7 @@ What exists:
   damage converts at commit, which is what swaylock binds (D178).  What is
   left of phase 4 is tinywl on DRM and a cursor in the scanout buffer (4d); GPU rendering is
   phase 5.
-- `coppice` — the daily-driver compositor's first slices: a `coppice-compositor` over the
+- `rattoon` — the daily-driver compositor's first slices: a `rattoon-compositor` over the
   framework, one or more outputs sharing one scene (D181), and a window model of four nested
   objects (D142-D146).
   An output is divided into **regions**, each with its own grouping model, group set,
@@ -149,7 +149,7 @@ What exists:
   kept) or `:dynamic` (a group is created when a launch needs one and removed when its last
   client leaves, down to a minimum), so both the "nine empty desktops" and the "workspace per
   task" habits are one knob.  Layouts are master/stack, dwindle, floating, scrolling (niri's
-  columns), monocle and stacking (sway/ion3), one file each under `coppice/src/layouts/` and
+  columns), monocle and stacking (sway/ion3), one file each under `rattoon/src/layouts/` and
   each registered by name, so `(define-layout :mine ...)` in a config makes `:mine` a layout
   the layout registry accepts, and scrolling's columns can be consumed into the one before and
   expelled back out (`consume-frame`, `expel-frame`, D155); a floating frame sits outside a
@@ -192,7 +192,7 @@ What exists:
   newer commit, an unmap or a destroyed surface supersedes it -- and names the output the
   surface was shown on (D168).  `cursor-shape-v1` lets a client name an I-beam, a resize
   arrow or one of the other CSS cursors, gated by the latest pointer enter and the client's
-  own surface, and the framework draws the picture while a coppice gesture can still
+  own surface, and the framework draws the picture while a rattoon gesture can still
   override it (D169).  `xdg-output` gives an output its logical rectangle, name and
   description and updates them on a resize; `fractional-scale` tells a surface its
   preferred density in 120ths; and `viewporter` crops and scales a buffer into a
@@ -237,12 +237,12 @@ What exists:
   A session is
   headless, nested inside another compositor,
   or on a VT:
-  `coppice:main` nests by default when WAYLAND_DISPLAY names a live compositor -- and takes
+  `rattoon:main` nests by default when WAYLAND_DISPLAY names a live compositor -- and takes
   the parent output's scale, so a window inside a scale-2 session draws at density 2 rather
   than presenting a scale-1 buffer to be stretched -- and
   `--headless`/`--nested`/`--drm` choose explicitly. With no mode a session takes the
   screen: it nests when WAYLAND_DISPLAY names a live compositor and takes a VT otherwise,
-  so `coppice` typed at a text console is a session on that console; `--headless` draws
+  so `rattoon` typed at a text console is a session on that console; `--headless` draws
   into memory and has to be asked for (D230). A session draws with the GPU (EGL/GLES2):
   `--no-gl` asks for the reference pixman renderer, and a machine whose EGL cannot be
   opened is told so and falls back to it rather than refusing to start (D229). On a VT every connected connector
@@ -263,16 +263,16 @@ What exists:
   and h/j/k/l focus by screen direction, the same keys with Shift move the focused
   window, digits show a group and Shift+digit files the window into it, brackets step a
   group, Shift+n and Shift+c make and delete one, `PREFIX+t` cycles the layout,
-  `PREFIX+Escape` locks (D191) -- where `PREFIX` is Super when coppice has the machine's
+  `PREFIX+Escape` locks (D191) -- where `PREFIX` is Super when rattoon has the machine's
   keyboard (a TTY session) and Alt when it runs nested inside a compositor that already
   holds Super, because that parent does not pass it down (D236). The current group per
   output is written to
-  `$XDG_STATE_HOME/coppice/state.sexp` atomically, so `--restore-workspace` can bring a
+  `$XDG_STATE_HOME/rattoon/state.sexp` atomically, so `--restore-workspace` can bring a
   session back to the group it was showing; without that flag a session starts on each
   output's first group (D218). The
-  configuration file (`$XDG_CONFIG_HOME/coppice/init.lisp`, else the first
-  `coppice/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in
-  `coppice/config/init.lisp` -- copy it to your home and edit, D190) is Lisp loaded into
+  configuration file (`$XDG_CONFIG_HOME/rattoon/init.lisp`, else the first
+  `rattoon/init.lisp` under `$XDG_DATA_DIRS`, else the typical one shipped in
+  `rattoon/config/init.lisp` -- copy it to your home and edit, D190) is Lisp loaded into
   the image, the way `init.el` is (D141, D183).  There is no schema and no parsing: each
   component has a setter -- `(set-default-layout :master ...)`, `(define-region "left" ...)`,
   `(define-key "Super+Return" (launch "kitty"))`, `(set-environment-variables "GDK_BACKEND"
@@ -284,7 +284,7 @@ What exists:
   `*window-mapped-hook*`, `*focus-changed-hook*` and three more), advise a function,
   define a command as an ordinary `defun`, or load a plugin and unload it again.
   Each setter changes the running compositor as it runs: there is no configuration object
-  and no separate apply step.  `(coppice:reload-config)` resets the session to a fresh
+  and no separate apply step.  `(rattoon:reload-config)` resets the session to a fresh
   file's state and evaluates it again, SIGHUP does the same, and an edit on disk is
   noticed by a one-second poll; a form that signals stops that load, with the changes the
   forms before it made still in force.  `--check-config` evaluates the file against a
@@ -312,7 +312,7 @@ Six systems, built in order, each useful on its own:
 | `cl-wayland-server` | Display, globals, resources, clients, serials, error policy | libwayland-server | 1 |
 | `cl-compositor-framework` | Backends, renderers, scene graph, seat/input, output, shell protocol state machines | **wlroots** | 2-5 |
 | `cl-tinywl` | The tutorial compositor: one file of policy over the framework, and a launcher | tinywl | 3 |
-| `coppice` | A compositor for daily use | Umbriel / niri / sway | 6-7 |
+| `rattoon` | A compositor for daily use | Umbriel / niri / sway | 6-7 |
 
 Two build-time systems sit beside those six: `cl-wayland-asdf` (the
 `:wayland-protocol` component type) and `cl-wayland-protocols` (its generated output).
@@ -325,7 +325,7 @@ cl-wayland-core
    └── cl-wayland-server
           └── cl-compositor-framework   (also depends on cl-wayland-client: nested)
                  ├── cl-tinywl
-                 └── coppice
+                 └── rattoon
 ```
 
 ## What this is not

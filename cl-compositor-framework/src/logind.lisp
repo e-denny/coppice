@@ -93,7 +93,7 @@ that client's business, not this hook's.")
 The default connects, asking for descriptor passing when the monitor wants a sleep hold.
 A test binds this to a scripted connection so that the call path which chooses the address
 and the negotiation is exercised without a system bus; it is the same kind of seam as
-coppice's lock launcher, and for the same reason.")
+rattoon's lock launcher, and for the same reason.")
 
 (defparameter *sleep-inhibitor-grace-seconds* 4.0
   "How long a sleep is held waiting for a locked frame, in seconds.
@@ -178,7 +178,7 @@ start."
                                 "org.freedesktop.login1.Manager" "Inhibit"
                                 :destination "org.freedesktop.login1"
                                 :signature "ssss"
-                                :arguments (list "sleep" "coppice"
+                                :arguments (list "sleep" "rattoon"
                                                  *sleep-inhibitor-why* "delay"))))
           (let ((fd (dbus:reader-fd (dbus:message-reader reply))))
             (setf (logind-monitor-inhibit-fd monitor) fd

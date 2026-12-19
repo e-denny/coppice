@@ -28,14 +28,14 @@
 
 (asdf:load-system "cl-wayland-client")
 
-(defpackage #:coppice-lock-demo
+(defpackage #:rattoon-lock-demo
   (:use #:cl)
   (:local-nicknames (#:wc #:wayland.client)
                     (#:ffi #:wayland.ffi))
   (:export #:main
            #:run-demo))
 
-(in-package #:coppice-lock-demo)
+(in-package #:rattoon-lock-demo)
 
 (defparameter +answer-timeout+ 5
   "How long to wait for one of the compositor's answers, in seconds.")

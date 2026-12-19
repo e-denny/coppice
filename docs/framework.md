@@ -46,7 +46,7 @@ decomposition is the part worth copying.
 | `cf.types.data-device` | `wlr_data_device_manager` | 6 | the v3 protocol (selection + DnD) lives in `cl-wayland-server/src/data-device.lisp` and is published by the compositor (D64); primary selection and data-control are beside it in `primary-selection.lisp` and `data-control.lisp` (D165), sharing one source interface; a drawn drag icon is still phase 6 |
 | `cf.types.decoration` | `wlr_xdg_decoration` | 6 | server-side decoration negotiation |
 | `cf.types.screencopy` | `wlr_screencopy` | 6 | capture, portals |
-| `cf.types.session-lock` | `wlr_session_lock` | 6 | lock screens; the state machine is `cl-wayland-server/src/session-lock.lisp`, the policy `cf.backend.headless`'s `src/session-lock.lisp` (D173), and the flow -- idle clock, blank (and a VT screen's DPMS through the CRTC's ACTIVE property, D182/D185), lock request, child supervision, unlock restore -- is `src/idle.lisp` and coppice's `src/lock.lisp` (D174); logind's sleep and session lock signals arrive through `src/dbus.lisp` and `src/logind.lisp` (D175) |
+| `cf.types.session-lock` | `wlr_session_lock` | 6 | lock screens; the state machine is `cl-wayland-server/src/session-lock.lisp`, the policy `cf.backend.headless`'s `src/session-lock.lisp` (D173), and the flow -- idle clock, blank (and a VT screen's DPMS through the CRTC's ACTIVE property, D182/D185), lock request, child supervision, unlock restore -- is `src/idle.lisp` and rattoon's `src/lock.lisp` (D174); logind's sleep and session lock signals arrive through `src/dbus.lisp` and `src/logind.lisp` (D175) |
 | `cf.dbus` | (none) | 6 | the D-Bus wire protocol, spoken rather than linked: authenticate, negotiate descriptor passing, call, and listen for logind's signals (D175, D176) |
 | `cf.types.activation`, `.foreign-toplevel`, `.output-management`, `.idle-inhibit`, `.shortcuts-inhibit` | same | 6 | desktop integration |
 | `cf.types.color` | `wlr_color_management` / output colour metadata | 7 | `wp_color_manager_v1` state machine in `cl-wayland-server/src/color-management.lisp`, the framework's output description and preference hooks in `src/color.lisp`, and the renderer's gamut/transfer tone mapping in `cf.render` (D259); the DRM connector's `HDR_OUTPUT_METADATA`/`Colorspace` programming is still open |
@@ -54,7 +54,7 @@ decomposition is the part worth copying.
 | `cf.types.syncobj` | `wlr_linux_drm_syncobj_v1` | 7 | `wp_linux_drm_syncobj_manager_v1` state machine in `cl-wayland-server/src/sync-drm.lisp`, DRM timeline calls in `cf.backend.drm` and the backend/advertise gate in `src/syncobj.lisp` (D261) |
 | `cf.types.pointer-constraints`, `.relative-pointer`, `.tablet`, `.gestures`, `.ime` | same | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
-| (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and coppice supervises it on demand in `src/xwayland.lisp` (D262) |
+| (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and rattoon supervises it on demand in `src/xwayland.lisp` (D262) |
 
 ## 2. Backends
 
@@ -328,9 +328,9 @@ Four things are worth knowing about it.
   `Ctrl+Alt+F1..F12` to `switch-session-to`, and a session's socket is `tinywl-1` rather
   than the `wayland-0` the session's own compositor holds. That binding runs in the
   single reactor thread, so a cycle that wedges takes the way out with it and leaves a
-  keyboard grabbed by a process that has stopped listening: `coppice` answers that with a
-  thread outside the loop (`COPPICE:START-STALL-GUARD`), which ends the process when no
-  cycle has finished for `COPPICE:*STALL-SECONDS*` -- the death is what closes the grabbed
+  keyboard grabbed by a process that has stopped listening: `rattoon` answers that with a
+  thread outside the loop (`RATTOON:START-STALL-GUARD`), which ends the process when no
+  cycle has finished for `RATTOON:*STALL-SECONDS*` -- the death is what closes the grabbed
   descriptors and hands the console back to the kernel (D240).
 * **The screen goes back on the way out.** `Alt+Esc` stops the reactor; `SIGINT`, `SIGTERM` and
   `SIGHUP` are posted into a reactor cycle and do the same. A `SIGKILL` cannot restore anything.
@@ -429,7 +429,7 @@ Contracts:
 - The DRM backend must survive: no connected outputs, a connector with no modes, a CRTC
   already in use, a page-flip `EINVAL`, and a VT switch at any point.
 
-Autocreation for `cl-tinywl`/`coppice` follows wlroots' spirit: `WAYLAND_DISPLAY` set and
+Autocreation for `cl-tinywl`/`rattoon` follows wlroots' spirit: `WAYLAND_DISPLAY` set and
 `--nested` requested → nested; a DRM device openable → DRM; otherwise headless. Explicit is
 better than magic, so the default is a flag, and autocreate is a convenience wrapper.
 
@@ -573,7 +573,7 @@ rectangle.
 - **Stacking** is the order nodes were placed in, not the order they committed in: committing
   is not raising (D31.3). `scene:node-raised` is the call a click-to-raise policy makes, and
   `scene:scene-place-node-below` and `scene:scene-place-node-above` put a node directly beneath
-  or above a sibling. Coppice draws a frame's background and bar beneath the client they belong
+  or above a sibling. Rattoon draws a frame's background and bar beneath the client they belong
   to and its border above it, so the border's rounded corners are not covered by the client's
   square ones (D224). A node whose `node-hit-test-p` is NIL is drawn but passed through by the
   hit test, which is what keeps a border drawn above its client from swallowing the press meant
@@ -592,7 +592,7 @@ rectangle.
   The declaration is therefore also the size that is drawn, so a client that has not taken the
   size it was configured for is drawn smaller than its slot -- a configure is a request, and a
   compositor asks again on the commit that disagrees instead of trusting it to have been
-  honoured (`coppice`'s `retry-toplevel-size`, D241).
+  honoured (`rattoon`'s `retry-toplevel-size`, D241).
 - **A sub-surface is a sibling root node, gathered around its parent's**: a
   `wl_subsurface` gives a second surface a place relative to its parent, and the framework
   keeps the two as separate root nodes because `surface-scene-node` is a buffer node
@@ -612,7 +612,7 @@ rectangle.
   and a fullscreen window fills it (D180).  `effective-layer` lets a compositor override the
   layer a surface asked for (a rule by namespace), and stacking, the usable area and keyboard
   interactivity all read the answer; `usable-area-changed` is announced when an arrangement
-  finds the area different, which is coppice's cue to rebuild its region tree.
+  finds the area different, which is rattoon's cue to rebuild its region tree.
 - **Placement** is a policy hook, not a framework rule:
   `(defmethod cf:on-new-toplevel ((c my-compositor) surface) ...)`. The default is a cascade
   at 32-pixel steps from the origin, which is enough to make two windows two windows.
@@ -663,7 +663,7 @@ rectangle.
   amount (positive down or right, as `wl_pointer` means the sign). A true answer consumes it, and
   `cf:inject-pointer-axis` answers true for a scroll the compositor took; the default answer is
   NIL, so the client scrolls its content. The policy is a method rather than a table because what
-  a scroll *means* is the compositor's: coppice reads it as one of the binding names `ScrollUp`,
+  a scroll *means* is the compositor's: rattoon reads it as one of the binding names `ScrollUp`,
   `ScrollDown`, `ScrollLeft` and `ScrollRight` in the same table the keys use, so a scroll binding
   is checked and reloaded like any other.
 - **A resize moves the edge it grabbed, and the dragged edge leads**: `cf.grab` records the edge
@@ -757,7 +757,7 @@ rectangle.
   be a second truth about the same pixels (D10).
 
 `cl-tinywl` uses every node type: a buffer, the rectangles of the switcher's panel, outline and
-bar, one snapshot per row, one title per row, and the cursor's image. `coppice` uses opacity
+bar, one snapshot per row, one title per row, and the cursor's image. `rattoon` uses opacity
 and node scale for workspace, overview, window open/close, move/resize, minimize, focus,
 scratchpad, dialog and layer transitions, and draws its frame shadows, blurred backdrops,
 unfocused shades and scratchpad dim through the scene (D251, D252).  A node's scale is applied
@@ -845,7 +845,7 @@ focus stack, cursor shapes and touch are still ahead.*
   generic functions with no-op defaults -- `switcher-key`, asked before grabs and bindings, and
   `switcher-pointer-press` -- so a compositor with no switcher pays one dispatch per key.
   `switcher-key` is exported from `cf` as well as from the backend package, because a
-  compositor's own modal overlay (coppice's rendered overview, D161) answers the same seam
+  compositor's own modal overlay (rattoon's rendered overview, D161) answers the same seam
   rather than being handed the keys twice. The
   *rules* are the key list below: Tab walks (Shift walks backwards), a modifier press cancels
   nothing, Escape cancels and is consumed (Alt is down and Alt+Escape quits), any other press
@@ -860,7 +860,7 @@ focus stack, cursor shapes and touch are still ahead.*
   focus it); the default Alt+Tab deliberately keeps the invisible cycle, because an overlay is a
   compositor's statement about its own screen (D51). cl-tinywl binds six: Alt+Esc, Alt+Tab
   (`start-switcher`), Alt+Shift+Tab (`start-switcher :step -1`), Alt+F1, Alt+Shift+Return, and
-  bare **Print**, which writes the frame to a PNG under `$XDG_CACHE_HOME/coppice/` (D76) --
+  bare **Print**, which writes the frame to a PNG under `$XDG_CACHE_HOME/rattoon/` (D76) --
   a screenshot without a screencopy protocol, because the frame the CRTC is showing is in this
   process's own memory, and comparing two compositors' pixels needs both sides to have a file.
 - **Capabilities** are recomputed from actual devices and re-advertised on change. Today the
@@ -1226,7 +1226,7 @@ A compositor declares what it speaks, once, and the framework derives binds, ver
 ranges, initial events and the protocol set to compile:
 
 ```lisp
-(cf:define-compositor coppice (cf:compositor)
+(cf:define-compositor rattoon (cf:compositor)
   (:globals
    (wl-compositor     :version 6)
    (wl-subcompositor)
@@ -1313,7 +1313,7 @@ And a session — a display of its own, in memory or as a window in another comp
 (tinywl:main '("--nested" "--size" "1024x768"))
 ```
 
-`coppice` adds layouts, workspaces, rules, config and control on top of the same surface
+`rattoon` adds layouts, workspaces, rules, config and control on top of the same surface
 area; it does not reimplement protocol plumbing.
 
 ## 10. Extensibility model
@@ -1357,5 +1357,5 @@ call, anything the compositor can do interactively is scriptable, and vice versa
   compositor-owned objects, so two compositors (or a test and a session) can coexist in one
   image.
 - `wlr_xwayland`'s XWM → an external, well-scoped process that needs two protocols we
-  implement anyway (D12); coppice owns the display lock, the X11 listening sockets, the
+  implement anyway (D12); rattoon owns the display lock, the X11 listening sockets, the
   on-demand satellite supervision and `DISPLAY` (D262).

@@ -179,7 +179,7 @@ already_used.  Returns the token string, or NIL for an invalid request."
 The string mixes a per-display counter with a random part, so it is unique and
 not guessable; nothing else about it is meaningful, because the table is the only
 place it is looked up.  The lifetime counts from now.  Returns the string."
-  (let ((string (format nil "coppice-~8,'0X-~8,'0X"
+  (let ((string (format nil "rattoon-~8,'0X-~8,'0X"
                         (incf (display-activation-token-count display))
                         (random #x100000000))))
     (setf (display-activation-tokens display)

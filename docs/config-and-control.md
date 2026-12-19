@@ -1,8 +1,8 @@
-# Configuration and control (`coppice`)
+# Configuration and control (`rattoon`)
 
 Two subjects: how the compositor is **configured** (declarative, s-expression, reloadable —
 D11) and how it is **controlled at runtime** (D14). The second is where Lisp changes the
-architecture of a compositor, so it comes first: **`coppice` has no IPC message layer.**
+architecture of a compositor, so it comes first: **`rattoon` has no IPC message layer.**
 
 ---
 
@@ -19,12 +19,12 @@ In Lisp the state *is* addressable, from any thread, at any time, by any process
 open a socket:
 
 ```lisp
-(coppice:focus :direction :down)
-(coppice:workspace-windows "2")
-(coppice:dispatch :spawn "kitty")
+(rattoon:focus :direction :down)
+(rattoon:workspace-windows "2")
+(rattoon:dispatch :spawn "kitty")
 ```
 
-That is the message layer, and it is already in the language. Consequently `coppice` does
+That is the message layer, and it is already in the language. Consequently `rattoon` does
 **not** build:
 
 | Not built | Because |
@@ -57,10 +57,10 @@ inspect the scene tree, redefine a layout function, look at a client's surface s
 bug in a running session.
 
 ```lisp
-(coppice:workspaces)                          ; the groups of the focused output
-(mapcar #'coppice:workspace-name *)           ; CLOS readers, not string keys
-(describe (coppice:focused-window))
-(coppice:reload-config)
+(rattoon:workspaces)                          ; the groups of the focused output
+(mapcar #'rattoon:workspace-name *)           ; CLOS readers, not string keys
+(describe (rattoon:focused-window))
+(rattoon:reload-config)
 ```
 
 Discipline (because a compositor is a real-time-ish server):
@@ -75,17 +75,17 @@ Discipline (because a compositor is a real-time-ish server):
 ### 2.2 The eval channel (scripts, tools, tests)
 
 A Unix socket that reads s-expressions and returns the values of the evaluations.  It is
-opt-in: `coppice --eval-socket [PATH]` opens it, and with no path it is
-`$COPPICE_SOCKET` or `coppice-eval.sock` beside the Wayland socket.
+opt-in: `rattoon --eval-socket [PATH]` opens it, and with no path it is
+`$RATTOON_SOCKET` or `rattoon-eval.sock` beside the Wayland socket.
 
 ```sh
-$ printf '(coppice:focus-window :direction :down)' | socat - UNIX-CONNECT:$COPPICE_SOCKET
+$ printf '(rattoon:focus-window :direction :down)' | socat - UNIX-CONNECT:$RATTOON_SOCKET
 NIL
 
-$ printf '(mapcar (function coppice:workspace-name) (coppice:workspaces))' | socat - UNIX-CONNECT:$COPPICE_SOCKET
+$ printf '(mapcar (function rattoon:workspace-name) (rattoon:workspaces))' | socat - UNIX-CONNECT:$RATTOON_SOCKET
 ("1" "2" "3")
 
-$ printf '(coppice:switch-workspace "12")' | socat - UNIX-CONNECT:$COPPICE_SOCKET
+$ printf '(rattoon:switch-workspace "12")' | socat - UNIX-CONNECT:$RATTOON_SOCKET
 ;;; error: no group named "12" in the focused region
 ```
 
@@ -115,16 +115,16 @@ $ printf '(coppice:switch-workspace "12")' | socat - UNIX-CONNECT:$COPPICE_SOCKE
 - **Logging:** every evaluation logs the peer pid and the form at `:debug`, a connection and
   a refusal at `:debug`/`:warn`, and the channel's opening and closing at `:info`.
 - **Lifetime:** the channel belongs to the session -- `stop` closes its connections and
-  removes the socket file -- and `(coppice:session-eval-channel session)` is the object.
+  removes the socket file -- and `(rattoon:session-eval-channel session)` is the object.
   A stale socket left by a session that crashed is replaced; one somebody is listening on is
   refused rather than taken over.
 
 Since the transport is just Lisp text, there is no client library to write or version:
 `socat`, `nc`, `emacsclient --eval`, or a five-line Lisp script all work. There is no
-wrapper program: a script writes `(coppice:focus-window :direction :down)` as one line and
+wrapper program: a script writes `(rattoon:focus-window :direction :down)` as one line and
 reads the printed value.
 
-**The human REPL** is separate and equally opt-in: `coppice --slynk [PORT]` starts a SLYNK
+**The human REPL** is separate and equally opt-in: `rattoon --slynk [PORT]` starts a SLYNK
 server on 127.0.0.1 (port 4005 by default) and an editor attaches to it.  SLYNK is not a
 dependency of the system -- it is loaded on demand -- so a session that does not ask never
 pays for it, and one that asks on a machine without it logs what to install and keeps
@@ -144,7 +144,7 @@ own connection and subscribe by evaluating one form:
 ```lisp
 ;; sent once over the eval channel; the closure lives in the compositor and writes
 ;; events to the caller's stream
-(coppice:subscribe
+(rattoon:subscribe
  (lambda (event)
    (print-event-to-my-socket event)))
 ```
@@ -162,7 +162,7 @@ request, only as far as a real tool needs. It is not the architecture.
 
 Functions are the API, so the API is discoverable and documented in the ordinary way:
 
-- Package `coppice` exports the stable commands, queries and layout protocol, each with a
+- Package `rattoon` exports the stable commands, queries and layout protocol, each with a
   docstring and a real lambda list: the session (`start`, `run`, `advance`, `stop`), the
   model (`workspaces`, `workspace-windows`, `workspace-frames`, `outputs`, the region and
   frame accessors), the commands a key calls (`focus-window`, `move-window`,
@@ -170,7 +170,7 @@ Functions are the API, so the API is discoverable and documented in the ordinary
   `maximize-window`, `overview-toggle`), the configuration surface (the setters,
   `compositor-config-file`, `reload-config`), and the four layout generics with the
   geometry helpers a policy builds on.  §5.5 is the table of which package holds what.
-- `(documentation 'coppice:focus-window 'function)` and `(apropos "WORKSPACE")` answer
+- `(documentation 'rattoon:focus-window 'function)` and `(apropos "WORKSPACE")` answer
   "what can I call?" without reading a protocol document.  A test holds the promise: every
   exported function answers `DOCUMENTATION` (slot accessors included -- a `DEFSTRUCT`
   accessor's docstring is attached to its name by the file that defines it), a documented
@@ -199,14 +199,14 @@ That is the trade: no schema, no sandbox, full power.
 ## 5. Configuration (D11, D141)
 
 **Status (D139, D141, D183, D188, D222).**  Implemented and tested: the evaluated Lisp
-config in `COPPICE-USER`, the setters that change the running compositor, hooks, advice,
+config in `RATTOON-USER`, the setters that change the running compositor, hooks, advice,
 the plugin loader and `plugin-unload`, `reload-config` with SIGHUP and a file-watch
 trigger, and `:reapply t`-style reapplying through `ADD-WINDOW-RULE`.  What is not done is
 listed in §5.5.
 
 ### 5.1 The file is Lisp, and loading it is the configuration
 
-**Which file.**  A session with no `--config` reads, in order: `$XDG_CONFIG_HOME/coppice/init.lisp` (usually `~/.config/coppice/init.lisp`); the first `coppice/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default); and then the configuration shipped in this tree, `coppice/config/init.lisp` (D190).  The last is a *typical* starting point, not a minimum: a full key map, nine workspaces with layouts, gaps and rounded borders, window and layer rules, a bar and wallpaper at startup, and an idle policy that locks.  Copy it to `~/.config/coppice/init.lisp` and edit; the built-in defaults (Alt+Escape, Alt+j/k, Alt+1..9) remain underneath whatever the file says.
+**Which file.**  A session with no `--config` reads, in order: `$XDG_CONFIG_HOME/rattoon/init.lisp` (usually `~/.config/rattoon/init.lisp`); the first `rattoon/init.lisp` under `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share` by default); and then the configuration shipped in this tree, `rattoon/config/init.lisp` (D190).  The last is a *typical* starting point, not a minimum: a full key map, nine workspaces with layouts, gaps and rounded borders, window and layer rules, a bar and wallpaper at startup, and an idle policy that locks.  Copy it to `~/.config/rattoon/init.lisp` and edit; the built-in defaults (Alt+Escape, Alt+j/k, Alt+1..9) remain underneath whatever the file says.
 
 `init.lisp` is loaded into the image and evaluated.  That is the whole configuration model: whatever the image can do, the file can do -- define a function, redefine one, add a hook, advise a command, load a plugin, compute a value.  This is the Emacs arrangement, chosen for the same reason: a configuration language with an escape hatch has the syntax of code and the power of neither.
 
@@ -247,7 +247,7 @@ Nothing evaluates a value at a different time from ordinary Lisp: `(set-default-
 ### 5.2 Shape
 
 ```lisp
-;; ~/.config/coppice/init.lisp
+;; ~/.config/rattoon/init.lisp
 
 (configure-output "eDP-1" :mode "1920x1200" :scale 1)
 (configure-output "HDMI-A-1" :mode (list 1920 1080) :scale 1)
@@ -305,8 +305,8 @@ nested node:
               :output "HDMI-A-1")
 ```
 
-The file is evaluated in `COPPICE-USER`, which uses `COPPICE`, `COPPICE.CONFIG` and
-`COPPICE.INIT`, so a definition, a setter, a compositor command, a hook and a plugin call
+The file is evaluated in `RATTOON-USER`, which uses `RATTOON`, `RATTOON.CONFIG` and
+`RATTOON.INIT`, so a definition, a setter, a compositor command, a hook and a plugin call
 all read without a package prefix.  A file may be nothing but setters, or it may do more:
 
 ```lisp
@@ -341,7 +341,7 @@ reset the session to a fresh file's state → evaluate the file → run config-r
   back to.
 - **Rules apply to new windows** unless `:reapply t` says otherwise, in which case adding
   the rule moves the windows it names to where it says they belong.
-- **Triggers:** `SIGHUP` (reload), `(coppice:reload-config)`, and an edit on disk, which a
+- **Triggers:** `SIGHUP` (reload), `(rattoon:reload-config)`, and an edit on disk, which a
   one-second poll of the file's write date notices.  A file that fails to load is reported
   once (the date is recorded before the attempt) rather than every second.
 - **Failure at startup:** the session was already created, so `START` tears it down and
@@ -350,7 +350,7 @@ reset the session to a fresh file's state → evaluate the file → run config-r
 
 ### 5.4 Diagnostics
 
-- `coppice --check-config [path]` evaluates the file against a throwaway headless
+- `rattoon --check-config [path]` evaluates the file against a throwaway headless
   compositor, exit 1 when it signals.  Because a configuration is code and its setters
   change a session, that throwaway session is the only honest check; the hooks it
   installed are removed before it returns.
@@ -359,29 +359,29 @@ reset the session to a fresh file's state → evaluate the file → run config-r
   wants and what a session manager must not have.
 - Warnings (a theme without a file, an output that is not connected, an XKB layout that does
   not compile) are logged and do not abort.
-- `(coppice:compositor-config-file)` names the file the running session is on, and the
-  running image is the source of truth: `(coppice:workspaces)`, `(coppice:screens)` and the
+- `(rattoon:compositor-config-file)` names the file the running session is on, and the
+  running image is the source of truth: `(rattoon:workspaces)`, `(rattoon:screens)` and the
   key table are ordinary readers.
 
-### 5.5 Extending coppice: functions, redefinition, hooks and plugins
+### 5.5 Extending rattoon: functions, redefinition, hooks and plugins
 
 **Status:** implemented (D141, D183, D188, D222; supersedes D140's opt-in default and
-D11's read-as-data default).  What exists: evaluation in `COPPICE-USER`, the setters in the
+D11's read-as-data default).  What exists: evaluation in `RATTOON-USER`, the setters in the
 files they configure, the six hooks with `add-hook`, `remove-hook` and `run-hooks`, advice
 with `advise`/`unadvise`, `load-plugin` and `plugin-unload`, and
-`(coppice:reload-config)` with SIGHUP and a file-watch trigger.  What does not: an ASDF
+`(rattoon:reload-config)` with SIGHUP and a file-watch trigger.  What does not: an ASDF
 system offered from the plugin directory, a sandbox, an early-init file, a package manager
 and code rollback.
 
 **One language, a few conventions.**  The file is Lisp.  The setters are functions in
-`COPPICE.CONFIG`, and `COPPICE-USER` uses `COPPICE`, `COPPICE.CONFIG` and `COPPICE.INIT`, so a
+`RATTOON.CONFIG`, and `RATTOON-USER` uses `RATTOON`, `RATTOON.CONFIG` and `RATTOON.INIT`, so a
 file may be any mix of:
 
 - setters: `set-default-layout`, `define-region`, `define-key` and the rest of §5.1;
 - `defun`, `defmacro`, `defmethod`, `setf`, loops and condition handling, with definitions
-  living in `COPPICE-USER`;
-- `(load-plugin "name")`, which loads `$XDG_CONFIG_HOME/coppice/plugins/name.lisp` into
-  `COPPICE.PLUGIN/NAME`.  `*plugin-path*` is the load path; `load` and `require` are the
+  living in `RATTOON-USER`;
+- `(load-plugin "name")`, which loads `$XDG_CONFIG_HOME/rattoon/plugins/name.lisp` into
+  `RATTOON.PLUGIN/NAME`.  `*plugin-path*` is the load path; `load` and `require` are the
   other ways in, and an ASDF system placed in the plugin directory loads with
   `(asdf:load-system ...)`.  There is no package manager: a plugin is a file, a package and
   a contract, not an archive entry.
@@ -392,7 +392,7 @@ are `*startup-hook*`, `*config-reloaded-hook*`, `*window-mapped-hook*`,
 `*window-closed-hook*`, `*workspace-switched-hook*` and `*focus-changed-hook*`.  A hook is
 how a plugin reacts to a window without redefining the function that placed it.
 
-**Advice.**  `(advise 'coppice:switch-workspace :around ...)` wraps a named function with
+**Advice.**  `(advise 'rattoon:switch-workspace :around ...)` wraps a named function with
 `:before`, `:after` or `:around` code, and `unadvise` removes it.  One piece of advice per
 position, which is what makes a reload idempotent.  A documented generic is still better
 served by a method; advice is for the plain functions and commands that have no method
@@ -401,34 +401,34 @@ dispatch.
 **What an extension may do.**
 
 - **Define a command.**  `(defun volume-up (&optional (step 5)) "Raise the volume by STEP."
-  ...)` defines an ordinary function in `COPPICE-USER` (or a plugin's package).  A binding
+  ...)` defines an ordinary function in `RATTOON-USER` (or a plugin's package).  A binding
   calls it like any other function; the function's lambda list is the only check, because
   there is no registry or schema between the key and the call.
-- **Define a layout.**  Subclass `coppice:layout`, specialize `layout-frame-rects` (and,
+- **Define a layout.**  Subclass `rattoon:layout`, specialize `layout-frame-rects` (and,
   when it differs, `layout-insertion`, `layout-display` or `layout-boundaries`), and
-  register a name with `coppice:define-layout`; the name is then a `:layout` option.  The
+  register a name with `rattoon:define-layout`; the name is then a `:layout` option.  The
   geometry is arithmetic, so it is testable without a screen.  §5.7 is the whole story.
 - **React through hooks and advice** instead of patching a function that already has a name.
-- **Redefine a built-in function or method**, including `coppice:focus-window` or a layout
+- **Redefine a built-in function or method**, including `rattoon:focus-window` or a layout
   method.  It is supported and it is how the compositor itself is developed.
 
 **The extension API, in one table.**  Everything a configuration or a plugin may rely on is
-exported from one of three packages: `COPPICE.CONFIG` holds the setters, `COPPICE.INIT` the
-hooks, advice and plugin loader, and `COPPICE` the compositor -- its queries, its commands,
-its setters and the layout protocol.  A plugin's package uses `CL`, `COPPICE.CONFIG` and
-`COPPICE.INIT`.
+exported from one of three packages: `RATTOON.CONFIG` holds the setters, `RATTOON.INIT` the
+hooks, advice and plugin loader, and `RATTOON` the compositor -- its queries, its commands,
+its setters and the layout protocol.  A plugin's package uses `CL`, `RATTOON.CONFIG` and
+`RATTOON.INIT`.
 
 | To | Call | Package |
 |---|---|---|
-| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `define-effect`, `set-gaps`, `set-idle-policy`, `set-xwayland`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `coppice.config`, `coppice` |
-| react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `coppice.init` |
-| change a function you do not own | `advise`, `unadvise`, `advised-p` | `coppice.init` |
-| load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `coppice.init` |
-| define a layout | `layout` (the class), `layout-frame-rects`, `layout-insertion`, `layout-display`, `layout-boundaries`, `define-layout`, `register-layout`, `layout-types`, `layout-documentation`, `make-layout` | `coppice` |
-| build geometry for a layout | `inset-rect`, `split-rects`, `tile-sizes`, `cascade-rect`, `centred-window-rect`, `clamp-frame-rect`, `pair-frames-with-rects` | `coppice` |
-| read the model | `workspaces`, `workspace-name`, `workspace-windows`, `workspace-frames`, `workspace-shown-windows`, `workspace-layout-setting`, `workspace-focused`, `focused-window`, `window-context`, `compositor-config-file` | `coppice` |
-| drive the session | `focus-window`, `move-window`, `switch-workspace`, `move-window-to-workspace`, `set-layout`, `cycle-layout`, `adjust-master-ratio`, `cycle-extent`, `maximize-window`, `minimize-window`, `close-window`, `overview-toggle` | `coppice` |
-| start a program | `spawn`, `spawn-command`, `program-found-p` | `coppice.init` |
+| set the session | `set-default-layout`, `set-workspace-layout`, `define-region`, `split`, `define-split`, `set-group-layout`, `configure-output`, `set-decoration`, `set-animations`, `define-curve`, `define-effect`, `set-gaps`, `set-idle-policy`, `set-xwayland`, `set-keyboard`, `set-pointer`, `set-cursor`, `set-drag-modifier`, `set-environment-variables`, `add-window-rule`, `add-layer-rule`, `define-key` | `rattoon.config`, `rattoon` |
+| react to an event | `add-hook`, `remove-hook`, `run-hooks`, and the six `*...-hook*` variables | `rattoon.init` |
+| change a function you do not own | `advise`, `unadvise`, `advised-p` | `rattoon.init` |
+| load another file | `load-plugin`, `plugin-unload`, `*plugin-path*` | `rattoon.init` |
+| define a layout | `layout` (the class), `layout-frame-rects`, `layout-insertion`, `layout-display`, `layout-boundaries`, `define-layout`, `register-layout`, `layout-types`, `layout-documentation`, `make-layout` | `rattoon` |
+| build geometry for a layout | `inset-rect`, `split-rects`, `tile-sizes`, `cascade-rect`, `centred-window-rect`, `clamp-frame-rect`, `pair-frames-with-rects` | `rattoon` |
+| read the model | `workspaces`, `workspace-name`, `workspace-windows`, `workspace-frames`, `workspace-shown-windows`, `workspace-layout-setting`, `workspace-focused`, `focused-window`, `window-context`, `compositor-config-file` | `rattoon` |
+| drive the session | `focus-window`, `move-window`, `switch-workspace`, `move-window-to-workspace`, `set-layout`, `cycle-layout`, `adjust-master-ratio`, `cycle-extent`, `maximize-window`, `minimize-window`, `close-window`, `overview-toggle` | `rattoon` |
+| start a program | `spawn`, `spawn-command`, `program-found-p` | `rattoon.init` |
 
 **When it runs.**  Command-line flags choose what must exist before anything else -- the
 output, its size, the workspace count -- and the session is created first.  The file is then
@@ -589,7 +589,7 @@ viewport.  `wl_output.mode` is the device size, the layout size times the scale,
 `CONFIGURE-OUTPUT` option: an output carries a `cf:output-color-description` (sRGB by
 default), `cf:set-output-color-description` changes it live, and clients using
 `wp_color_manager_v1` can read it and declare their own surface encodings. The renderer
-tone-maps a differing surface description into the output's description; `coppice` does not
+tone-maps a differing surface description into the output's description; `rattoon` does not
 yet expose a setter for the HDR encodings, and the DRM backend does not yet program the
 connector's HDR metadata blob.
 
@@ -638,7 +638,7 @@ press does cannot disagree (D250).
 **`SET-ENVIRONMENT-VARIABLES` names the environment every program the session starts is
 given.**  It is a list of NAME VALUE pairs; a name is a string, each name appears once, and a
 value is any string (an alist of pairs is accepted too).  The variables are the *session's*, not the process's -- `spawn`, the lock launcher
-and everything they start (a bar's own children included) get them, and `coppice`'s own
+and everything they start (a bar's own children included) get them, and `rattoon`'s own
 environment is left alone.  It exists because a toolkit that would rather speak X11 has to
 be told otherwise, and a compositor with no Xwayland is a session where the wrong default
 means the program cannot run:
@@ -676,7 +676,7 @@ started by a login manager gets what the session manager arranged; one started f
 console gets the login environment and nothing more, and in particular no `SSH_AUTH_SOCK`,
 although the socket is published to the user manager at login by whichever agent runs there
 (`gcr-ssh-agent`, whose `gcr-prompter` dialog is the password box, or `ssh-agent` under a
-user unit).  `scripts/coppice.sh` therefore takes `SSH_AUTH_SOCK` back from
+user unit).  `scripts/rattoon.sh` therefore takes `SSH_AUTH_SOCK` back from
 `systemctl --user show-environment` when it has none, which is one command and no policy:
 a program in this session reaches the agent it is entitled to, and a git push from a window
 asks with a dialog instead of "no askpass program".  Nothing else is imported -- `PATH`,
@@ -688,7 +688,7 @@ the session tells the user manager and the D-Bus activation environment that
 `WAYLAND_DISPLAY` is its own name (and, when managed Xwayland is enabled, also
 `DISPLAY=:N`), because the services on the other side -- a portal, a passphrase prompter, any
 bus-activated program -- read *that* copy, not the session's.  The
-launcher cannot do it, since coppice chooses the socket name; a session that skips it
+launcher cannot do it, since rattoon chooses the socket name; a session that skips it
 leaves those services addressing the compositor it was nested in, or the one on the VT it
 was started from, which is how a dialog belonging to this session opens on the other one.
 Both directions are best effort: no user manager, no session bus or no agent is a session
@@ -973,13 +973,13 @@ acts on, and makes the screen that window is on the focused output (D225).
 hides it again.  Everything else in the image is still reachable from the
 REPL, which is the same call without the binding in front of it.
 
-**The default key map.**  `coppice/config/init.lisp` is the fallback configuration, so its
+**The default key map.**  `rattoon/config/init.lisp` is the fallback configuration, so its
 bindings are what a session has out of the box when no user file exists (D190, D191).  The
 built-in Alt map (Alt+Escape quits, Alt+j/k focus, Alt+1..9 show a group) stays underneath
 it, and a bind for the same key replaces the built-in one.
 
 The shipped file's modifier is a variable, not a literal: `PREFIX` below is `Super` when
-coppice has the machine's keyboard (a TTY session), and `Alt` when it runs nested inside a
+rattoon has the machine's keyboard (a TTY session), and `Alt` when it runs nested inside a
 compositor that already holds Super -- Umbriel or any other -- because that parent uses
 Super for its own bindings and never passes it down.  The file computes it once from the
 session it is being loaded into:
@@ -1143,34 +1143,34 @@ settings -- `(workspace-layout-setting group :column-width)`, which is where per
 state goes, because a region's layout object is shared by its groups.
 
 Here is a policy in full, the way a user writes one -- the shipped example plugin carries
-exactly this class in `coppice/config/plugins/example.lisp`, so it is a file to copy rather
+exactly this class in `rattoon/config/plugins/example.lisp`, so it is a file to copy rather
 than code to reconstruct:
 
 ```lisp
-;; ~/.config/coppice/plugins/centred.lisp, after (load-plugin "centred") or straight in
-;; init.lisp.  A file dropped there is read into COPPICE.PLUGIN/CENTRED.
-(defclass centred (coppice:layout) ())
+;; ~/.config/rattoon/plugins/centred.lisp, after (load-plugin "centred") or straight in
+;; init.lisp.  A file dropped there is read into RATTOON.PLUGIN/CENTRED.
+(defclass centred (rattoon:layout) ())
 
-(defmethod coppice:layout-frame-rects ((layout centred) group x y width height)
+(defmethod rattoon:layout-frame-rects ((layout centred) group x y width height)
   "The first frame two thirds of the region, the others sharing the strip below it."
   (multiple-value-bind (x y width height)
-      (coppice:inset-rect x y width height (coppice:layout-margin layout))
-    (let* ((frames (coppice:container-frames (coppice:workspace-frames group)))
+      (rattoon:inset-rect x y width height (rattoon:layout-margin layout))
+    (let* ((frames (rattoon:container-frames (rattoon:workspace-frames group)))
            (main (first frames))
            (rest (rest frames))
-           (gap (coppice:layout-gap layout))
+           (gap (rattoon:layout-gap layout))
            (main-height (if rest (max 1 (- height (floor height 3))) height))
            (strip-y (+ y main-height (if rest gap 0)))
            (strip-height (max 1 (- height main-height (if rest gap 0))))
-           (strip (when rest (coppice:tile-sizes width (length rest) gap))))
-      (coppice:pair-frames-with-rects
+           (strip (when rest (rattoon:tile-sizes width (length rest) gap))))
+      (rattoon:pair-frames-with-rects
        frames
        (append (when main (list (list x y width main-height)))
                (loop for column in strip
                      for offset = 0 then (+ offset column gap)
                      collect (list (+ x offset) strip-y column strip-height)))))))
 
-(coppice:define-layout :centred (options)
+(rattoon:define-layout :centred (options)
   "One big frame, the rest in a row under it."
   (make-instance 'centred
                  :name :centred
@@ -1185,7 +1185,7 @@ than code to reconstruct:
 ```
 
 `--check-config` evaluates the file against a throwaway compositor, so the
-`(coppice:define-layout :centred ...)` form registers the name before a setter below it
+`(rattoon:define-layout :centred ...)` form registers the name before a setter below it
 names it.  A layout that arrives from a plugin loaded at runtime is in the image by the
 time the setter that names it runs, because loading is evaluation and the order in the
 file is the order of the calls.
@@ -1435,7 +1435,7 @@ is kept directly above the frame's background and title on every motion, so a la
 cannot re-place the opaque chrome over the dragged picture (D255).
 
 ```
-./scripts/coppice.sh --check-config
+./scripts/rattoon.sh --check-config
 ```
 
 A reload resets all animation tables to the built-in instant defaults (master on,

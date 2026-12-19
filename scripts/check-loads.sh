@@ -11,7 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 exec sbcl --non-interactive --no-userinit --no-sysinit \
   "${sbcl_evals[@]}" \
   --eval '(dolist (name (list "cl-wayland-core" "cl-wayland-client" "cl-wayland-server"
-                              "cl-compositor-framework" "cl-tinywl" "coppice"))
+                              "cl-compositor-framework" "cl-tinywl" "rattoon"))
             (asdf:load-system name)
             (format t "loaded ~A~%" name))' \
   --eval '(let ((maps (uiop:read-file-string "/proc/self/maps")))
