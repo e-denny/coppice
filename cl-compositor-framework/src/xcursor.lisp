@@ -247,26 +247,39 @@ whose tip is the corner keeps the corner and a centred shape stays centred."
 
 $XCURSOR_PATH comes first when it is set -- it is the variable libXcursor honours, with
 one directory per colon-separated entry -- and then the places a person's icons are:
-$HOME/.icons, $XDG_DATA_HOME/icons, each entry of $XDG_DATA_DIRS/icons, and
-/usr/share/pixmaps.  Duplicates are dropped and a directory that does not exist is still
-listed: the caller only cares whether a file is under it."
+$HOME/.icons, $XDG_DATA_HOME/icons, $HOME/.local/share/icons, each entry of
+$XDG_DATA_DIRS/icons, and /usr/share/pixmaps.  Duplicates are dropped and a directory
+that does not exist is still listed: the caller only cares whether a file is under it.
+
+Every base is made a directory pathname before the relative part is merged, because
+MERGE-PATHNAMES reads a bare string like \"/usr/share\" as a *file name* and would
+join it to \"icons/\" as \"/usr/icons/share\" -- a path no theme lives under.  That
+bug hid /usr/share/icons and made SET-CURSOR fall back to the built-in tables."
   (let ((directories '()))
     (labels ((add (directory)
-               (let ((directory (and directory (namestring directory))))
-                 (when (and directory (plusp (length directory))
-                            (not (member directory directories :test #'string=)))
-                   (push directory directories)))))
+               (when directory
+                 (let* ((text (if (stringp directory) directory (namestring directory)))
+                        (directory (and (plusp (length text))
+                                        (namestring
+                                         (uiop:ensure-directory-pathname text)))))
+                   (when (and directory
+                              (not (member directory directories :test #'string=)))
+                     (push directory directories)))))
+             (under (base relative)
+               (when (and base (plusp (length base)))
+                 (merge-pathnames relative (uiop:ensure-directory-pathname base)))))
       (dolist (directory (uiop:split-string (or (uiop:getenv "XCURSOR_PATH") "")
                                             :separator ":"))
         (add directory))
-      (add (merge-pathnames ".icons/" (uiop:getenv "HOME")))
-      (dolist (base (list (uiop:getenv "XDG_DATA_HOME")
-                          (merge-pathnames ".local/share/" (uiop:getenv "HOME"))))
-        (add (and base (merge-pathnames "icons/" base))))
+      (let ((home (uiop:getenv "HOME"))
+            (data-home (uiop:getenv "XDG_DATA_HOME")))
+        (add (under home ".icons/"))
+        (add (under data-home "icons/"))
+        (add (under home ".local/share/icons/")))
       (dolist (base (uiop:split-string
                      (or (uiop:getenv "XDG_DATA_DIRS") "/usr/local/share:/usr/share")
                      :separator ":"))
-        (add (and (plusp (length base)) (merge-pathnames "icons/" base))))
+        (add (under base "icons/")))
       (add "/usr/share/pixmaps"))
     (nreverse directories)))
 

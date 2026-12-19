@@ -275,3 +275,67 @@ thing a theme reader has to accept."
       (let ((image (xc:xcursor-file-image path :size 48)))
         (ok (= 48 (xc:cursor-image-width image))
             "the picture filed at 48 is the one a 48-pixel request gets")))))
+
+(defun set-test-environment (name value)
+  "Set the environment variable NAME to VALUE, or remove it when VALUE is NIL."
+  (if value
+      (setf (uiop:getenv name) value)
+      #+sbcl (sb-posix:unsetenv name)
+      #-sbcl (setf (uiop:getenv name) "")))
+
+(defmacro with-test-environment ((&rest pairs) &body body)
+  "Run BODY with environment variables set from PAIRS, restoring them after."
+  (let ((previous (gensym "PREVIOUS")))
+    `(let ((,previous (list
+                       ,@(mapcar (lambda (pair)
+                                   `(cons ,(first pair)
+                                          (uiop:getenv ,(first pair))))
+                                 pairs))))
+       (unwind-protect
+            (progn
+              ,@(mapcar (lambda (pair)
+                          `(set-test-environment ,(first pair) ,(second pair)))
+                        pairs)
+              ,@body)
+         (dolist (entry ,previous)
+           (set-test-environment (car entry) (cdr entry)))))))
+
+(deftest theme-directories-join-onto-each-base
+  (with-test-environment (("XCURSOR_PATH" "/opt/xc:/more/xc")
+                          ("HOME" "/home/tester")
+                          ("XDG_DATA_HOME" "/data/tester")
+                          ("XDG_DATA_DIRS" "/usr/local/share:/usr/share"))
+    (ok (equal '("/opt/xc/" "/more/xc/" "/home/tester/.icons/"
+                 "/data/tester/icons/" "/home/tester/.local/share/icons/"
+                 "/usr/local/share/icons/" "/usr/share/icons/"
+                 "/usr/share/pixmaps/")
+               (xc:cursor-theme-directories))
+        "each relative part is appended to its base directory, not merged into its name")))
+
+(deftest a-theme-is-found-through-the-default-directories
+  (with-directory (directory)
+    (let* ((home (merge-pathnames "home/" directory))
+           (data (merge-pathnames "data/" directory))
+           (share (merge-pathnames "dirs/share/" directory)))
+      (ensure-directories-exist home)
+      (ensure-directories-exist data)
+      (ensure-directories-exist share)
+      (let ((under-home (merge-pathnames ".icons/HomeTheme/cursors/" home))
+            (under-data (merge-pathnames "icons/DataTheme/cursors/" data))
+            (under-share (merge-pathnames "icons/ShareTheme/cursors/" share)))
+        (ensure-directories-exist under-home)
+        (ensure-directories-exist under-data)
+        (ensure-directories-exist under-share)
+        (write-xcursor (merge-pathnames "hand2" under-home) (list (solid-image)))
+        (write-xcursor (merge-pathnames "left_ptr" under-data) (list (solid-image)))
+        (write-xcursor (merge-pathnames "left_ptr" under-share) (list (solid-image)))
+        (with-test-environment (("XCURSOR_PATH" nil)
+                                ("HOME" (namestring home))
+                                ("XDG_DATA_HOME" (namestring data))
+                                ("XDG_DATA_DIRS" (namestring share)))
+          (ok (probe-file (xc:cursor-theme-file "HomeTheme" "hand2"))
+              "$HOME/.icons is searched")
+          (ok (probe-file (xc:cursor-theme-file "DataTheme" "left_ptr"))
+              "$XDG_DATA_HOME/icons is searched")
+          (ok (probe-file (xc:cursor-theme-file "ShareTheme" "left_ptr"))
+              "$XDG_DATA_DIRS/icons is searched"))))))
