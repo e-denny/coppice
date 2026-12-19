@@ -429,7 +429,13 @@ until a lock screen hid the surface and the background was painted there again."
    ;; `failed' event instead of disconnecting a client that merely guessed wrong.
    (failed-p :initform nil :accessor dmabuf-buffer-failed-p)
    (in-use-p :initform nil :accessor dmabuf-buffer-in-use-p)
-   (released-p :initform t :accessor dmabuf-buffer-released-p))
+   (released-p :initform t :accessor dmabuf-buffer-released-p)
+   ;; How many surfaces show these pixels.  A client may destroy its wl_buffer
+   ;; resource while the surface still shows the picture; the planes and the
+   ;; renderer's import must stay alive until the last surface moves on.  FINISHED-P
+   ;; says the resources have really been released, so finish runs once.
+   (retained :initform 0 :type integer :accessor dmabuf-buffer-retained)
+   (finished-p :initform nil :accessor dmabuf-buffer-finished-p))
   (:documentation
    "A wl_buffer whose pixels are dma-buf planes rather than shared memory.
 
@@ -453,8 +459,7 @@ reused."))
 
 (defmethod buffer-drawable-p ((buffer dmabuf-buffer))
   (and buffer
-       (not (wayland.server:resource-destroyed-p buffer))
-       (not (dmabuf-buffer-failed-p buffer))
+       (wayland.server:buffer-usable-p buffer)
        (plusp (dmabuf-buffer-width buffer))
        (plusp (dmabuf-buffer-height buffer))
        (plusp (length (dmabuf-buffer-imports buffer)))))

@@ -620,16 +620,60 @@ Nothing imported those planes, so their descriptors are still ours to close."
   (close-plane-fds (mapcar #'cdr (buffer-params-planes params)))
   (setf (buffer-params-planes params) nil))
 
-(defun destroy-dmabuf-buffer (buffer)
-  "Release the renderer's imports, then close the descriptors BUFFER held.
+(defun finish-dmabuf-buffer (buffer)
+  "Finish destroying BUFFER once neither the client nor a surface needs it.
 
-The descriptors live as long as the wl_buffer, which is what makes the scanout path
-possible; the memory itself stays the client's for the wl_buffer's whole lifetime, as the
-protocol promises.  The imports go first: a cached EGL image over memory whose descriptor
-is gone is a dangling reference, not a leak."
-  (render:release-buffer-caches buffer)
-  (close-plane-fds (render:dmabuf-buffer-planes buffer))
-  (setf (render:dmabuf-buffer-planes buffer) nil))
+The wl_buffer resource may go while a surface still shows the pixels: a client is
+allowed to destroy a dma-buf buffer after attaching it, and the picture must stay on
+screen -- Xwayland destroys each window buffer once it has committed it.  So the
+resource's destroy is only a note, and the real work -- releasing the renderer's
+imports and closing the plane descriptors -- happens when RETAINED reaches zero.
+Idempotent, because the resource and the last surface can arrive in either order.
+Returns BUFFER."
+  (when (and (srv:resource-destroyed-p buffer)
+             (not (render:dmabuf-buffer-finished-p buffer))
+             (zerop (render:dmabuf-buffer-retained buffer)))
+    (setf (render:dmabuf-buffer-finished-p buffer) t)
+    ;; The imports go first: a cached EGL image over memory whose descriptor is gone
+    ;; is a dangling reference, not a leak.
+    (render:release-buffer-caches buffer)
+    (close-plane-fds (render:dmabuf-buffer-planes buffer))
+    (setf (render:dmabuf-buffer-planes buffer) nil))
+  buffer)
+
+(defun destroy-dmabuf-buffer (buffer)
+  "BUFFER's id is gone; finish it unless a surface still shows its pixels."
+  (let ((client (srv:resource-client buffer)))
+    (when client
+      (srv:log-message :debug "client ~D: dma-buf buffer ~D destroyed~:[~;, still shown~]"
+                       (srv:client-id client) (srv:resource-id buffer)
+                       (plusp (render:dmabuf-buffer-retained buffer)))))
+  (finish-dmabuf-buffer buffer))
+
+(defun retain-dmabuf-buffer (buffer)
+  "A surface is showing BUFFER: keep its planes and imports alive; returns BUFFER."
+  (incf (render:dmabuf-buffer-retained buffer))
+  buffer)
+
+(defun unretain-dmabuf-buffer (buffer)
+  "A surface stopped showing BUFFER: finish it if its id is already gone."
+  (when (plusp (render:dmabuf-buffer-retained buffer))
+    (decf (render:dmabuf-buffer-retained buffer)))
+  (finish-dmabuf-buffer buffer))
+
+(defun dmabuf-buffer-usable-p (buffer)
+  "A destroyed buffer is still readable while a surface retains it."
+  (and (not (render:dmabuf-buffer-finished-p buffer))
+       (not (render:dmabuf-buffer-failed-p buffer))))
+
+(defmethod srv:retain-buffer ((buffer render:dmabuf-buffer))
+  (retain-dmabuf-buffer buffer))
+
+(defmethod srv:unretain-buffer ((buffer render:dmabuf-buffer))
+  (unretain-dmabuf-buffer buffer))
+
+(defmethod srv:buffer-usable-p ((buffer render:dmabuf-buffer))
+  (dmabuf-buffer-usable-p buffer))
 
 (defmethod wl-buffer.destroy ((buffer render:dmabuf-buffer))
   (srv:destroy-resource buffer))

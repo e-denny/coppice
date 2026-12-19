@@ -89,6 +89,12 @@ offset % 4 == 0
   its release when the surface goes. The earlier idea of destroying a pool's buffers with the
   pool was wrong and was caught by the first real client: it destroyed the pool after creating
   its buffer and then attached a buffer we had already destroyed.
+- **A dma-buf buffer has the same retention rule** (D264): a client may destroy its
+  `wl_buffer` resource after attaching it while the surface still shows the pixels (Xwayland
+  does this for every window update), so `dmabuf-buffer` counts retained surfaces like
+  `shm-buffer`. The renderer's EGL imports and the plane descriptors stay alive until the
+  resource is destroyed and the last surface replaces the buffer or dies; `buffer-usable-p`
+  and `buffer-drawable-p` both answer from that retained state, never from the resource id.
 - `wl_buffer.release` is sent when the compositor is finished with the buffer for a frame.
   Release must never happen for a buffer that is still referenced by a queued frame, and must
   happen promptly or clients stall. Since phase 3 the release happens at **presentation**: the

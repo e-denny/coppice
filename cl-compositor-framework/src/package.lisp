@@ -152,6 +152,8 @@ a difference between two frames of one scene is a renderer's own bug.")
    #:dmabuf-buffer-imports
    #:dmabuf-buffer-in-use-p
    #:dmabuf-buffer-released-p
+   #:dmabuf-buffer-retained
+   #:dmabuf-buffer-finished-p
    #:dmabuf-plane
    #:make-dmabuf-plane
    #:dmabuf-plane-fd
