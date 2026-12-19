@@ -78,6 +78,7 @@
                              (:file "color-management")
                              (:file "tearing-control")
                              (:file "pointer-constraints")
+                             (:file "pointer-gestures")
                              (:file "syncobj")
                              (:file "viewporter")
                              (:file "subsurface")

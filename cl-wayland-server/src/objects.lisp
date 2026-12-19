@@ -861,10 +861,12 @@ two separately identified objects."))
    ;; inert when the pointer dies, so the pointer keeps the list.
    (cursor-shape-devices :initform nil :accessor pointer-cursor-shape-devices)
    ;; The zwp_locked_pointer_v1 and zwp_confined_pointer_v1 objects made for this
-   ;; pointer, and the zwp_relative_pointer_v1 objects that read its motion.  Both
-   ;; lists are walked when the pointer dies so the objects become inert.
+   ;; pointer, the zwp_relative_pointer_v1 objects that read its motion, and the
+   ;; gesture objects that follow its focus.  All three lists are walked when the
+   ;; pointer dies so the objects become inert.
    (constraints :initform nil :accessor pointer-constraints)
-   (relative-pointers :initform nil :accessor pointer-relative-pointers))
+   (relative-pointers :initform nil :accessor pointer-relative-pointers)
+   (gestures :initform nil :accessor pointer-gestures))
   (:documentation
    "wl_pointer: enter, leave, motion, button and axis for one client.
 
@@ -1861,3 +1863,50 @@ pointers themselves survive."))
 
 POINTER is NIL once the pointer dies, which makes the object inert: it receives
 no events and may still be destroyed."))
+
+;;; ---------------------------------------------------------------------------
+;;; Pointer gestures
+;;;
+;;; zwp_pointer_gestures_v1 and its swipe, pinch and hold objects.  The state
+;;; machine lives in POINTER-GESTURES.LISP; the pointer owns the gesture objects
+;;; because they follow its focus and die with it.
+;;; ---------------------------------------------------------------------------
+
+(defclass zwp-pointer-gestures-v1 (resource)
+  ((objects :initform nil :accessor zwp-pointer-gestures-v1-objects))
+  (:documentation
+   "zwp_pointer_gestures_v1: the global that makes swipe, pinch and hold objects.
+
+It remembers the objects it made so releasing it can unlink them; the gesture
+objects themselves survive, as the protocol requires."))
+
+(defclass pointer-gesture (resource)
+  ((manager :initarg :manager :initform nil
+            :accessor pointer-gesture-manager)
+   (pointer :initarg :pointer :initform nil
+            :accessor pointer-gesture-pointer)
+   ;; The serial of the begin event of the gesture in flight, or NIL between
+   ;; gestures.  The end event carries the begin's serial, so a client can pair the
+   ;; two, and a NIL slot is also what makes update or end without begin a no-op.
+   (begin-serial :initform nil :accessor pointer-gesture-begin-serial))
+  (:documentation
+   "The shared state of zwp_pointer_gesture_swipe_v1, zwp_pointer_gesture_pinch_v1
+and zwp_pointer_gesture_hold_v1.
+
+POINTER is NIL once the pointer dies, which makes the object inert: it receives
+no events and may still be destroyed."))
+
+(defclass zwp-pointer-gesture-swipe-v1 (pointer-gesture)
+  ()
+  (:documentation
+   "zwp_pointer_gesture_swipe_v1: multi-finger swipe begin, update and end."))
+
+(defclass zwp-pointer-gesture-pinch-v1 (pointer-gesture)
+  ()
+  (:documentation
+   "zwp_pointer_gesture_pinch_v1: two-finger pinch begin, update and end."))
+
+(defclass zwp-pointer-gesture-hold-v1 (pointer-gesture)
+  ()
+  (:documentation
+   "zwp_pointer_gesture_hold_v1: fingers held still, begin and end."))

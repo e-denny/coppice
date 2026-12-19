@@ -87,6 +87,82 @@ so the recording is reversed to recover arrival order."
        twice")
   (ok (null (li:event-kind 500)) "touch is not in this slice"))
 
+(deftest gesture-event-types-have-kinds
+  (ok (eq :gesture-swipe-begin (li:event-kind li:+event-gesture-swipe-begin+)))
+  (ok (eq :gesture-swipe-update (li:event-kind li:+event-gesture-swipe-update+)))
+  (ok (eq :gesture-swipe-end (li:event-kind li:+event-gesture-swipe-end+)))
+  (ok (eq :gesture-pinch-begin (li:event-kind li:+event-gesture-pinch-begin+)))
+  (ok (eq :gesture-pinch-update (li:event-kind li:+event-gesture-pinch-update+)))
+  (ok (eq :gesture-pinch-end (li:event-kind li:+event-gesture-pinch-end+)))
+  (ok (eq :gesture-hold-begin (li:event-kind li:+event-gesture-hold-begin+)))
+  (ok (eq :gesture-hold-end (li:event-kind li:+event-gesture-hold-end+)))
+  (ok (eq :swipe (li:gesture-of-event-kind :gesture-swipe-update)))
+  (ok (eq :pinch (li:gesture-of-event-kind :gesture-pinch-begin)))
+  (ok (eq :hold (li:gesture-of-event-kind :gesture-hold-end)))
+  (ok (null (li:gesture-of-event-kind :motion))))
+
+(deftest a-swipe-gesture-reaches-the-sink-in-three-phases
+  (with-driver (driver)
+    (li:apply-raw-event driver (raw :gesture-swipe-begin :time 100 :fingers 3))
+    (li:apply-raw-event driver (raw :gesture-swipe-update :time 110 :fingers 3
+                                    :dx 12.5d0 :dy -4d0))
+    (li:apply-raw-event driver (raw :gesture-swipe-end :time 120 :fingers 3 :cancelled t))
+    (ok (= 3 (li:input-driver-gesture-count driver)))
+    (let ((payloads (delivered :gesture)))
+      (ok (= 3 (length payloads)))
+      (ok (eq :swipe (getf (first payloads) :gesture)))
+      (ok (eq :begin (getf (first payloads) :phase)))
+      (ok (= 100 (getf (first payloads) :time)))
+      (ok (= 3 (getf (first payloads) :fingers)))
+      (ok (eq :update (getf (second payloads) :phase)))
+      (ok (= 12.5d0 (getf (second payloads) :dx)))
+      (ok (= -4d0 (getf (second payloads) :dy)))
+      (ok (eq :end (getf (third payloads) :phase)))
+      (ok (eq t (getf (third payloads) :cancelled))))))
+
+(deftest a-pinch-update-carries-scale-and-rotation
+  (with-driver (driver)
+    (li:apply-raw-event driver (raw :gesture-pinch-begin :time 50 :fingers 2))
+    (li:apply-raw-event driver (raw :gesture-pinch-update :time 60 :fingers 2
+                                    :dx 1.5d0 :dy 2.5d0
+                                    :scale 1.75d0 :rotation 30d0))
+    (li:apply-raw-event driver (raw :gesture-pinch-end :time 70 :fingers 2 :cancelled nil))
+    (let ((payloads (delivered :gesture)))
+      (ok (= 3 (length payloads)))
+      (ok (eq :pinch (getf (first payloads) :gesture)))
+      (ok (= 2 (getf (first payloads) :fingers)))
+      (let ((update (second payloads)))
+        (ok (eq :update (getf update :phase)))
+        (ok (= 1.5d0 (getf update :dx)))
+        (ok (= 2.5d0 (getf update :dy)))
+        (ok (= 1.75d0 (getf update :scale)))
+        (ok (= 30d0 (getf update :rotation))))
+      (ok (eq nil (getf (third payloads) :cancelled))))))
+
+(deftest a-hold-gesture-has-begin-and-end-only
+  (with-driver (driver)
+    (li:apply-raw-event driver (raw :gesture-hold-begin :time 10 :fingers 1))
+    (li:apply-raw-event driver (raw :gesture-hold-end :time 20 :fingers 1 :cancelled t))
+    (ok (= 2 (li:input-driver-gesture-count driver)))
+    (let ((payloads (delivered :gesture)))
+      (ok (= 2 (length payloads)))
+      (ok (eq :hold (getf (first payloads) :gesture)))
+      (ok (eq :begin (getf (first payloads) :phase)))
+      (ok (= 1 (getf (first payloads) :fingers)))
+      (ok (eq :end (getf (second payloads) :phase)))
+      (ok (eq t (getf (second payloads) :cancelled))))))
+
+(deftest every-gesture-call-resolves-in-the-library
+  (dolist (name '("libinput_event_get_gesture_event"
+                  "libinput_event_gesture_get_time"
+                  "libinput_event_gesture_get_finger_count"
+                  "libinput_event_gesture_get_cancelled"
+                  "libinput_event_gesture_get_dx"
+                  "libinput_event_gesture_get_dy"
+                  "libinput_event_gesture_get_scale"
+                  "libinput_event_gesture_get_angle_delta"))
+    (ok (cffi:foreign-symbol-pointer name) name)))
+
 (deftest states-and-buttons-get-names
   (ok (eq :pressed (li:key-state-keyword 1)))
   (ok (eq :released (li:key-state-keyword 0)))

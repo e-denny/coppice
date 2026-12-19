@@ -54,7 +54,8 @@ decomposition is the part worth copying.
 | `cf.types.syncobj` | `wlr_linux_drm_syncobj_v1` | 7 | `wp_linux_drm_syncobj_manager_v1` state machine in `cl-wayland-server/src/sync-drm.lisp`, DRM timeline calls in `cf.backend.drm` and the backend/advertise gate in `src/syncobj.lisp` (D261) |
 | `cf.types.pointer-constraints` | `wlr_pointer_constraints_v1` | 7 | `zwp_pointer_constraints_v1` state machine in `cl-wayland-server/src/pointer-constraints.lisp` (lock/confine activation over pointer focus, motion and commit); the framework's `src/headless.lisp` freezes the scene cursor under a lock and clamps it into a confine region (D266) |
 | `cf.types.relative-pointer` | `wlr_relative_pointer_v1` | 7 | `zwp_relative_pointer_manager_v1` state machine in `cl-wayland-server/src/relative-pointer.lisp`, `send-relative-motion` as the backend seam, and libinput's unaccelerated deltas in `src/libinput.lisp` (D267) |
-| `cf.types.tablet`, `.gestures`, `.ime` | same | 7 | |
+| `cf.types.gestures` | `wlr_pointer_gestures_v1` | 7 | `zwp_pointer_gestures_v1` state machine in `cl-wayland-server/src/pointer-gestures.lisp` (swipe, pinch and hold objects, focus cancellation, inert objects) with libinput's gesture decode and `cf:inject-pointer-gesture` in `src/libinput.lisp`/`src/headless.lisp` (D269) |
+| `cf.types.tablet`, `.ime` | same | 7 | |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
 | (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and rattoon supervises it on demand in `src/xwayland.lisp` (D262) |
 
@@ -808,6 +809,14 @@ focus stack, cursor shapes and touch are still ahead.*
 - **Injection** moves the pointer and marks the output dirty, because the frame changed even if
   no client did. That is why `cf:inject-pointer-motion` produces a new frame with no commit
   behind it.
+- **Touchpad gestures** (D269): libinput's swipe, pinch and hold events are decoded in
+  `src/libinput.lisp` (finger count, timestamp, swipe/pinch deltas, absolute pinch scale
+  and clockwise angle delta, end cancellation) and injected through
+  `cf:inject-pointer-gesture`. The seat delivers begin/update/end to the gesture objects
+  of the client whose wl_pointer has focus; a hold has only begin and end, an end shares
+  its begin's serial, and a focus change cancels any gesture in flight with end's
+  `cancelled` set. The gesture manager and objects live in
+  `cl-wayland-server/src/pointer-gestures.lisp` and are advertised at version 3.
 - **Pointer constraints and relative motion** (D266, D267): the constraint state machine
   lives in `cl-wayland-server/src/pointer-constraints.lisp`, and the seat evaluates a
   surface's constraint at the three moments its answer can change -- pointer focus, motion,
@@ -1106,6 +1115,21 @@ device's own motion (libinput's `get_dx`/`get_dy` and
 `get_dx_unaccelerated`/`get_dy_unaccelerated`, or the difference between injected absolute
 positions), unclipped.  A destroyed pointer or manager leaves the relative pointer inert or
 working respectively, as the protocol says.
+
+**pointer-gestures-v1** (D269): `cl-wayland-server/src/pointer-gestures.lisp` owns
+`zwp_pointer_gestures_v1` and the swipe, pinch and hold objects.  The manager is
+advertised at version 3, so the destructor `release` and the hold object exist; releasing
+the manager leaves its gesture objects working, destroying a pointer or gesture object
+leaves or stops the object as the protocol says.  `srv:send-pointer-gesture-begin`,
+`-update` and `-end` deliver events to the gesture objects of the pointer-focused client
+and return how many heard them; begin carries a fresh display serial and the focused
+surface, the end repeats the begin's serial, and an update or end without a begin is
+dropped.  A focus change on the seat cancels every gesture in flight with end
+`cancelled` set, and a second begin on an object still in a gesture sends a cancelled end
+first.  The framework decodes libinput's gesture event types 800-807 in
+`src/libinput.lisp`, including finger count, timestamp, swipe/pinch deltas, pinch
+absolute scale and angle delta, and end cancellation; `cf:inject-pointer-gesture` is the
+seam tests and a compositor use to inject the same events.
 
 **xdg-output, fractional-scale and viewporter**: one geometry slice.  `xdg-output`
 describes an output's logical rectangle and name; the state is kept on the `wl_output`

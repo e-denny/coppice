@@ -64,6 +64,7 @@
     wayland.test.color-management
     wayland.test.tearing-control
     wayland.test.pointer-constraints
+    wayland.test.pointer-gestures
     wayland.test.syncobj
     wayland.test.viewporter
     wayland.test.subsurface

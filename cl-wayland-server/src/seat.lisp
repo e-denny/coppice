@@ -326,7 +326,12 @@ the client that owns the new surface hear enter.  Returns the serial used."
       (when old
         (pointer-constraint-focus-changed seat old nil x y))
       (when surface
-        (pointer-constraint-focus-changed seat surface t x y)))
+        (pointer-constraint-focus-changed seat surface t x y))
+      ;; A gesture belongs to the surface it began on: when the pointer focus
+      ;; changes, any gesture still in flight is ended as cancelled so the client
+      ;; that heard begin is not left waiting for an end that never arrives.
+      (unless (eq old surface)
+        (pointer-gesture-focus-changed seat old surface)))
     serial))
 
 ;;; ---------------------------------------------------------------------------
@@ -699,10 +704,12 @@ is cleared."
         (pointer-surface pointer) nil
         (pointer-cursor-surface pointer) nil
         (pointer-cursor-shape pointer) nil)
-  ;; Constraints and relative pointers made for this pointer have nothing left
-  ;; to constrain or describe; they become inert but stay destroyable.
+  ;; Constraints, relative pointers and gesture objects made for this pointer
+  ;; have nothing left to constrain, describe or follow; they become inert but
+  ;; stay destroyable.
   (forget-pointer-pointer-constraints pointer)
-  (forget-pointer-relative-pointers pointer))
+  (forget-pointer-relative-pointers pointer)
+  (forget-pointer-pointer-gestures pointer))
 
 ;;; ---------------------------------------------------------------------------
 ;;; wl_keyboard

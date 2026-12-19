@@ -84,6 +84,16 @@
 (defconstant +event-pointer-scroll-wheel+ 404)
 (defconstant +event-pointer-scroll-finger+ 405)
 (defconstant +event-pointer-scroll-continuous+ 406)
+;; Touchpad gestures.  Swipe and pinch start at 800, hold follows at 806; libinput
+;; emits a gesture as begin, zero or more updates and an end.
+(defconstant +event-gesture-swipe-begin+ 800)
+(defconstant +event-gesture-swipe-update+ 801)
+(defconstant +event-gesture-swipe-end+ 802)
+(defconstant +event-gesture-pinch-begin+ 803)
+(defconstant +event-gesture-pinch-update+ 804)
+(defconstant +event-gesture-pinch-end+ 805)
+(defconstant +event-gesture-hold-begin+ 806)
+(defconstant +event-gesture-hold-end+ 807)
 
 (defconstant +cap-keyboard+ 0)
 (defconstant +cap-pointer+ 1)
@@ -258,6 +268,33 @@
 (cffi:defcfun ("libinput_event_pointer_get_scroll_value" %pointer-get-scroll-value) :double
   (event :pointer) (axis :int))
 
+;; gesture events.  dx/dy exist on swipe and pinch updates, scale and angle delta only
+;; on pinch updates, cancelled only on the three end events; calling the others on an
+;; event that does not have them is an application bug libinput warns about.
+(cffi:defcfun ("libinput_event_get_gesture_event" %get-gesture-event) :pointer
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_time" %gesture-get-time) :uint32
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_finger_count" %gesture-get-finger-count) :int
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_cancelled" %gesture-get-cancelled) :int
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_dx" %gesture-get-dx) :double
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_dy" %gesture-get-dy) :double
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_scale" %gesture-get-scale) :double
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_gesture_get_angle_delta" %gesture-get-angle-delta) :double
+  (event :pointer))
+
 ;; udev
 (cffi:defcfun ("udev_new" %udev-new) :pointer)
 (cffi:defcfun ("udev_unref" %udev-unref) :pointer (udev :pointer))
@@ -294,7 +331,15 @@
     ;; sent in addition.  Both would scroll twice as far as the finger moved.
     (404 . :scroll-wheel)
     (405 . :scroll-finger)
-    (406 . :scroll-continuous))
+    (406 . :scroll-continuous)
+    (800 . :gesture-swipe-begin)
+    (801 . :gesture-swipe-update)
+    (802 . :gesture-swipe-end)
+    (803 . :gesture-pinch-begin)
+    (804 . :gesture-pinch-update)
+    (805 . :gesture-pinch-end)
+    (806 . :gesture-hold-begin)
+    (807 . :gesture-hold-end))
   "libinput event type -> what this module does with it.
 
 Unlisted types are counted as ignored rather than reported as errors: a device may
@@ -322,6 +367,18 @@ send touch, gesture or switch events that this module does not decode yet.")
 (defun button-state-keyword (state)
   (if (= state +button-pressed+) :pressed :released))
 
+(defun gesture-of-event-kind (kind)
+  "The gesture keyword of a decoded gesture event KIND, or NIL for any other KIND.
+
+SWIPE and PINCH each have begin, update and end; HOLD has begin and end.  The phase
+is not part of this answer: the event kind already carries it, and the sink receives
+the pair as separate fields."
+  (case kind
+    ((:gesture-swipe-begin :gesture-swipe-update :gesture-swipe-end) :swipe)
+    ((:gesture-pinch-begin :gesture-pinch-update :gesture-pinch-end) :pinch)
+    ((:gesture-hold-begin :gesture-hold-end) :hold)
+    (t nil)))
+
 (defun axis-keyword (axis)
   "The keyword for a scroll AXIS number: 0 vertical, 1 horizontal (libinput's ABI)."
   (case axis
@@ -339,6 +396,13 @@ test can build these without a device, a descriptor or a library."
   (kind nil)
   (key 0 :type integer)
   (key-state nil)
+  ;; Gesture fields: the finger count and timestamp belong to every gesture event,
+  ;; the cancelled flag to the end events, scale and rotation to pinch updates.
+  (fingers 0 :type integer)
+  (time 0 :type integer)
+  (cancelled nil)
+  (scale 1d0 :type double-float)
+  (rotation 0d0 :type double-float)
   (dx 0d0 :type double-float)
   (dy 0d0 :type double-float)
   ;; The same motion before acceleration, which is what relative_motion's
@@ -426,6 +490,7 @@ teleports."
    (motions :initform 0 :accessor input-driver-motion-count)
    (buttons :initform 0 :accessor input-driver-button-count)
    (axes :initform 0 :accessor input-driver-axis-count)
+   (gestures :initform 0 :accessor input-driver-gesture-count)
    (ignored :initform 0 :accessor input-driver-ignored-count)
    (unknown-keys :initform 0 :accessor input-driver-unknown-key-count)
    (added :initform 0 :accessor input-driver-device-added-count)
@@ -839,6 +904,32 @@ kind only counts as ignored."
        (deliver driver :axis (list :axis (raw-event-axis raw)
                                    :value (raw-event-value raw)
                                    :source kind)))
+      ((:gesture-swipe-begin :gesture-pinch-begin :gesture-hold-begin)
+       (incf (input-driver-gesture-count driver))
+       (deliver driver :gesture
+                (list :gesture (gesture-of-event-kind kind)
+                      :phase :begin
+                      :time (raw-event-time raw)
+                      :fingers (raw-event-fingers raw))))
+      ((:gesture-swipe-update :gesture-pinch-update)
+       (incf (input-driver-gesture-count driver))
+       (let ((gesture (gesture-of-event-kind kind)))
+         (deliver driver :gesture
+                  (append (list :gesture gesture
+                                :phase :update
+                                :time (raw-event-time raw)
+                                :dx (raw-event-dx raw)
+                                :dy (raw-event-dy raw))
+                          (when (eq gesture :pinch)
+                            (list :scale (raw-event-scale raw)
+                                  :rotation (raw-event-rotation raw)))))))
+      ((:gesture-swipe-end :gesture-pinch-end :gesture-hold-end)
+       (incf (input-driver-gesture-count driver))
+       (deliver driver :gesture
+                (list :gesture (gesture-of-event-kind kind)
+                      :phase :end
+                      :time (raw-event-time raw)
+                      :cancelled (raw-event-cancelled raw))))
       (:device-added
        (incf (input-driver-device-added-count driver))
        (deliver driver :device-added (note-device driver (raw-event-device raw))))
@@ -903,6 +994,22 @@ not later: libinput owns the event until it is destroyed."
                       (if vertical-p
                           (%pointer-get-scroll-value event +axis-vertical+)
                           0d0))))))
+          ((:gesture-swipe-begin :gesture-swipe-update :gesture-swipe-end
+            :gesture-pinch-begin :gesture-pinch-update :gesture-pinch-end
+            :gesture-hold-begin :gesture-hold-end)
+           (let ((gesture (%get-gesture-event event)))
+             (setf (raw-event-time raw) (%gesture-get-time gesture)
+                   (raw-event-fingers raw) (%gesture-get-finger-count gesture))
+             (case kind
+               ((:gesture-swipe-update :gesture-pinch-update)
+                (setf (raw-event-dx raw) (%gesture-get-dx gesture)
+                      (raw-event-dy raw) (%gesture-get-dy gesture))
+                (when (eq kind :gesture-pinch-update)
+                  (setf (raw-event-scale raw) (%gesture-get-scale gesture)
+                        (raw-event-rotation raw) (%gesture-get-angle-delta gesture))))
+               ((:gesture-swipe-end :gesture-pinch-end :gesture-hold-end)
+                (setf (raw-event-cancelled raw)
+                      (plusp (%gesture-get-cancelled gesture)))))))
           ((:device-added :device-removed)
            (setf (raw-event-device raw) (device-info (%event-get-device event)))))
         raw))))
@@ -1144,11 +1251,12 @@ map is emptied at the end either way.  Returns true."
 (defun compositor-sink (compositor)
   "The sink that feeds COMPOSITOR's seat, which is what a backend's events are for.
 
-Returns a function of (kind payload) that answers :KEY, :MOTION, :BUTTON and :AXIS and
-ignores every other kind.  The four calls are the ones the nested backend and the test
-harnesses use (INJECT-KEY and friends), so a key from a real keyboard takes exactly
-the path a key from a test does: through the keybindings, the grabs and the switcher
-before the focused client."
+Returns a function of (kind payload) that answers :KEY, :MOTION, :BUTTON, :AXIS and
+:GESTURE and ignores every other kind.  The calls are the ones the nested backend and
+the test harnesses use (INJECT-KEY and friends), so a key from a real keyboard takes
+exactly the path a key from a test does: through the keybindings, the grabs and the
+switcher before the focused client, and a touchpad gesture takes the path a gesture
+from a test does, through the seat's gesture objects."
   (lambda (kind payload)
     (macrolet ((field (key) `(getf payload ,key)))
       (case kind
@@ -1161,6 +1269,14 @@ before the focused client."
         (:button (cf:inject-pointer-button compositor (field :button) (field :state)))
         (:axis (cf:inject-pointer-axis compositor (field :axis) (field :value)
                                     :source (field :source)))
+        (:gesture (cf:inject-pointer-gesture
+                   compositor (field :gesture) (field :phase)
+                   :time (field :time)
+                   :fingers (or (field :fingers) 3)
+                   :dx (or (field :dx) 0d0) :dy (or (field :dy) 0d0)
+                   :scale (or (field :scale) 1d0)
+                   :rotation (or (field :rotation) 0d0)
+                   :cancelled (field :cancelled)))
         (t nil)))))
 
 (defun start-input (compositor &key (seat-name "seat0") (udev t) session sink)

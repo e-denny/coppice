@@ -1137,7 +1137,8 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `linux-dmabuf` | 5 | with GL renderer |
 | `linux-drm-syncobj-v1` | 7 | v1 landed (D261), explicit sync over DRM timeline syncobjs; advertise gate on dmabuf + timeline capability, CPU acquire wait and release signal |
 | `pointer-constraints`, `relative-pointer` | 7 | v1 landed (D266, D267), lock/confine state machine in `cl-wayland-server/src/pointer-constraints.lisp`, framework cursor freeze/clamp; relative motion with accelerated and unaccelerated deltas |
-| `tablet`, `pointer-gestures` | 7 | |
+| `pointer-gestures` | 7 | v3 landed (D269), swipe/pinch/hold state machine in `cl-wayland-server/src/pointer-gestures.lisp`, focus-gated delivery with cancellation, libinput gesture decode and `inject-pointer-gesture` seam |
+| `tablet` | 7 | |
 | `text-input`, `input-method` | 7 | IME |
 | `tearing-control` | 7 | v1 landed (D260), per-surface vsync/async hint; async flips and VRR `VRR_ENABLED` programming in `cf.backend.drm`/`vt`, `configure-output :adaptive-sync` |
 | `wp-color-management` | 7 | v3 landed (D259), parametric + Windows presets, output metadata and tone mapping; DRM HDR blob signalling open |
@@ -1184,7 +1185,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | blur, shadows, rounded corners, animations | frame radius | 6 / 7 | rounded frame corners D163; blur, shadows and animations in 7 |
 | GLSL effect presets | no | 7 | requires GL renderer + shader loading |
 | HDR, VRR, tearing, direct scanout, explicit sync | no | 7 | |
-| keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4, gestures/tablets 7 |
+| keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4; pointer gestures forwarded through `pointer-gestures-v1` (D269); tablets 7 |
 | input methods | no | 7 | |
 | pointer lock/confinement | yes | 7 | `pointer-constraints-v1` + `relative-pointer-v1` (D266, D267) |
 | Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rattoon owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |

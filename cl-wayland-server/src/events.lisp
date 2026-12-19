@@ -679,3 +679,46 @@ reaching the wire."
     ((object zwp-relative-pointer-v1) utime-hi utime-lo dx dy dx-unaccel dy-unaccel)
   (send-event object +zwp-relative-pointer-v1-relative-motion+
               utime-hi utime-lo dx dy dx-unaccel dy-unaccel))
+
+;;; ---------------------------------------------------------------------------
+;;; Pointer gestures
+;;;
+;;; The swipe, pinch and hold events.  POINTER-GESTURES.LISP calls these; SEND-EVENT
+;;; owns the dispatch and version gating.
+;;; ---------------------------------------------------------------------------
+
+(defmethod zwp-pointer-gesture-swipe-v1.begin
+    ((object zwp-pointer-gesture-swipe-v1) serial time surface fingers)
+  (send-event object +zwp-pointer-gesture-swipe-v1-begin+
+              serial time surface fingers))
+
+(defmethod zwp-pointer-gesture-swipe-v1.update
+    ((object zwp-pointer-gesture-swipe-v1) time dx dy)
+  (send-event object +zwp-pointer-gesture-swipe-v1-update+ time dx dy))
+
+(defmethod zwp-pointer-gesture-swipe-v1.end
+    ((object zwp-pointer-gesture-swipe-v1) serial time cancelled)
+  (send-event object +zwp-pointer-gesture-swipe-v1-end+ serial time cancelled))
+
+(defmethod zwp-pointer-gesture-pinch-v1.begin
+    ((object zwp-pointer-gesture-pinch-v1) serial time surface fingers)
+  (send-event object +zwp-pointer-gesture-pinch-v1-begin+
+              serial time surface fingers))
+
+(defmethod zwp-pointer-gesture-pinch-v1.update
+    ((object zwp-pointer-gesture-pinch-v1) time dx dy scale rotation)
+  (send-event object +zwp-pointer-gesture-pinch-v1-update+
+              time dx dy scale rotation))
+
+(defmethod zwp-pointer-gesture-pinch-v1.end
+    ((object zwp-pointer-gesture-pinch-v1) serial time cancelled)
+  (send-event object +zwp-pointer-gesture-pinch-v1-end+ serial time cancelled))
+
+(defmethod zwp-pointer-gesture-hold-v1.begin
+    ((object zwp-pointer-gesture-hold-v1) serial time surface fingers)
+  (send-event object +zwp-pointer-gesture-hold-v1-begin+
+              serial time surface fingers))
+
+(defmethod zwp-pointer-gesture-hold-v1.end
+    ((object zwp-pointer-gesture-hold-v1) serial time cancelled)
+  (send-event object +zwp-pointer-gesture-hold-v1-end+ serial time cancelled))

@@ -1023,7 +1023,18 @@ Session
       position hint on unlock, and the deltas are whatever the backend reports.
       `wayland.test.pointer-constraints` (34 tests) pins the state machine and the
       framework pointer path.
-- [ ] input methods (`text-input`, `input-method`), tablet, gestures
+- [x] pointer gestures (`pointer-gestures-unstable-v1`) (D269).
+      `zwp_pointer_gestures_v1` version 3 with swipe, pinch and hold objects: drawing a
+      gesture object for one's wl_pointer, focus-gated begin/update/end delivery, a
+      serial shared by a gesture's begin and end, focus-change cancellation with
+      `cancelled`, and inert-or-working lifetime on destroying the object, pointer or
+      manager.  libinput's gesture events (swipe, pinch, hold) are decoded in
+      `cf.backend.libinput` with dx/dy, absolute pinch scale, clockwise rotation and
+      end cancellation; `cf:inject-pointer-gesture` is the framework seam carrying the
+      same events from tests or a nested backend.  No rattoon gesture bindings or
+      compositor policy over gestures yet.  `wayland.test.pointer-gestures` (16 tests)
+      and five libinput tests pin the state machine and decode.
+- [ ] input methods (`text-input`, `input-method`), tablet
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
 - [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)
 - [ ] sandboxed client sockets, per-client logging, crash reporting

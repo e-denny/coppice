@@ -1439,6 +1439,7 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:input-driver-motion-count
    #:input-driver-button-count
    #:input-driver-axis-count
+   #:input-driver-gesture-count
    #:input-driver-ignored-count
    #:input-driver-unknown-key-count
    #:input-driver-device-added-count
@@ -1476,6 +1477,11 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:raw-event-key-state
    #:raw-event-dx
    #:raw-event-dy
+   #:raw-event-fingers
+   #:raw-event-time
+   #:raw-event-cancelled
+   #:raw-event-scale
+   #:raw-event-rotation
    #:raw-event-absolute-x
    #:raw-event-absolute-y
    #:raw-event-button
@@ -1487,6 +1493,7 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:button-name
    #:key-state-keyword
    #:button-state-keyword
+   #:gesture-of-event-kind
    #:axis-keyword
    #:clamp-coordinate
    #:accumulate-pointer
@@ -1507,6 +1514,14 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:+event-pointer-scroll-wheel+
    #:+event-pointer-scroll-finger+
    #:+event-pointer-scroll-continuous+
+   #:+event-gesture-swipe-begin+
+   #:+event-gesture-swipe-update+
+   #:+event-gesture-swipe-end+
+   #:+event-gesture-pinch-begin+
+   #:+event-gesture-pinch-update+
+   #:+event-gesture-pinch-end+
+   #:+event-gesture-hold-begin+
+   #:+event-gesture-hold-end+
    #:+cap-keyboard+
    #:+cap-pointer+
    #:+cap-touch+
@@ -1864,6 +1879,7 @@ the INJECT-* calls stand in for an input device.")
    #:inject-pointer-leave
    #:inject-pointer-button
    #:inject-pointer-axis
+   #:inject-pointer-gesture
    #:compositor-target
    #:compositor-frame-count
    #:compositor-frame-preparer
@@ -2320,6 +2336,7 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:inject-pointer-leave
                 #:inject-pointer-button
                 #:inject-pointer-axis
+                #:inject-pointer-gesture
                 #:compositor-frame-count
                 #:compositor-output-power
                 #:call-output-power
@@ -2616,6 +2633,7 @@ defines it.")
    #:inject-pointer-leave
    #:inject-pointer-button
    #:inject-pointer-axis
+   #:inject-pointer-gesture
    #:start-input
    #:stop-input
    #:suspend-input

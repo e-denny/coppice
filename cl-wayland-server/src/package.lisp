@@ -604,6 +604,32 @@ transitions and error replies the protocol requires.")
                 #:+zwp-locked-pointer-v1-unlocked+
                 #:+zwp-confined-pointer-v1-confined+
                 #:+zwp-confined-pointer-v1-unconfined+)
+  ;; Pointer gestures: the manager, the swipe/pinch/hold objects and their events.
+  ;; The state machine lives in POINTER-GESTURES.LISP.
+  (:import-from #:pointer-gestures-unstable-v1
+                #:zwp-pointer-gestures-v1.get-swipe-gesture
+                #:zwp-pointer-gestures-v1.get-pinch-gesture
+                #:zwp-pointer-gestures-v1.get-hold-gesture
+                #:zwp-pointer-gestures-v1.release
+                #:zwp-pointer-gesture-swipe-v1.destroy
+                #:zwp-pointer-gesture-swipe-v1.begin
+                #:zwp-pointer-gesture-swipe-v1.update
+                #:zwp-pointer-gesture-swipe-v1.end
+                #:zwp-pointer-gesture-pinch-v1.destroy
+                #:zwp-pointer-gesture-pinch-v1.begin
+                #:zwp-pointer-gesture-pinch-v1.update
+                #:zwp-pointer-gesture-pinch-v1.end
+                #:zwp-pointer-gesture-hold-v1.destroy
+                #:zwp-pointer-gesture-hold-v1.begin
+                #:zwp-pointer-gesture-hold-v1.end
+                #:+zwp-pointer-gesture-swipe-v1-begin+
+                #:+zwp-pointer-gesture-swipe-v1-update+
+                #:+zwp-pointer-gesture-swipe-v1-end+
+                #:+zwp-pointer-gesture-pinch-v1-begin+
+                #:+zwp-pointer-gesture-pinch-v1-update+
+                #:+zwp-pointer-gesture-pinch-v1-end+
+                #:+zwp-pointer-gesture-hold-v1-begin+
+                #:+zwp-pointer-gesture-hold-v1-end+)
   ;; Relative pointer: deltas for a wl_pointer's client, sharing its focus.  The
   ;; state machine lives in RELATIVE-POINTER.LISP.
   (:import-from #:relative-pointer-unstable-v1
@@ -1716,6 +1742,25 @@ transitions and error replies the protocol requires.")
    #:relative-pointer-time
    #:forget-pointer-relative-pointers
    #:+relative-pointer-version+
+   ;; Pointer gestures: the manager, the swipe/pinch/hold objects and the seat's
+   ;; gesture events.
+   #:zwp-pointer-gestures-v1
+   #:pointer-gesture
+   #:zwp-pointer-gesture-swipe-v1
+   #:zwp-pointer-gesture-pinch-v1
+   #:zwp-pointer-gesture-hold-v1
+   #:zwp-pointer-gestures-v1-objects
+   #:pointer-gesture-manager
+   #:pointer-gesture-pointer
+   #:pointer-gesture-begin-serial
+   #:pointer-gestures
+   #:add-pointer-gestures-global
+   #:send-pointer-gesture-begin
+   #:send-pointer-gesture-update
+   #:send-pointer-gesture-end
+   #:pointer-gesture-focus-changed
+   #:forget-pointer-pointer-gestures
+   #:+pointer-gestures-version+
    ;; Globals: what the compositor offers, and the bind that hands it out.
    #:global
    #:global-name

@@ -1026,6 +1026,9 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; pointer's focus and carries the device's own deltas (D266, D267).
     (srv:add-pointer-constraints-global display)
     (srv:add-relative-pointer-manager-global display)
+    ;; Pointer gestures: semantic touchpad swipe, pinch and hold events reach the
+    ;; client whose pointer has focus, through the gesture objects it made for it.
+    (srv:add-pointer-gestures-global display)
     ;; Named cursor shapes: a client names a CSS cursor and this compositor draws its
     ;; own picture for it.  The state machine is the server's; the art is
     ;; CURSOR-SHAPE.LISP.
@@ -2857,6 +2860,48 @@ window would be acting on pixels the lock is hiding."
               (grab:grab-button grab (or (cdr (assoc button +pointer-buttons+)) button)
                                 state)
               (on-pointer-button compositor button state))))))
+
+(defun inject-pointer-gesture (compositor gesture phase
+                               &key (fingers 3) time (dx 0) (dy 0)
+                                 (scale 1) (rotation 0) cancelled)
+  "Inject one touchpad gesture event: GESTURE in PHASE, as a device would report it.
+
+GESTURE is :SWIPE, :PINCH or :HOLD and PHASE is :BEGIN, :UPDATE or :END.  A hold
+has no update step.  FINGERS is the gesture's finger count, TIME the millisecond
+timestamp (SEAT-TIME when NIL), DX and DY the surface-local deltas, and SCALE and
+ROTATION the absolute pinch scale and clockwise degrees of a pinch update.
+CANCELLED marks an end that the compositor cancelled rather than the fingers
+lifting.  The seat delivers the event to the gesture objects of the client whose
+pointer has focus, and returns how many objects heard it; with no pointer focus,
+or no matching object, nothing is sent and 0 is returned.  A begin on an object
+that is still in a gesture sends a cancelled end first, and a focus change cancels
+every gesture in flight."
+  (note-input-activity compositor)
+  (let ((seat (compositor-seat compositor)))
+    (ecase gesture
+      (:swipe
+       (ecase phase
+         (:begin (srv:send-pointer-gesture-begin seat :swipe
+                                                :fingers fingers :time time))
+         (:update (srv:send-pointer-gesture-update seat :swipe
+                                                   :time time :dx dx :dy dy))
+         (:end (srv:send-pointer-gesture-end seat :swipe
+                                             :time time :cancelled cancelled))))
+      (:pinch
+       (ecase phase
+         (:begin (srv:send-pointer-gesture-begin seat :pinch
+                                                :fingers fingers :time time))
+         (:update (srv:send-pointer-gesture-update seat :pinch
+                                                   :time time :dx dx :dy dy
+                                                   :scale scale :rotation rotation))
+         (:end (srv:send-pointer-gesture-end seat :pinch
+                                             :time time :cancelled cancelled))))
+      (:hold
+       (ecase phase
+         (:begin (srv:send-pointer-gesture-begin seat :hold
+                                                :fingers fingers :time time))
+         (:end (srv:send-pointer-gesture-end seat :hold
+                                             :time time :cancelled cancelled)))))))
 
 (defun inject-pointer-axis (compositor axis value &key (source :continuous))
   "Inject a scroll of AXIS by VALUE, as a device would report it.

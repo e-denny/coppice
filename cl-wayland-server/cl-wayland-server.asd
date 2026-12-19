@@ -46,6 +46,7 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                ;; whose focus and motion paths call in to them.
                (:file "src/pointer-constraints")
                (:file "src/relative-pointer")
+               (:file "src/pointer-gestures")
                (:file "src/seat")
                (:file "src/primary-selection")
                (:file "src/events")
