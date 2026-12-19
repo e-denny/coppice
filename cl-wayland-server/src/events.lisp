@@ -801,3 +801,179 @@ reaching the wire."
 (defmethod zwp-input-method-context-v1.preferred-language
     ((object zwp-input-method-context-v1) language)
   (send-event object +zwp-input-method-context-v1-preferred-language+ language))
+
+
+;;; ---------------------------------------------------------------------------
+;;; Tablets
+;;;
+;;; The tablet-v2 events.  TABLET.LISP calls these; SEND-EVENT owns the dispatch
+;;; and version gating, so bustype and dial are skipped for a version-1 client.
+;;; ---------------------------------------------------------------------------
+
+(defmethod zwp-tablet-seat-v2.tablet-added ((object zwp-tablet-seat-v2) id)
+  (send-event object +zwp-tablet-seat-v2-tablet-added+ id))
+
+(defmethod zwp-tablet-seat-v2.tool-added ((object zwp-tablet-seat-v2) id)
+  (send-event object +zwp-tablet-seat-v2-tool-added+ id))
+
+(defmethod zwp-tablet-seat-v2.pad-added ((object zwp-tablet-seat-v2) id)
+  (send-event object +zwp-tablet-seat-v2-pad-added+ id))
+
+(defmethod zwp-tablet-v2.name ((object zwp-tablet-v2) name)
+  (send-event object +zwp-tablet-v2-name+ name))
+
+(defmethod zwp-tablet-v2.id ((object zwp-tablet-v2) vid pid)
+  (send-event object +zwp-tablet-v2-id+ vid pid))
+
+(defmethod zwp-tablet-v2.path ((object zwp-tablet-v2) path)
+  (send-event object +zwp-tablet-v2-path+ path))
+
+(defmethod zwp-tablet-v2.done ((object zwp-tablet-v2))
+  (send-event object +zwp-tablet-v2-done+))
+
+(defmethod zwp-tablet-v2.removed ((object zwp-tablet-v2))
+  (send-event object +zwp-tablet-v2-removed+))
+
+(defmethod zwp-tablet-v2.bustype ((object zwp-tablet-v2) bustype)
+  (send-event object +zwp-tablet-v2-bustype+ bustype))
+
+(defmethod zwp-tablet-tool-v2.type ((object zwp-tablet-tool-v2) tool-type)
+  (send-event object +zwp-tablet-tool-v2-type+ tool-type))
+
+(defmethod zwp-tablet-tool-v2.hardware-serial
+    ((object zwp-tablet-tool-v2) hi lo)
+  (send-event object +zwp-tablet-tool-v2-hardware-serial+ hi lo))
+
+(defmethod zwp-tablet-tool-v2.hardware-id-wacom
+    ((object zwp-tablet-tool-v2) hi lo)
+  (send-event object +zwp-tablet-tool-v2-hardware-id-wacom+ hi lo))
+
+(defmethod zwp-tablet-tool-v2.capability ((object zwp-tablet-tool-v2) capability)
+  (send-event object +zwp-tablet-tool-v2-capability+ capability))
+
+(defmethod zwp-tablet-tool-v2.done ((object zwp-tablet-tool-v2))
+  (send-event object +zwp-tablet-tool-v2-done+))
+
+(defmethod zwp-tablet-tool-v2.removed ((object zwp-tablet-tool-v2))
+  (send-event object +zwp-tablet-tool-v2-removed+))
+
+(defmethod zwp-tablet-tool-v2.proximity-in
+    ((object zwp-tablet-tool-v2) serial tablet surface)
+  (send-event object +zwp-tablet-tool-v2-proximity-in+ serial tablet surface))
+
+(defmethod zwp-tablet-tool-v2.proximity-out ((object zwp-tablet-tool-v2))
+  (send-event object +zwp-tablet-tool-v2-proximity-out+))
+
+(defmethod zwp-tablet-tool-v2.down ((object zwp-tablet-tool-v2) serial)
+  (send-event object +zwp-tablet-tool-v2-down+ serial))
+
+(defmethod zwp-tablet-tool-v2.up ((object zwp-tablet-tool-v2))
+  (send-event object +zwp-tablet-tool-v2-up+))
+
+(defmethod zwp-tablet-tool-v2.motion ((object zwp-tablet-tool-v2) x y)
+  (send-event object +zwp-tablet-tool-v2-motion+ x y))
+
+(defmethod zwp-tablet-tool-v2.pressure ((object zwp-tablet-tool-v2) pressure)
+  (send-event object +zwp-tablet-tool-v2-pressure+ pressure))
+
+(defmethod zwp-tablet-tool-v2.distance ((object zwp-tablet-tool-v2) distance)
+  (send-event object +zwp-tablet-tool-v2-distance+ distance))
+
+(defmethod zwp-tablet-tool-v2.tilt ((object zwp-tablet-tool-v2) x y)
+  (send-event object +zwp-tablet-tool-v2-tilt+ x y))
+
+(defmethod zwp-tablet-tool-v2.rotation ((object zwp-tablet-tool-v2) degrees)
+  (send-event object +zwp-tablet-tool-v2-rotation+ degrees))
+
+(defmethod zwp-tablet-tool-v2.slider ((object zwp-tablet-tool-v2) position)
+  (send-event object +zwp-tablet-tool-v2-slider+ position))
+
+(defmethod zwp-tablet-tool-v2.wheel ((object zwp-tablet-tool-v2) degrees clicks)
+  (send-event object +zwp-tablet-tool-v2-wheel+ degrees clicks))
+
+(defmethod zwp-tablet-tool-v2.button
+    ((object zwp-tablet-tool-v2) serial button state)
+  (send-event object +zwp-tablet-tool-v2-button+ serial button state))
+
+(defmethod zwp-tablet-tool-v2.frame ((object zwp-tablet-tool-v2) time)
+  (send-event object +zwp-tablet-tool-v2-frame+ time))
+
+(defmethod zwp-tablet-pad-v2.group ((object zwp-tablet-pad-v2) pad-group)
+  (send-event object +zwp-tablet-pad-v2-group+ pad-group))
+
+(defmethod zwp-tablet-pad-v2.path ((object zwp-tablet-pad-v2) path)
+  (send-event object +zwp-tablet-pad-v2-path+ path))
+
+(defmethod zwp-tablet-pad-v2.buttons ((object zwp-tablet-pad-v2) buttons)
+  (send-event object +zwp-tablet-pad-v2-buttons+ buttons))
+
+(defmethod zwp-tablet-pad-v2.done ((object zwp-tablet-pad-v2))
+  (send-event object +zwp-tablet-pad-v2-done+))
+
+(defmethod zwp-tablet-pad-v2.button
+    ((object zwp-tablet-pad-v2) time button state)
+  (send-event object +zwp-tablet-pad-v2-button+ time button state))
+
+(defmethod zwp-tablet-pad-v2.enter
+    ((object zwp-tablet-pad-v2) serial tablet surface)
+  (send-event object +zwp-tablet-pad-v2-enter+ serial tablet surface))
+
+(defmethod zwp-tablet-pad-v2.leave
+    ((object zwp-tablet-pad-v2) serial surface)
+  (send-event object +zwp-tablet-pad-v2-leave+ serial surface))
+
+(defmethod zwp-tablet-pad-v2.removed ((object zwp-tablet-pad-v2))
+  (send-event object +zwp-tablet-pad-v2-removed+))
+
+(defmethod zwp-tablet-pad-group-v2.buttons ((object zwp-tablet-pad-group-v2) buttons)
+  (send-event object +zwp-tablet-pad-group-v2-buttons+ buttons))
+
+(defmethod zwp-tablet-pad-group-v2.ring ((object zwp-tablet-pad-group-v2) ring)
+  (send-event object +zwp-tablet-pad-group-v2-ring+ ring))
+
+(defmethod zwp-tablet-pad-group-v2.strip ((object zwp-tablet-pad-group-v2) strip)
+  (send-event object +zwp-tablet-pad-group-v2-strip+ strip))
+
+(defmethod zwp-tablet-pad-group-v2.modes ((object zwp-tablet-pad-group-v2) modes)
+  (send-event object +zwp-tablet-pad-group-v2-modes+ modes))
+
+(defmethod zwp-tablet-pad-group-v2.done ((object zwp-tablet-pad-group-v2))
+  (send-event object +zwp-tablet-pad-group-v2-done+))
+
+(defmethod zwp-tablet-pad-group-v2.mode-switch
+    ((object zwp-tablet-pad-group-v2) time serial mode)
+  (send-event object +zwp-tablet-pad-group-v2-mode-switch+ time serial mode))
+
+(defmethod zwp-tablet-pad-group-v2.dial ((object zwp-tablet-pad-group-v2) dial)
+  (send-event object +zwp-tablet-pad-group-v2-dial+ dial))
+
+(defmethod zwp-tablet-pad-ring-v2.source ((object zwp-tablet-pad-ring-v2) source)
+  (send-event object +zwp-tablet-pad-ring-v2-source+ source))
+
+(defmethod zwp-tablet-pad-ring-v2.angle ((object zwp-tablet-pad-ring-v2) degrees)
+  (send-event object +zwp-tablet-pad-ring-v2-angle+ degrees))
+
+(defmethod zwp-tablet-pad-ring-v2.stop ((object zwp-tablet-pad-ring-v2))
+  (send-event object +zwp-tablet-pad-ring-v2-stop+))
+
+(defmethod zwp-tablet-pad-ring-v2.frame ((object zwp-tablet-pad-ring-v2) time)
+  (send-event object +zwp-tablet-pad-ring-v2-frame+ time))
+
+(defmethod zwp-tablet-pad-strip-v2.source ((object zwp-tablet-pad-strip-v2) source)
+  (send-event object +zwp-tablet-pad-strip-v2-source+ source))
+
+(defmethod zwp-tablet-pad-strip-v2.position
+    ((object zwp-tablet-pad-strip-v2) position)
+  (send-event object +zwp-tablet-pad-strip-v2-position+ position))
+
+(defmethod zwp-tablet-pad-strip-v2.stop ((object zwp-tablet-pad-strip-v2))
+  (send-event object +zwp-tablet-pad-strip-v2-stop+))
+
+(defmethod zwp-tablet-pad-strip-v2.frame ((object zwp-tablet-pad-strip-v2) time)
+  (send-event object +zwp-tablet-pad-strip-v2-frame+ time))
+
+(defmethod zwp-tablet-pad-dial-v2.delta ((object zwp-tablet-pad-dial-v2) value120)
+  (send-event object +zwp-tablet-pad-dial-v2-delta+ value120))
+
+(defmethod zwp-tablet-pad-dial-v2.frame ((object zwp-tablet-pad-dial-v2) time)
+  (send-event object +zwp-tablet-pad-dial-v2-frame+ time))

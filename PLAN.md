@@ -982,7 +982,7 @@ gone; the control surface is exported functions plus a small eval channel.
   flags are zero until a backend can report them.
   *Landed (D169):* `cursor-shape-v1` at version 2 -- a per-pointer device, the latest-enter
   and focus gates, version-gated CSS shape names, and framework-drawn pictures for them;
-  the tablet-tool half is refused because no tablet protocol exists.
+  the tablet-tool half was refused until D271 added tablet-v2 and the proximity-serial gate.
   *Landed (D170):* `xdg-output` v3, `fractional-scale` v1 and `viewporter` v1 -- logical
   output rectangles with resize updates, preferred scale in 120ths, and double-buffered
   crop/scale with its commit-time errors; output globals can be announced and withdrawn,
@@ -1138,7 +1138,7 @@ Versions are the ones shipped by `wayland.xml` and `wayland-protocols` on this m
 | `linux-drm-syncobj-v1` | 7 | v1 landed (D261), explicit sync over DRM timeline syncobjs; advertise gate on dmabuf + timeline capability, CPU acquire wait and release signal |
 | `pointer-constraints`, `relative-pointer` | 7 | v1 landed (D266, D267), lock/confine state machine in `cl-wayland-server/src/pointer-constraints.lisp`, framework cursor freeze/clamp; relative motion with accelerated and unaccelerated deltas |
 | `pointer-gestures` | 7 | v3 landed (D269), swipe/pinch/hold state machine in `cl-wayland-server/src/pointer-gestures.lisp`, focus-gated delivery with cancellation, libinput gesture decode and `inject-pointer-gesture` seam |
-| `tablet` | 7 | |
+| `tablet` | 7 | v2 landed (D271), state machines in `cl-wayland-server/src/tablet.lisp`, framework `cf:inject-tablet-*`/`handle-tablet-input` and libinput tool/pad decode; cursor shapes for tools and corrected libinput caps; no real tablet hardware or coordinate hit-test policy yet |
 | `text-input`, `input-method` | 7 | v3 text-input (version 2) and v1 input-method landed (D270), state machines in `cl-wayland-server/src/text-input.lisp` and `input-method.lisp`, framework bridge in `cl-compositor-framework/src/input-method.lisp`; input panel role state and activation/deactivation/commit translation; panel placement and key forwarding are hooks, no real IME exercised |
 | `tearing-control` | 7 | v1 landed (D260), per-surface vsync/async hint; async flips and VRR `VRR_ENABLED` programming in `cf.backend.drm`/`vt`, `configure-output :adaptive-sync` |
 | `wp-color-management` | 7 | v3 landed (D259), parametric + Windows presets, output metadata and tone mapping; DRM HDR blob signalling open |
@@ -1185,7 +1185,7 @@ and CF already owned, so the port calls them instead of writing them again.
 | blur, shadows, rounded corners, animations | frame radius | 6 / 7 | rounded frame corners D163; blur, shadows and animations in 7 |
 | GLSL effect presets | no | 7 | requires GL renderer + shader loading |
 | HDR, VRR, tearing, direct scanout, explicit sync | no | 7 | |
-| keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4; pointer gestures forwarded through `pointer-gestures-v1` (D269); tablets 7 |
+| keyboard, touchpad gestures, touch, tablets | keyboard/pointer | 6 | touch 4; pointer gestures forwarded through `pointer-gestures-v1` (D269); tablet-v2 and tool/pad decode landed (D271), no rattoon tablet policy yet |
 | input methods | no | 7 | `text-input-v3` + `input-method-v1` state machines and framework bridge (D270); no rattoon IME policy or on-screen keyboard placement yet |
 | pointer lock/confinement | yes | 7 | `pointer-constraints-v1` + `relative-pointer-v1` (D266, D267) |
 | Xwayland (on demand) | yes | 7 | `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12); rattoon owns the lock/sockets, on-demand `-listenfd` start, `DISPLAY` and crash restart (D262) |

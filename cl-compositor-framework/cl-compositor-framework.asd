@@ -38,6 +38,10 @@ scene graph, seat and focus policy, and the shell protocol state machines."
                ;; method and translates its preedit and commit requests into the
                ;; text-input events the focused application sees.
                (:file "src/input-method")
+               ;; Tablet-v2 devices, tools and pads: the headless compositor's
+               ;; virtual devices and the libinput event translation that reaches
+               ;; them.
+               (:file "src/tablet")
                (:file "src/tearing")
                (:file "src/color")
                (:file "src/layer-shell")

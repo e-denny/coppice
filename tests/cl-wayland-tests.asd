@@ -81,6 +81,7 @@
                              (:file "pointer-gestures")
                              (:file "text-input")
                              (:file "input-method")
+                             (:file "tablet")
                              (:file "syncobj")
                              (:file "viewporter")
                              (:file "subsurface")

@@ -56,7 +56,7 @@ decomposition is the part worth copying.
 | `cf.types.relative-pointer` | `wlr_relative_pointer_v1` | 7 | `zwp_relative_pointer_manager_v1` state machine in `cl-wayland-server/src/relative-pointer.lisp`, `send-relative-motion` as the backend seam, and libinput's unaccelerated deltas in `src/libinput.lisp` (D267) |
 | `cf.types.gestures` | `wlr_pointer_gestures_v1` | 7 | `zwp_pointer_gestures_v1` state machine in `cl-wayland-server/src/pointer-gestures.lisp` (swipe, pinch and hold objects, focus cancellation, inert objects) with libinput's gesture decode and `cf:inject-pointer-gesture` in `src/libinput.lisp`/`src/headless.lisp` (D269) |
 | `cf.types.ime` | `wlr_text_input_v3`, `wlr_input_method_v1` | 7 | `zwp_text_input_manager_v3` (version 2) and `zwp_input_method_v1` state machines in `cl-wayland-server/src/text-input.lisp` and `input-method.lisp` (text-input focus following the keyboard, double-buffered state, commit serial and staged cursor rectangle; input-method contexts, serials and panel roles), with the framework bridge in `src/input-method.lisp` activating/updating/deactivating contexts and translating preedit, commit and delete requests (D270) |
-| `cf.types.tablet` | `wlr_tablet_v2` | 7 | |
+| `cf.types.tablet` | `wlr_tablet_v2` | 7 | `tablet-v2` state machines in `cl-wayland-server/src/tablet.lisp` (manager, per-seat tablet seat, tablet, tool, pad, group, ring, strip, dial), virtual injection and libinput translation in `src/tablet.lisp`, and tool/pad event decode in `src/libinput.lisp`; cursor shapes for tools are served by `src/cursor-shape.lisp` (D271) |
 | `cf.util` | `wlr_util` | 2 | box, region, matrix, edges, time, log, xcursor |
 | (none) | `wlr_xwayland` | 7 | deliberately absent as a framework module: `xwayland-satellite` needs only `xdg-shell` + `wp-viewporter` (D12), and rattoon supervises it on demand in `src/xwayland.lisp` (D262) |
 
@@ -396,6 +396,15 @@ happened" and "no such key" are different reports.
 `LIBINPUT_EVENT_POINTER_AXIS` (403) is deliberately not decoded: since libinput 1.19 every
 scroll is also delivered as `SCROLL_WHEEL`/`SCROLL_FINGER`/`SCROLL_CONTINUOUS`, and the legacy
 event is documented as sent *in addition* -- decoding both scrolls twice.
+
+Tablet tool events 600-603 and tablet pad events 700-704 are decoded into raw events: the
+tool's static description (type, serial, Wacom tool id, capability flags), only the axes
+the event says changed, proximity/tip/button state, and the pad's button, ring, strip, key
+and dial values plus its mode group. Device info also carries the bus type and, for a pad,
+the button/ring/strip/dial counts and mode-group partition libinput reports. The driver's
+capability constants follow libinput's enum (`TABLET_TOOL` 3, `TABLET_PAD` 4, `GESTURE` 5),
+and `compositor-sink` routes the four tablet sink kinds to `cf:handle-tablet-input`
+(D271).
 
 Per-device settings are the compositor's, not the module's: `cf:set-pointer-settings` keeps
 them on the compositor and writes them to every device open now and to every device that
@@ -825,6 +834,15 @@ focus stack, cursor shapes and touch are still ahead.*
   at `wl_surface.commit`.  The compositor sees commits through
   `text-input-committed` and focus through `text-input-focus-noted`, which is
   where the framework's input-method bridge reacts.
+- **Tablets** (D271): `cl-wayland-server/src/tablet.lisp` owns the tablet-v2
+  devices and per-client objects.  Device records live on the seat so a tablet
+  seat created after a device appeared gets the same `tablet_added`/`tool_added`/
+  `pad_added` sequences; tool axis/tip/button events are delivered only while the
+  tool has a proximity surface, and pad events only while the pad has focus.
+  `cf:inject-tablet-*` in `src/tablet.lisp` creates virtual tablets/tools/pads and
+  sends protocol events, `cf:handle-tablet-input` translates libinput device and
+  tool/pad payloads into the same calls, and `set_cursor` / the cursor-shape tool
+  half are gated on the tool's proximity serial.
 - **Pointer constraints and relative motion** (D266, D267): the constraint state machine
   lives in `cl-wayland-server/src/pointer-constraints.lisp`, and the seat evaluates a
   surface's constraint at the three moments its answer can change -- pointer focus, motion,
@@ -1139,6 +1157,35 @@ first.  The framework decodes libinput's gesture event types 800-807 in
 absolute scale and angle delta, and end cancellation; `cf:inject-pointer-gesture` is the
 seam tests and a compositor use to inject the same events.
 
+**tablet-v2** (D271): `cl-wayland-server/src/tablet.lisp` owns
+`zwp_tablet_manager_v2` at version 2, `zwp_tablet_seat_v2`, `zwp_tablet_v2`,
+`zwp_tablet_tool_v2`, `zwp_tablet_pad_v2`, `zwp_tablet_pad_group_v2`,
+`zwp_tablet_pad_ring_v2`, `zwp_tablet_pad_strip_v2` and
+`zwp_tablet_pad_dial_v2`.  Physical `tablet-device`, `tablet-tool-device` and
+`tablet-pad-device` records on the seat are materialised into per-client
+resources on announcement, so a client binding late sees the devices that
+already exist.  `srv:send-tablet-tool-proximity-in` sends a fresh serial and
+`proximity_out` for the old surface/client; `-proximity-out`, `-motion`,
+`-pressure`, `-distance`, `-tilt`, `-rotation`, `-slider`, `-wheel`, `-down`,
+`-up`, `-button` and `-frame` deliver only to tools in proximity.
+`srv:send-tablet-pad-enter`/`-leave` move pad focus and send each group's
+`mode_switch`, and `-button`/`-ring`/`-ring-stop`/`-strip`/`-strip-stop`/`-dial`/
+`-mode-switch` deliver only to focused pads; feedback requests record only on
+the group's current mode serial.  `set_cursor` requires the proximity serial,
+takes a `:tablet-tool-cursor` surface role (refusing another role with the
+tool's `role` error), and is withdrawn when `wp_cursor_shape_device_v1.set_shape`
+names a shape; cursor-shape devices for tools exist and gate on the proximity
+serial.  The framework's `src/tablet.lisp` implements `cf:inject-tablet-*`
+(devices, tools, pads and events) and `cf:handle-tablet-input`, which turns
+libinput device/tool/pad payloads into announcements and events; libinput's
+decode is in `src/libinput.lisp`.  Known limits: no real tablet hardware or
+toolkit client has been exercised; framework proximity goes to the
+pointer-focused surface (falling back to keyboard focus) with no tablet
+coordinate hit-testing or grab policy; a standalone pad focuses lazily on that
+surface; libinput pad-key events are dropped because tablet-v2 has no event for
+them; totem tools map to `:pen`; the framework draws neither tablet cursor
+surfaces nor tool shapes; and no compositor bindings switch pad modes.
+
 **text-input-v3 and input-method-v1** (D270): `cl-wayland-server/src/text-input.lisp`
 owns `zwp_text_input_manager_v3` at version 2 and `zwp_text_input_v3`: one object per
 seat, pending state applied atomically at `commit`, `done` carrying the object's commit
@@ -1197,9 +1244,11 @@ The server (`cl-wayland-server/src/cursor-shape.lisp`) announces
 `pointer-cursor-shape-changed`; the framework's `src/cursor-shape.lisp` draws the default
 pictures, and the scene keeps a named-shape image beside the client's surface and the
 compositor's gesture image, with the gesture override still winning.  The tablet-tool half
-of the manager is refused: this server has no tablet protocol.  Not every CSS name has
-unique art -- aliases share the nearest picture -- and a compositor with its own theme is
-expected to replace the default.
+of the manager serves a `zwp_tablet_tool_v2` (D271): its `set_shape` is gated on the tool's
+proximity serial and surface, and it withdraws any cursor surface the tool had set.  The
+framework draws pointer shapes only; tablet cursor drawing remains a compositor policy.
+Not every CSS name has unique art -- aliases share the nearest picture -- and a compositor
+with its own theme is expected to replace the default.
 
 **color-management-v1** (D259): a client can query an output's image description, declare
 a surface's colour encoding, and ask for the preferred encoding with `surface_feedback`.

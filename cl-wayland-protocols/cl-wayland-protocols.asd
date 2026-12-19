@@ -26,7 +26,9 @@ system is written by hand."
          (:module "presentation-time"
           :components ((:wayland-protocol "presentation-time")))
          (:module "viewporter"
-          :components ((:wayland-protocol "viewporter")))))
+          :components ((:wayland-protocol "viewporter")))
+         (:module "tablet"
+          :components ((:wayland-protocol "tablet-v2")))))
        (:module "staging"
         :components
         ((:module "ext-data-control"

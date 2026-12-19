@@ -369,6 +369,20 @@ one, and they are what OUTPUTS on the compositor holds."))
    ;; bridge finds the one linked to a text input and tears it down with the
    ;; input method or the text input.
    (input-method-contexts :initform nil :accessor compositor-input-method-contexts)
+   ;; The tablet devices libinput has announced, keyed by sysname, and the tools
+   ;; seen on them, keyed by libinput's tool pointer address.  Each value is the
+   ;; server's physical record (and, for a tool, the sysname it came from) so a
+   ;; later event finds the object the client was told about.  The pad mode map
+   ;; remembers the last mode announced per (pad . group) so a libinput mode
+   ;; change sends mode_switch only when it actually changes.
+   (tablet-devices :initform (make-hash-table :test #'equal)
+                   :accessor compositor-tablet-devices)
+   (tablet-pads :initform (make-hash-table :test #'equal)
+                :accessor compositor-tablet-pads)
+   (tablet-tools :initform (make-hash-table :test #'eql)
+                 :accessor compositor-tablet-tools)
+   (tablet-pad-modes :initform (make-hash-table :test #'equal)
+                     :accessor compositor-tablet-pad-modes)
    ;; Alt+Esc, Alt+F1 and Alt+Tab by default: the smallest table that exercises the
    ;; path, which a compositor adds to with CF:ADD-KEYBINDING.
    (keybindings :initform nil :accessor compositor-keybindings)
@@ -1034,6 +1048,9 @@ global stays at version 3 rather than naming a device that does not exist."
     ;; Pointer gestures: semantic touchpad swipe, pinch and hold events reach the
     ;; client whose pointer has focus, through the gesture objects it made for it.
     (srv:add-pointer-gestures-global display)
+    ;; Tablets, their tools and their pads: tablet-v2's per-seat objects and
+    ;; the events the framework delivers from libinput or a virtual device.
+    (srv:add-tablet-manager-global display)
     ;; Text input and input methods: the application's text field state, the
     ;; input method client's context, and the on-screen keyboard's panel surfaces.
     ;; The bridge that activates a context and translates its commit and preedit

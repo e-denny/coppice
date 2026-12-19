@@ -95,15 +95,31 @@
 (defconstant +event-gesture-hold-begin+ 806)
 (defconstant +event-gesture-hold-end+ 807)
 
+;; Tablet tool events.  AXIS and TIP also carry changed axes; PROXIMITY carries
+;; the initial state of every axis; BUTTON is a tool button, not a pad button.
+(defconstant +event-tablet-tool-axis+ 600)
+(defconstant +event-tablet-tool-proximity+ 601)
+(defconstant +event-tablet-tool-tip+ 602)
+(defconstant +event-tablet-tool-button+ 603)
+;; Tablet pad events.  A pad is an auxiliary device with buttons, rings, strips
+;; and (since libinput 1.26) dials; PAD_KEY has no tablet-v2 equivalent.
+(defconstant +event-tablet-pad-button+ 700)
+(defconstant +event-tablet-pad-ring+ 701)
+(defconstant +event-tablet-pad-strip+ 702)
+(defconstant +event-tablet-pad-key+ 703)
+(defconstant +event-tablet-pad-dial+ 704)
+
 (defconstant +cap-keyboard+ 0)
 (defconstant +cap-pointer+ 1)
 (defconstant +cap-touch+ 2)
+(defconstant +cap-tablet-tool+ 3)
+(defconstant +cap-tablet-pad+ 4)
 ;; A touchpad is the device libinput calls a *gesture* device: pointer plus
 ;; gestures.  A mouse does not have it, which is the test the natural-scrolling
 ;; default in CONFIGURE-DEVICE turns on -- natural scrolling means "the content
 ;; moves with the fingers", and a wheel has no fingers.  libinput's enum, not a
-;; bit field.
-(defconstant +cap-gesture+ 3)
+;; bit field: gesture sits at 5, after TABLET_TOOL (3) and TABLET_PAD (4).
+(defconstant +cap-gesture+ 5)
 
 (defconstant +key-released+ 0)
 (defconstant +key-pressed+ 1)
@@ -295,6 +311,206 @@
 (cffi:defcfun ("libinput_event_gesture_get_angle_delta" %gesture-get-angle-delta) :double
   (event :pointer))
 
+;; tablet tool events.  The has_changed getters are required before reading an
+;; axis except on a proximity event, which carries every axis; the getters for
+;; axes a device lacks are never called.
+(cffi:defcfun ("libinput_event_get_tablet_tool_event" %get-tablet-tool-event) :pointer
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_get_tablet_pad_event" %get-tablet-pad-event) :pointer
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_tablet_tool_x_has_changed"
+               %tablet-tool-x-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_y_has_changed"
+               %tablet-tool-y-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_pressure_has_changed"
+               %tablet-tool-pressure-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_distance_has_changed"
+               %tablet-tool-distance-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_tilt_x_has_changed"
+               %tablet-tool-tilt-x-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_tilt_y_has_changed"
+               %tablet-tool-tilt-y-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_rotation_has_changed"
+               %tablet-tool-rotation-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_slider_has_changed"
+               %tablet-tool-slider-has-changed) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_wheel_has_changed"
+               %tablet-tool-wheel-has-changed) :int
+  (event :pointer))
+
+(cffi:defcfun ("libinput_event_tablet_tool_get_time"
+               %tablet-tool-get-time) :uint32
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_x_transformed"
+               %tablet-tool-get-x) :double
+  (event :pointer) (width :uint32))
+(cffi:defcfun ("libinput_event_tablet_tool_get_y_transformed"
+               %tablet-tool-get-y) :double
+  (event :pointer) (height :uint32))
+(cffi:defcfun ("libinput_event_tablet_tool_get_pressure"
+               %tablet-tool-get-pressure) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_distance"
+               %tablet-tool-get-distance) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_tilt_x"
+               %tablet-tool-get-tilt-x) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_tilt_y"
+               %tablet-tool-get-tilt-y) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_rotation"
+               %tablet-tool-get-rotation) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_slider_position"
+               %tablet-tool-get-slider) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_wheel_delta"
+               %tablet-tool-get-wheel-delta) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_wheel_delta_discrete"
+               %tablet-tool-get-wheel-clicks) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_tool"
+               %tablet-tool-get-tool) :pointer
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_proximity_state"
+               %tablet-tool-get-proximity) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_tip_state"
+               %tablet-tool-get-tip) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_button"
+               %tablet-tool-get-button) :uint32
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_tool_get_button_state"
+               %tablet-tool-get-button-state) :int
+  (event :pointer))
+
+;; tablet tool static description
+(cffi:defcfun ("libinput_tablet_tool_get_type" %tablet-tool-device-get-type) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_get_tool_id" %tablet-tool-device-get-tool-id)
+    :uint64
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_get_name" %tablet-tool-device-get-name) :pointer
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_get_serial" %tablet-tool-device-get-serial) :uint64
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_is_unique" %tablet-tool-device-is-unique) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_pressure" %tablet-tool-has-pressure) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_distance" %tablet-tool-has-distance) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_tilt" %tablet-tool-has-tilt) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_rotation" %tablet-tool-has-rotation) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_slider" %tablet-tool-has-slider) :int
+  (tool :pointer))
+(cffi:defcfun ("libinput_tablet_tool_has_wheel" %tablet-tool-has-wheel) :int
+  (tool :pointer))
+
+;; tablet pad events
+(cffi:defcfun ("libinput_event_tablet_pad_get_time" %pad-get-time) :uint32
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_ring_position"
+               %pad-get-ring-position) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_ring_number"
+               %pad-get-ring-number) :uint
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_ring_source"
+               %pad-get-ring-source) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_strip_position"
+               %pad-get-strip-position) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_strip_number"
+               %pad-get-strip-number) :uint
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_strip_source"
+               %pad-get-strip-source) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_button_number"
+               %pad-get-button-number) :uint32
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_button_state"
+               %pad-get-button-state) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_key"
+               %pad-get-key) :uint32
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_key_state"
+               %pad-get-key-state) :int
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_dial_delta_v120"
+               %pad-get-dial-delta) :double
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_dial_number"
+               %pad-get-dial-number) :uint
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_mode"
+               %pad-get-mode) :uint
+  (event :pointer))
+(cffi:defcfun ("libinput_event_tablet_pad_get_mode_group"
+               %pad-get-mode-group) :pointer
+  (event :pointer))
+
+;; tablet pad static description and mode groups
+(cffi:defcfun ("libinput_device_tablet_pad_get_num_buttons"
+               %device-pad-num-buttons) :int
+  (device :pointer))
+(cffi:defcfun ("libinput_device_tablet_pad_get_num_rings"
+               %device-pad-num-rings) :int
+  (device :pointer))
+(cffi:defcfun ("libinput_device_tablet_pad_get_num_strips"
+               %device-pad-num-strips) :int
+  (device :pointer))
+(cffi:defcfun ("libinput_device_tablet_pad_get_num_dials"
+               %device-pad-num-dials) :int
+  (device :pointer))
+(cffi:defcfun ("libinput_device_tablet_pad_get_num_mode_groups"
+               %device-pad-num-mode-groups) :int
+  (device :pointer))
+(cffi:defcfun ("libinput_device_tablet_pad_get_mode_group"
+               %device-pad-get-mode-group) :pointer
+  (device :pointer) (index :uint))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_get_index"
+               %mode-group-get-index) :uint
+  (group :pointer))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_get_mode"
+               %mode-group-get-mode) :uint
+  (group :pointer))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_get_num_modes"
+               %mode-group-get-num-modes) :uint
+  (group :pointer))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_has_button"
+               %mode-group-has-button) :int
+  (group :pointer) (button :uint32))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_has_ring"
+               %mode-group-has-ring) :int
+  (group :pointer) (ring :uint))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_has_strip"
+               %mode-group-has-strip) :int
+  (group :pointer) (strip :uint))
+(cffi:defcfun ("libinput_tablet_pad_mode_group_has_dial"
+               %mode-group-has-dial) :int
+  (group :pointer) (dial :uint))
+(cffi:defcfun ("libinput_device_get_id_bustype" %device-get-id-bustype) :uint
+  (device :pointer))
+
 ;; udev
 (cffi:defcfun ("udev_new" %udev-new) :pointer)
 (cffi:defcfun ("udev_unref" %udev-unref) :pointer (udev :pointer))
@@ -339,7 +555,16 @@
     (804 . :gesture-pinch-update)
     (805 . :gesture-pinch-end)
     (806 . :gesture-hold-begin)
-    (807 . :gesture-hold-end))
+    (807 . :gesture-hold-end)
+    (600 . :tablet-tool-axis)
+    (601 . :tablet-tool-proximity)
+    (602 . :tablet-tool-tip)
+    (603 . :tablet-tool-button)
+    (700 . :tablet-pad-button)
+    (701 . :tablet-pad-ring)
+    (702 . :tablet-pad-strip)
+    (703 . :tablet-pad-key)
+    (704 . :tablet-pad-dial))
   "libinput event type -> what this module does with it.
 
 Unlisted types are counted as ignored rather than reported as errors: a device may
@@ -386,6 +611,108 @@ the pair as separate fields."
     (1 :horizontal)
     (t nil)))
 
+;;; ---------------------------------------------------------------------------
+;;; Tablet tool and pad events
+;;; ---------------------------------------------------------------------------
+
+(defun tablet-tool-type-keyword (value)
+  "The keyword for a libinput tablet tool type VALUE.
+
+The numbers are libinput's enum; TOTEM is kept as :totem and translated to the
+nearest tablet-v2 type by the framework, because tablet-v2 has no totem entry."
+  (case value
+    (1 :pen)
+    (2 :eraser)
+    (3 :brush)
+    (4 :pencil)
+    (5 :airbrush)
+    (6 :mouse)
+    (7 :lens)
+    (8 :totem)
+    (t nil)))
+
+(defun tablet-pad-source-keyword (value)
+  "The keyword for a libinput pad ring/strip source VALUE, or NIL.
+
+libinput numbers UNKNOWN as 1 and FINGER as 2; tablet-v2 only names finger, so
+UNKNOWN is NIL and the protocol event is omitted rather than invented."
+  (case value
+    (2 :finger)
+    (t nil)))
+
+(defun tablet-tool-info (tool)
+  "A plist describing libinput tablet TOOL, copied before its event dies.
+
+The keys are :KEY (the tool pointer address, which is stable for the device's
+lifetime and is how events are matched to one physical tool), :NAME, :TOOL-TYPE,
+:HARDWARE-SERIAL (the 64-bit serial when the tool is unique), :HARDWARE-ID (the
+Wacom-format tool id) and :CAPABILITIES, a list of keywords in the order
+pressure, distance, tilt, rotation, slider and wheel."
+  (let ((name (%tablet-tool-device-get-name tool))
+        (serial (%tablet-tool-device-get-serial tool))
+        (tool-id (%tablet-tool-device-get-tool-id tool))
+        (caps '()))
+    (when (plusp (%tablet-tool-has-pressure tool)) (push :pressure caps))
+    (when (plusp (%tablet-tool-has-distance tool)) (push :distance caps))
+    (when (plusp (%tablet-tool-has-tilt tool)) (push :tilt caps))
+    (when (plusp (%tablet-tool-has-rotation tool)) (push :rotation caps))
+    (when (plusp (%tablet-tool-has-slider tool)) (push :slider caps))
+    (when (plusp (%tablet-tool-has-wheel tool)) (push :wheel caps))
+    (list :key (cffi:pointer-address tool)
+          :name (if (cffi:null-pointer-p name) "" (cffi:foreign-string-to-lisp name))
+          :tool-type (tablet-tool-type-keyword (%tablet-tool-device-get-type tool))
+          :hardware-serial (and (plusp (%tablet-tool-device-is-unique tool))
+                                (plusp serial) serial)
+          :hardware-id (and (plusp tool-id) tool-id)
+          :unique-p (plusp (%tablet-tool-device-is-unique tool))
+          :capabilities (nreverse caps))))
+
+(defun tablet-pad-info (device)
+  "A plist describing the tablet pad DEVICE, or NIL when it has no pad cap.
+
+The keys are :BUTTONS, :RINGS, :STRIPS, :DIALS and :GROUPS; each group is a
+plist of :BUTTONS (indices), :RINGS, :STRIPS, :DIALS, :MODES and :MODE.  The
+group membership is read through libinput's mode-group predicates because a
+pad's buttons and axes are partitioned into mode groups rather than being one
+flat set."
+  (let* ((buttons (max 0 (%device-pad-num-buttons device)))
+         (rings (max 0 (%device-pad-num-rings device)))
+         (strips (max 0 (%device-pad-num-strips device)))
+         (dials (max 0 (%device-pad-num-dials device)))
+         (group-count (max 0 (%device-pad-num-mode-groups device)))
+         (groups '()))
+    (loop for group-index below group-count
+          for group = (%device-pad-get-mode-group device group-index)
+          unless (cffi:null-pointer-p group)
+            do (let ((group-buttons '())
+                     (group-rings '())
+                     (group-strips '())
+                     (group-dials '()))
+                 (loop for button below buttons
+                       when (plusp (%mode-group-has-button group button))
+                         do (push button group-buttons))
+                 (loop for ring below rings
+                       when (plusp (%mode-group-has-ring group ring))
+                         do (push ring group-rings))
+                 (loop for strip below strips
+                       when (plusp (%mode-group-has-strip group strip))
+                         do (push strip group-strips))
+                 (loop for dial below dials
+                       when (plusp (%mode-group-has-dial group dial))
+                         do (push dial group-dials))
+                 (push (list :buttons (nreverse group-buttons)
+                             :rings (length group-rings)
+                             :strips (length group-strips)
+                             :dials (length group-dials)
+                             :modes (max 1 (%mode-group-get-num-modes group))
+                             :mode (%mode-group-get-mode group))
+                       groups)))
+    (list :buttons buttons
+          :rings rings
+          :strips strips
+          :dials dials
+          :groups (nreverse groups))))
+
 (defstruct (raw-event (:constructor make-raw-event))
   "One libinput event, read out of C and translated into Lisp terms.
 
@@ -416,7 +743,39 @@ test can build these without a device, a descriptor or a library."
   (button-state nil)
   (axis nil)
   (value 0d0 :type double-float)
-  (device nil))
+  (device nil)
+  ;; Tablet tool fields: TOOL is the static plist (:key :name :tool-type
+  ;; :hardware-serial :hardware-id :unique-p :capabilities); CHANGED names the
+  ;; axes present on this event; PROXIMITY is :in/:out and TIP :down/:up.
+  (tool nil)
+  (changed nil)
+  (proximity nil)
+  (tip nil)
+  (tool-button 0 :type integer)
+  (tool-button-state nil)
+  (pressure 0d0 :type double-float)
+  (distance 0d0 :type double-float)
+  (tilt-x 0d0 :type double-float)
+  (tilt-y 0d0 :type double-float)
+  (slider 0d0 :type double-float)
+  (wheel-degrees 0d0 :type double-float)
+  (wheel-clicks 0 :type integer)
+  ;; Tablet pad fields: button, ring, strip, key and dial, plus the mode group
+  ;; the event belongs to.
+  (pad-button 0 :type integer)
+  (pad-button-state nil)
+  (ring-number 0 :type integer)
+  (ring-position 0d0 :type double-float)
+  (ring-source nil)
+  (strip-number 0 :type integer)
+  (strip-position 0d0 :type double-float)
+  (strip-source nil)
+  (pad-key 0 :type integer)
+  (pad-key-state nil)
+  (dial-number 0 :type integer)
+  (dial-delta 0d0 :type double-float)
+  (pad-mode 0 :type integer)
+  (pad-mode-group 0 :type integer))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Where the pointer is
@@ -491,6 +850,8 @@ teleports."
    (buttons :initform 0 :accessor input-driver-button-count)
    (axes :initform 0 :accessor input-driver-axis-count)
    (gestures :initform 0 :accessor input-driver-gesture-count)
+   (tablet-tool-events :initform 0 :accessor input-driver-tablet-tool-count)
+   (tablet-pad-events :initform 0 :accessor input-driver-tablet-pad-count)
    (ignored :initform 0 :accessor input-driver-ignored-count)
    (unknown-keys :initform 0 :accessor input-driver-unknown-key-count)
    (added :initform 0 :accessor input-driver-device-added-count)
@@ -639,16 +1000,25 @@ session."
 (defun device-info (device)
   "A plist describing DEVICE, copied out while the event carrying it is alive.
 
-The keys are :NAME, :SYSNAME, :VENDOR, :PRODUCT and :CAPS, which holds any of
-:KEYBOARD, :POINTER, :TOUCH and :GESTURE.  A missing name becomes the empty string.
-Nothing here keeps the device pointer: libinput's device objects are refcounted, and
-the event that carried this one is destroyed as soon as the handler returns."
+The keys are :NAME, :SYSNAME, :VENDOR, :PRODUCT, :BUSTYPE, :CAPS and
+:TABLET-PAD.  CAPS holds any of :KEYBOARD, :POINTER, :TOUCH, :TABLET-TOOL,
+:TABLET-PAD and :GESTURE; :TABLET-PAD is the pad description when the device has
+the pad capability and NIL otherwise.  A missing name becomes the empty string.
+Nothing here keeps the device pointer: libinput's device objects are refcounted,
+and the event that carried this one is destroyed as soon as the handler
+returns."
   (let ((name (%device-get-name device))
         (sysname (%device-get-sysname device))
-        (caps '()))
+        (caps '())
+        (pad-info nil))
     (when (plusp (%device-has-capability device +cap-keyboard+)) (push :keyboard caps))
     (when (plusp (%device-has-capability device +cap-pointer+)) (push :pointer caps))
     (when (plusp (%device-has-capability device +cap-touch+)) (push :touch caps))
+    (when (plusp (%device-has-capability device +cap-tablet-tool+))
+      (push :tablet-tool caps))
+    (when (plusp (%device-has-capability device +cap-tablet-pad+))
+      (push :tablet-pad caps)
+      (setf pad-info (tablet-pad-info device)))
     ;; Recorded because it is the distinction the natural-scrolling default turns
     ;; on, and a device's capabilities are the only place that answer can be read
     ;; afterwards.
@@ -657,7 +1027,9 @@ the event that carried this one is destroyed as soon as the handler returns."
           :sysname (if (cffi:null-pointer-p sysname) "" (cffi:foreign-string-to-lisp sysname))
           :vendor (%device-get-id-vendor device)
           :product (%device-get-id-product device)
-          :caps (nreverse caps))))
+          :bustype (%device-get-id-bustype device)
+          :caps (nreverse caps)
+          :tablet-pad pad-info)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; What a pointer device is told to do
@@ -845,6 +1217,86 @@ later."
   (setf (gethash (getf plist :sysname) (input-driver-devices driver)) plist)
   plist)
 
+(defun tablet-axis-fields (raw)
+  "The present tablet axis fields of RAW as a plist, ready for the sink.
+
+Only axes RAW-CHANGED named are included: a value a device did not report is
+omitted rather than sent as zero, because a zero pressure is a real value."
+  (let ((fields '()))
+    (dolist (axis (raw-event-changed raw))
+      (case axis
+        (:x
+         (setf fields (append fields
+                              (list :x (raw-event-absolute-x raw)
+                                    :y (raw-event-absolute-y raw)))))
+        (:pressure
+         (setf fields (append fields (list :pressure (raw-event-pressure raw)))))
+        (:distance
+         (setf fields (append fields (list :distance (raw-event-distance raw)))))
+        (:tilt
+         (setf fields (append fields
+                              (list :tilt-x (raw-event-tilt-x raw)
+                                    :tilt-y (raw-event-tilt-y raw)))))
+        (:rotation
+         (setf fields (append fields (list :rotation (raw-event-rotation raw)))))
+        (:slider
+         (setf fields (append fields (list :slider (raw-event-slider raw)))))
+        (:wheel
+         (setf fields (append fields
+                              (list :wheel-degrees (raw-event-wheel-degrees raw)
+                                    :wheel-clicks (raw-event-wheel-clicks raw)))))))
+    fields))
+
+(defun tablet-tool-event-payload (raw)
+  "The sink payload for a decoded tablet tool RAW event."
+  (let ((base (list :time (raw-event-time raw)
+                    :device (raw-event-device raw)
+                    :tool (raw-event-tool raw))))
+    (case (raw-event-kind raw)
+      (:tablet-tool-proximity
+       (append base (list :event :proximity
+                          :proximity (raw-event-proximity raw))
+               (tablet-axis-fields raw)))
+      (:tablet-tool-axis
+       (append base (list :event :axis) (tablet-axis-fields raw)))
+      (:tablet-tool-tip
+       (append base (list :event :tip :tip (raw-event-tip raw))
+               (tablet-axis-fields raw)))
+      (:tablet-tool-button
+       (append base (list :event :button
+                          :button (raw-event-tool-button raw)
+                          :button-state (raw-event-tool-button-state raw)))))))
+
+(defun tablet-pad-event-payload (raw)
+  "The sink payload for a decoded tablet pad RAW event."
+  (let ((base (list :time (raw-event-time raw)
+                    :device (raw-event-device raw)
+                    :mode (raw-event-pad-mode raw)
+                    :mode-group (raw-event-pad-mode-group raw))))
+    (case (raw-event-kind raw)
+      (:tablet-pad-button
+       (append base (list :event :button
+                          :button (raw-event-pad-button raw)
+                          :button-state (raw-event-pad-button-state raw))))
+      (:tablet-pad-ring
+       (append base (list :event :ring
+                          :ring-number (raw-event-ring-number raw)
+                          :ring-position (raw-event-ring-position raw)
+                          :ring-source (raw-event-ring-source raw))))
+      (:tablet-pad-strip
+       (append base (list :event :strip
+                          :strip-number (raw-event-strip-number raw)
+                          :strip-position (raw-event-strip-position raw)
+                          :strip-source (raw-event-strip-source raw))))
+      (:tablet-pad-key
+       (append base (list :event :key
+                          :key (raw-event-pad-key raw)
+                          :key-state (raw-event-pad-key-state raw))))
+      (:tablet-pad-dial
+       (append base (list :event :dial
+                          :dial-number (raw-event-dial-number raw)
+                          :dial-delta (raw-event-dial-delta raw)))))))
+
 (defun apply-raw-event (driver raw)
   "Act on one decoded RAW event.
 
@@ -930,6 +1382,14 @@ kind only counts as ignored."
                       :phase :end
                       :time (raw-event-time raw)
                       :cancelled (raw-event-cancelled raw))))
+      ((:tablet-tool-axis :tablet-tool-proximity :tablet-tool-tip
+        :tablet-tool-button)
+       (incf (input-driver-tablet-tool-count driver))
+       (deliver driver :tablet-tool (tablet-tool-event-payload raw)))
+      ((:tablet-pad-button :tablet-pad-ring :tablet-pad-strip
+        :tablet-pad-key :tablet-pad-dial)
+       (incf (input-driver-tablet-pad-count driver))
+       (deliver driver :tablet-pad (tablet-pad-event-payload raw)))
       (:device-added
        (incf (input-driver-device-added-count driver))
        (deliver driver :device-added (note-device driver (raw-event-device raw))))
@@ -949,6 +1409,67 @@ kind only counts as ignored."
 ;; A libinput event pointer is valid only between libinput_get_event and
 ;; libinput_event_destroy, so every field this module keeps is copied out here and
 ;; the pointer is gone by the time policy sees the event.
+
+(defun read-tablet-tool-axes (driver raw tool-event tool-info proximity-p)
+  "Read the tablet tool axes present on TOOL-EVENT into RAW.
+
+PROXIMITY-P says the event is a proximity event, whose documentation says every
+axis carries its current value; otherwise only axes whose has_changed predicate
+is true are read, because the getters of an unchanged axis are not meaningful.
+X and Y are transformed into the driver's output size, while pressure and
+distance stay libinput's normalized doubles for the framework to scale to the
+protocol's 0..65535.  Sets RAW-EVENT-CHANGED and returns RAW."
+  (let ((caps (getf tool-info :capabilities))
+        (changed '()))
+    (flet ((read-x-y ()
+             (when (or proximity-p
+                       (plusp (%tablet-tool-x-has-changed tool-event))
+                       (plusp (%tablet-tool-y-has-changed tool-event)))
+               (setf (raw-event-absolute-x raw)
+                     (%tablet-tool-get-x tool-event
+                                         (max 1 (input-driver-width driver)))
+                     (raw-event-absolute-y raw)
+                     (%tablet-tool-get-y tool-event
+                                         (max 1 (input-driver-height driver))))
+               (push :x changed))))
+      (read-x-y)
+      (when (and (member :pressure caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-pressure-has-changed tool-event))))
+        (push :pressure changed)
+        (setf (raw-event-pressure raw) (%tablet-tool-get-pressure tool-event)))
+      (when (and (member :distance caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-distance-has-changed tool-event))))
+        (push :distance changed)
+        (setf (raw-event-distance raw) (%tablet-tool-get-distance tool-event)))
+      (when (and (member :tilt caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-tilt-x-has-changed tool-event))
+                     (plusp (%tablet-tool-tilt-y-has-changed tool-event))))
+        (push :tilt changed)
+        (setf (raw-event-tilt-x raw) (%tablet-tool-get-tilt-x tool-event)
+              (raw-event-tilt-y raw) (%tablet-tool-get-tilt-y tool-event)))
+      (when (and (member :rotation caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-rotation-has-changed tool-event))))
+        (push :rotation changed)
+        (setf (raw-event-rotation raw) (%tablet-tool-get-rotation tool-event)))
+      (when (and (member :slider caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-slider-has-changed tool-event))))
+        (push :slider changed)
+        (setf (raw-event-slider raw) (%tablet-tool-get-slider tool-event)))
+      (when (and (member :wheel caps)
+                 (or proximity-p
+                     (plusp (%tablet-tool-wheel-has-changed tool-event))))
+        (push :wheel changed)
+        (setf (raw-event-wheel-degrees raw)
+              (%tablet-tool-get-wheel-delta tool-event)
+              (raw-event-wheel-clicks raw)
+              (%tablet-tool-get-wheel-clicks tool-event))))
+    (setf (raw-event-changed raw) (nreverse changed))
+    raw))
 
 (defun read-event (driver event type)
   "Translate the libinput event pointer EVENT of TYPE into a RAW-EVENT, or NIL.
@@ -1010,6 +1531,77 @@ not later: libinput owns the event until it is destroyed."
                ((:gesture-swipe-end :gesture-pinch-end :gesture-hold-end)
                 (setf (raw-event-cancelled raw)
                       (plusp (%gesture-get-cancelled gesture)))))))
+          ((:tablet-tool-axis :tablet-tool-proximity :tablet-tool-tip
+            :tablet-tool-button)
+           (let* ((tool-event (%get-tablet-tool-event event))
+                  (tool-info (tablet-tool-info (%tablet-tool-get-tool tool-event))))
+             (setf (raw-event-time raw) (%tablet-tool-get-time tool-event)
+                   (raw-event-device raw)
+                   (device-info (%event-get-device event))
+                   (raw-event-tool raw) tool-info)
+             (case kind
+               (:tablet-tool-proximity
+                (setf (raw-event-proximity raw)
+                      (if (plusp (%tablet-tool-get-proximity tool-event))
+                          :in :out))
+                (when (eq (raw-event-proximity raw) :in)
+                  (read-tablet-tool-axes driver raw tool-event tool-info t)))
+               (:tablet-tool-axis
+                (read-tablet-tool-axes driver raw tool-event tool-info nil))
+               (:tablet-tool-tip
+                (setf (raw-event-tip raw)
+                      (if (plusp (%tablet-tool-get-tip tool-event))
+                          :down :up))
+                (read-tablet-tool-axes driver raw tool-event tool-info nil))
+               (:tablet-tool-button
+                (setf (raw-event-tool-button raw)
+                      (%tablet-tool-get-button tool-event)
+                      (raw-event-tool-button-state raw)
+                      (button-state-keyword
+                       (%tablet-tool-get-button-state tool-event)))))))
+          ((:tablet-pad-button :tablet-pad-ring :tablet-pad-strip
+            :tablet-pad-key :tablet-pad-dial)
+           (let* ((pad-event (%get-tablet-pad-event event))
+                  (group (%pad-get-mode-group pad-event)))
+             (setf (raw-event-time raw) (%pad-get-time pad-event)
+                   (raw-event-device raw)
+                   (device-info (%event-get-device event))
+                   (raw-event-pad-mode raw) (%pad-get-mode pad-event)
+                   (raw-event-pad-mode-group raw)
+                   (if (or (null group) (cffi:null-pointer-p group))
+                       0
+                       (%mode-group-get-index group)))
+             (case kind
+               (:tablet-pad-button
+                (setf (raw-event-pad-button raw)
+                      (%pad-get-button-number pad-event)
+                      (raw-event-pad-button-state raw)
+                      (button-state-keyword (%pad-get-button-state pad-event))))
+               (:tablet-pad-ring
+                (setf (raw-event-ring-number raw)
+                      (%pad-get-ring-number pad-event)
+                      (raw-event-ring-position raw)
+                      (%pad-get-ring-position pad-event)
+                      (raw-event-ring-source raw)
+                      (tablet-pad-source-keyword
+                       (%pad-get-ring-source pad-event))))
+               (:tablet-pad-strip
+                (setf (raw-event-strip-number raw)
+                      (%pad-get-strip-number pad-event)
+                      (raw-event-strip-position raw)
+                      (%pad-get-strip-position pad-event)
+                      (raw-event-strip-source raw)
+                      (tablet-pad-source-keyword
+                       (%pad-get-strip-source pad-event))))
+               (:tablet-pad-key
+                (setf (raw-event-pad-key raw) (%pad-get-key pad-event)
+                      (raw-event-pad-key-state raw)
+                      (key-state-keyword (%pad-get-key-state pad-event))))
+               (:tablet-pad-dial
+                (setf (raw-event-dial-number raw)
+                      (%pad-get-dial-number pad-event)
+                      (raw-event-dial-delta raw)
+                      (%pad-get-dial-delta pad-event))))))
           ((:device-added :device-removed)
            (setf (raw-event-device raw) (device-info (%event-get-device event)))))
         raw))))
@@ -1251,12 +1843,12 @@ map is emptied at the end either way.  Returns true."
 (defun compositor-sink (compositor)
   "The sink that feeds COMPOSITOR's seat, which is what a backend's events are for.
 
-Returns a function of (kind payload) that answers :KEY, :MOTION, :BUTTON, :AXIS and
-:GESTURE and ignores every other kind.  The calls are the ones the nested backend and
-the test harnesses use (INJECT-KEY and friends), so a key from a real keyboard takes
-exactly the path a key from a test does: through the keybindings, the grabs and the
-switcher before the focused client, and a touchpad gesture takes the path a gesture
-from a test does, through the seat's gesture objects."
+Returns a function of (kind payload) that answers :KEY, :MOTION, :BUTTON, :AXIS,
+:GESTURE, :DEVICE-ADDED, :DEVICE-REMOVED, :TABLET-TOOL and :TABLET-PAD and ignores
+every other kind.  The calls are the ones the nested backend and the test harnesses
+use (INJECT-KEY and friends), so a key from a real keyboard takes exactly the path a
+key from a test does: through the keybindings, the grabs and the switcher before the
+focused client, and a tablet event takes the path a tablet from a test does."
   (lambda (kind payload)
     (macrolet ((field (key) `(getf payload ,key)))
       (case kind
@@ -1277,6 +1869,8 @@ from a test does, through the seat's gesture objects."
                    :scale (or (field :scale) 1d0)
                    :rotation (or (field :rotation) 0d0)
                    :cancelled (field :cancelled)))
+        ((:device-added :device-removed :tablet-tool :tablet-pad)
+         (cf:handle-tablet-input compositor kind payload))
         (t nil)))))
 
 (defun start-input (compositor &key (seat-name "seat0") (udev t) session sink)

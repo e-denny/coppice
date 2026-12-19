@@ -705,6 +705,156 @@ transitions and error replies the protocol requires.")
                 #:+zwp-input-method-context-v1-invoke-action+
                 #:+zwp-input-method-context-v1-commit-state+
                 #:+zwp-input-method-context-v1-preferred-language+)
+  ;; Tablets: tablet-v2's manager, seat, tablet, tool, pad, group, ring, strip
+  ;; and dial objects.  The state machine lives in TABLET.LISP.
+  (:import-from #:tablet-v2
+                #:zwp-tablet-manager-v2.get-tablet-seat
+                #:zwp-tablet-manager-v2.destroy
+                #:zwp-tablet-seat-v2.destroy
+                #:zwp-tablet-seat-v2.tablet-added
+                #:zwp-tablet-seat-v2.tool-added
+                #:zwp-tablet-seat-v2.pad-added
+                #:zwp-tablet-v2.destroy
+                #:zwp-tablet-v2.name
+                #:zwp-tablet-v2.id
+                #:zwp-tablet-v2.path
+                #:zwp-tablet-v2.done
+                #:zwp-tablet-v2.removed
+                #:zwp-tablet-v2.bustype
+                #:zwp-tablet-tool-v2.set-cursor
+                #:zwp-tablet-tool-v2.destroy
+                #:zwp-tablet-tool-v2.type
+                #:zwp-tablet-tool-v2.hardware-serial
+                #:zwp-tablet-tool-v2.hardware-id-wacom
+                #:zwp-tablet-tool-v2.capability
+                #:zwp-tablet-tool-v2.done
+                #:zwp-tablet-tool-v2.removed
+                #:zwp-tablet-tool-v2.proximity-in
+                #:zwp-tablet-tool-v2.proximity-out
+                #:zwp-tablet-tool-v2.down
+                #:zwp-tablet-tool-v2.up
+                #:zwp-tablet-tool-v2.motion
+                #:zwp-tablet-tool-v2.pressure
+                #:zwp-tablet-tool-v2.distance
+                #:zwp-tablet-tool-v2.tilt
+                #:zwp-tablet-tool-v2.rotation
+                #:zwp-tablet-tool-v2.slider
+                #:zwp-tablet-tool-v2.wheel
+                #:zwp-tablet-tool-v2.button
+                #:zwp-tablet-tool-v2.frame
+                #:zwp-tablet-pad-v2.set-feedback
+                #:zwp-tablet-pad-v2.destroy
+                #:zwp-tablet-pad-v2.group
+                #:zwp-tablet-pad-v2.path
+                #:zwp-tablet-pad-v2.buttons
+                #:zwp-tablet-pad-v2.done
+                #:zwp-tablet-pad-v2.button
+                #:zwp-tablet-pad-v2.enter
+                #:zwp-tablet-pad-v2.leave
+                #:zwp-tablet-pad-v2.removed
+                #:zwp-tablet-pad-group-v2.destroy
+                #:zwp-tablet-pad-group-v2.buttons
+                #:zwp-tablet-pad-group-v2.ring
+                #:zwp-tablet-pad-group-v2.strip
+                #:zwp-tablet-pad-group-v2.modes
+                #:zwp-tablet-pad-group-v2.done
+                #:zwp-tablet-pad-group-v2.mode-switch
+                #:zwp-tablet-pad-group-v2.dial
+                #:zwp-tablet-pad-ring-v2.set-feedback
+                #:zwp-tablet-pad-ring-v2.destroy
+                #:zwp-tablet-pad-ring-v2.source
+                #:zwp-tablet-pad-ring-v2.angle
+                #:zwp-tablet-pad-ring-v2.stop
+                #:zwp-tablet-pad-ring-v2.frame
+                #:zwp-tablet-pad-strip-v2.set-feedback
+                #:zwp-tablet-pad-strip-v2.destroy
+                #:zwp-tablet-pad-strip-v2.source
+                #:zwp-tablet-pad-strip-v2.position
+                #:zwp-tablet-pad-strip-v2.stop
+                #:zwp-tablet-pad-strip-v2.frame
+                #:zwp-tablet-pad-dial-v2.set-feedback
+                #:zwp-tablet-pad-dial-v2.destroy
+                #:zwp-tablet-pad-dial-v2.delta
+                #:zwp-tablet-pad-dial-v2.frame
+                #:+zwp-tablet-seat-v2-tablet-added+
+                #:+zwp-tablet-seat-v2-tool-added+
+                #:+zwp-tablet-seat-v2-pad-added+
+                #:+zwp-tablet-v2-name+
+                #:+zwp-tablet-v2-id+
+                #:+zwp-tablet-v2-path+
+                #:+zwp-tablet-v2-done+
+                #:+zwp-tablet-v2-removed+
+                #:+zwp-tablet-v2-bustype+
+                #:+zwp-tablet-tool-v2-type+
+                #:+zwp-tablet-tool-v2-hardware-serial+
+                #:+zwp-tablet-tool-v2-hardware-id-wacom+
+                #:+zwp-tablet-tool-v2-capability+
+                #:+zwp-tablet-tool-v2-done+
+                #:+zwp-tablet-tool-v2-removed+
+                #:+zwp-tablet-tool-v2-proximity-in+
+                #:+zwp-tablet-tool-v2-proximity-out+
+                #:+zwp-tablet-tool-v2-down+
+                #:+zwp-tablet-tool-v2-up+
+                #:+zwp-tablet-tool-v2-motion+
+                #:+zwp-tablet-tool-v2-pressure+
+                #:+zwp-tablet-tool-v2-distance+
+                #:+zwp-tablet-tool-v2-tilt+
+                #:+zwp-tablet-tool-v2-rotation+
+                #:+zwp-tablet-tool-v2-slider+
+                #:+zwp-tablet-tool-v2-wheel+
+                #:+zwp-tablet-tool-v2-button+
+                #:+zwp-tablet-tool-v2-frame+
+                #:+zwp-tablet-pad-v2-group+
+                #:+zwp-tablet-pad-v2-path+
+                #:+zwp-tablet-pad-v2-buttons+
+                #:+zwp-tablet-pad-v2-done+
+                #:+zwp-tablet-pad-v2-button+
+                #:+zwp-tablet-pad-v2-enter+
+                #:+zwp-tablet-pad-v2-leave+
+                #:+zwp-tablet-pad-v2-removed+
+                #:+zwp-tablet-pad-group-v2-buttons+
+                #:+zwp-tablet-pad-group-v2-ring+
+                #:+zwp-tablet-pad-group-v2-strip+
+                #:+zwp-tablet-pad-group-v2-modes+
+                #:+zwp-tablet-pad-group-v2-done+
+                #:+zwp-tablet-pad-group-v2-mode-switch+
+                #:+zwp-tablet-pad-group-v2-dial+
+                #:+zwp-tablet-pad-ring-v2-source+
+                #:+zwp-tablet-pad-ring-v2-angle+
+                #:+zwp-tablet-pad-ring-v2-stop+
+                #:+zwp-tablet-pad-ring-v2-frame+
+                #:+zwp-tablet-pad-strip-v2-source+
+                #:+zwp-tablet-pad-strip-v2-position+
+                #:+zwp-tablet-pad-strip-v2-stop+
+                #:+zwp-tablet-pad-strip-v2-frame+
+                #:+zwp-tablet-pad-dial-v2-delta+
+                #:+zwp-tablet-pad-dial-v2-frame+
+                #:+zwp-tablet-tool-v2-type-pen+
+                #:+zwp-tablet-tool-v2-type-eraser+
+                #:+zwp-tablet-tool-v2-type-brush+
+                #:+zwp-tablet-tool-v2-type-pencil+
+                #:+zwp-tablet-tool-v2-type-airbrush+
+                #:+zwp-tablet-tool-v2-type-finger+
+                #:+zwp-tablet-tool-v2-type-mouse+
+                #:+zwp-tablet-tool-v2-type-lens+
+                #:+zwp-tablet-tool-v2-capability-tilt+
+                #:+zwp-tablet-tool-v2-capability-pressure+
+                #:+zwp-tablet-tool-v2-capability-distance+
+                #:+zwp-tablet-tool-v2-capability-rotation+
+                #:+zwp-tablet-tool-v2-capability-slider+
+                #:+zwp-tablet-tool-v2-capability-wheel+
+                #:+zwp-tablet-tool-v2-button-state-released+
+                #:+zwp-tablet-tool-v2-button-state-pressed+
+                #:+zwp-tablet-tool-v2-error-role+
+                #:+zwp-tablet-v2-bustype-usb+
+                #:+zwp-tablet-v2-bustype-bluetooth+
+                #:+zwp-tablet-v2-bustype-virtual+
+                #:+zwp-tablet-v2-bustype-serial+
+                #:+zwp-tablet-v2-bustype-i2c+
+                #:+zwp-tablet-pad-v2-button-state-released+
+                #:+zwp-tablet-pad-v2-button-state-pressed+
+                #:+zwp-tablet-pad-ring-v2-source-finger+
+                #:+zwp-tablet-pad-strip-v2-source-finger+)
   ;; Relative pointer: deltas for a wl_pointer's client, sharing its focus.  The
   ;; state machine lives in RELATIVE-POINTER.LISP.
   (:import-from #:relative-pointer-unstable-v1
@@ -1268,6 +1418,7 @@ transitions and error replies the protocol requires.")
    #:wp-cursor-shape-manager-v1-devices
    #:wp-cursor-shape-device-v1-manager
    #:wp-cursor-shape-device-v1-pointer
+   #:wp-cursor-shape-device-v1-tablet-tool
    #:add-cursor-shape-manager-global
    #:+cursor-shape-version+
    ;; Logical outputs, fractional scale and crop-and-scale viewports.
@@ -1836,6 +1987,123 @@ transitions and error replies the protocol requires.")
    #:pointer-gesture-focus-changed
    #:forget-pointer-pointer-gestures
    #:+pointer-gestures-version+
+   ;; Tablets: physical device records, per-client tablet-v2 resources, and the
+   ;; events the framework delivers to them.
+   #:tablet-device
+   #:tablet-device-seat
+   #:tablet-device-name
+   #:tablet-device-vid
+   #:tablet-device-pid
+   #:tablet-device-paths
+   #:tablet-device-bustype
+   #:tablet-device-removed-p
+   #:tablet-device-resources
+   #:tablet-tool-device
+   #:tablet-tool-device-seat
+   #:tablet-tool-device-name
+   #:tablet-tool-device-tool-type
+   #:tablet-tool-device-hardware-serial
+   #:tablet-tool-device-hardware-id
+   #:tablet-tool-device-capabilities
+   #:tablet-tool-device-removed-p
+   #:tablet-tool-device-resources
+   #:tablet-pad-device
+   #:tablet-pad-device-seat
+   #:tablet-pad-device-path
+   #:tablet-pad-device-tablet
+   #:tablet-pad-device-buttons
+   #:tablet-pad-device-groups
+   #:tablet-pad-device-removed-p
+   #:tablet-pad-device-resources
+   #:seat-tablets
+   #:seat-tablet-tools
+   #:seat-tablet-pads
+   #:seat-tablet-seats
+   #:zwp-tablet-manager-v2
+   #:zwp-tablet-seat-v2
+   #:zwp-tablet-v2
+   #:zwp-tablet-tool-v2
+   #:zwp-tablet-pad-v2
+   #:zwp-tablet-pad-group-v2
+   #:zwp-tablet-pad-ring-v2
+   #:zwp-tablet-pad-strip-v2
+   #:zwp-tablet-pad-dial-v2
+   #:tablet-seat-manager
+   #:tablet-seat-wl-seat
+   #:tablet-seat-core
+   #:zwp-tablet-v2-tablet-seat
+   #:zwp-tablet-v2-device
+   #:zwp-tablet-tool-v2-tablet-seat
+   #:zwp-tablet-tool-v2-device
+   #:zwp-tablet-tool-v2-proximity-surface
+   #:zwp-tablet-tool-v2-proximity-tablet
+   #:zwp-tablet-tool-v2-proximity-serial
+   #:zwp-tablet-tool-v2-cursor-surface
+   #:zwp-tablet-tool-v2-cursor-serial
+   #:zwp-tablet-tool-v2-cursor-hotspot-x
+   #:zwp-tablet-tool-v2-cursor-hotspot-y
+   #:zwp-tablet-tool-v2-cursor-shape
+   #:zwp-tablet-tool-v2-cursor-shape-devices
+   #:zwp-tablet-pad-v2-tablet-seat
+   #:zwp-tablet-pad-v2-device
+   #:zwp-tablet-pad-v2-groups
+   #:zwp-tablet-pad-v2-focus-surface
+   #:zwp-tablet-pad-v2-focus-tablet
+   #:zwp-tablet-pad-v2-focus-serial
+   #:zwp-tablet-pad-v2-button-feedback
+   #:zwp-tablet-pad-group-v2-pad
+   #:zwp-tablet-pad-group-v2-index
+   #:zwp-tablet-pad-group-v2-buttons
+   #:zwp-tablet-pad-group-v2-rings
+   #:zwp-tablet-pad-group-v2-strips
+   #:zwp-tablet-pad-group-v2-dials
+   #:zwp-tablet-pad-group-v2-modes
+   #:zwp-tablet-pad-group-v2-mode
+   #:zwp-tablet-pad-group-v2-mode-serial
+   #:zwp-tablet-pad-ring-v2-group
+   #:zwp-tablet-pad-ring-v2-index
+   #:zwp-tablet-pad-ring-v2-feedback
+   #:zwp-tablet-pad-strip-v2-group
+   #:zwp-tablet-pad-strip-v2-index
+   #:zwp-tablet-pad-strip-v2-feedback
+   #:zwp-tablet-pad-dial-v2-group
+   #:zwp-tablet-pad-dial-v2-index
+   #:zwp-tablet-pad-dial-v2-feedback
+   #:add-tablet-manager-global
+   #:add-tablet-device
+   #:remove-tablet-device
+   #:add-tablet-tool-device
+   #:remove-tablet-tool-device
+   #:add-tablet-pad-device
+   #:remove-tablet-pad-device
+   #:send-tablet-tool-proximity-in
+   #:send-tablet-tool-proximity-out
+   #:send-tablet-tool-motion
+   #:send-tablet-tool-pressure
+   #:send-tablet-tool-distance
+   #:send-tablet-tool-tilt
+   #:send-tablet-tool-rotation
+   #:send-tablet-tool-slider
+   #:send-tablet-tool-wheel
+   #:send-tablet-tool-down
+   #:send-tablet-tool-up
+   #:send-tablet-tool-button
+   #:send-tablet-tool-frame
+   #:send-tablet-pad-enter
+   #:send-tablet-pad-leave
+   #:send-tablet-pad-button
+   #:send-tablet-pad-ring
+   #:send-tablet-pad-ring-stop
+   #:send-tablet-pad-strip
+   #:send-tablet-pad-strip-stop
+   #:send-tablet-pad-dial
+   #:send-tablet-pad-mode-switch
+   #:tablet-tool-cursor-surface-cleared
+   #:tablet-tool-cursor-shape-changed
+   #:tablet-tool-type-value
+   #:tablet-tool-capability-value
+   #:tablet-bustype-value
+   #:+tablet-version+
    ;; Text input: the manager, the per-seat object, its double-buffered state and
    ;; the events a compositor's input-method bridge sends.
    #:zwp-text-input-manager-v3
@@ -1868,6 +2136,8 @@ transitions and error replies the protocol requires.")
    #:text-input-panel-shown-p
    #:seat-text-inputs
    #:surface-text-inputs
+   #:surface-tablet-tools
+   #:surface-tablet-pads
    #:add-text-input-manager-global
    #:text-input-focus-changed
    #:text-input-surface-committed

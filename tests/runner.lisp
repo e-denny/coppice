@@ -67,6 +67,7 @@
     wayland.test.pointer-gestures
     wayland.test.text-input
     wayland.test.input-method
+    wayland.test.tablet
     wayland.test.syncobj
     wayland.test.viewporter
     wayland.test.subsurface

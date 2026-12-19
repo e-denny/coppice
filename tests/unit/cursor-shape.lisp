@@ -375,7 +375,7 @@ caller passes the protocol name."
                (ok (search "wl_pointer" message))))
         (ffi:close-fd socket)))))
 
-(deftest tablet-tools-are-refused-because-none-exist
+(deftest get-tablet-tool-needs-a-tablet-tool
   (with-cursor-shape-display (display)
     (let ((socket (raw-connect display)))
       (unwind-protect
@@ -390,7 +390,7 @@ caller passes the protocol name."
                  (error-reply (read-events socket))
                (ok (= 5 object-id))
                (ok (= 0 code) "wl_display.error.invalid_object")
-               (ok (search "tablet" message))))
+               (ok (search "zwp_tablet_tool_v2" message))))
         (ffi:close-fd socket)))))
 
 ;;; ---------------------------------------------------------------------------

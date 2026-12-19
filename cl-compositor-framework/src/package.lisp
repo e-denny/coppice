@@ -1440,6 +1440,8 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:input-driver-button-count
    #:input-driver-axis-count
    #:input-driver-gesture-count
+   #:input-driver-tablet-tool-count
+   #:input-driver-tablet-pad-count
    #:input-driver-ignored-count
    #:input-driver-unknown-key-count
    #:input-driver-device-added-count
@@ -1489,12 +1491,41 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:raw-event-axis
    #:raw-event-value
    #:raw-event-device
+   #:raw-event-tool
+   #:raw-event-changed
+   #:raw-event-proximity
+   #:raw-event-tip
+   #:raw-event-tool-button
+   #:raw-event-tool-button-state
+   #:raw-event-pressure
+   #:raw-event-distance
+   #:raw-event-tilt-x
+   #:raw-event-tilt-y
+   #:raw-event-slider
+   #:raw-event-wheel-degrees
+   #:raw-event-wheel-clicks
+   #:raw-event-pad-button
+   #:raw-event-pad-button-state
+   #:raw-event-ring-number
+   #:raw-event-ring-position
+   #:raw-event-ring-source
+   #:raw-event-strip-number
+   #:raw-event-strip-position
+   #:raw-event-strip-source
+   #:raw-event-pad-key
+   #:raw-event-pad-key-state
+   #:raw-event-dial-number
+   #:raw-event-dial-delta
+   #:raw-event-pad-mode
+   #:raw-event-pad-mode-group
    #:event-kind
    #:button-name
    #:key-state-keyword
    #:button-state-keyword
    #:gesture-of-event-kind
    #:axis-keyword
+   #:tablet-tool-type-keyword
+   #:tablet-pad-source-keyword
    #:clamp-coordinate
    #:accumulate-pointer
    #:natural-scroll-p
@@ -1522,9 +1553,21 @@ SCROLL_* event, so reading both would scroll twice as fast as the finger moved."
    #:+event-gesture-pinch-end+
    #:+event-gesture-hold-begin+
    #:+event-gesture-hold-end+
+   #:+event-tablet-tool-axis+
+   #:+event-tablet-tool-proximity+
+   #:+event-tablet-tool-tip+
+   #:+event-tablet-tool-button+
+   #:+event-tablet-pad-button+
+   #:+event-tablet-pad-ring+
+   #:+event-tablet-pad-strip+
+   #:+event-tablet-pad-key+
+   #:+event-tablet-pad-dial+
    #:+cap-keyboard+
    #:+cap-pointer+
    #:+cap-touch+
+   #:+cap-tablet-tool+
+   #:+cap-tablet-pad+
+   #:+cap-gesture+
    #:+accel-profile-flat+
    #:+accel-profile-adaptive+))
 
@@ -1881,6 +1924,35 @@ the INJECT-* calls stand in for an input device.")
    #:inject-pointer-button
    #:inject-pointer-axis
    #:inject-pointer-gesture
+   #:inject-tablet-add
+   #:inject-tablet-remove
+   #:inject-tablet-tool-add
+   #:inject-tablet-tool-remove
+   #:inject-tablet-pad-add
+   #:inject-tablet-pad-remove
+   #:inject-tablet-tool-proximity-in
+   #:inject-tablet-tool-proximity-out
+   #:inject-tablet-tool-motion
+   #:inject-tablet-tool-pressure
+   #:inject-tablet-tool-distance
+   #:inject-tablet-tool-tilt
+   #:inject-tablet-tool-rotation
+   #:inject-tablet-tool-slider
+   #:inject-tablet-tool-wheel
+   #:inject-tablet-tool-down
+   #:inject-tablet-tool-up
+   #:inject-tablet-tool-button
+   #:inject-tablet-tool-frame
+   #:inject-tablet-pad-enter
+   #:inject-tablet-pad-leave
+   #:inject-tablet-pad-button
+   #:inject-tablet-pad-ring
+   #:inject-tablet-pad-ring-stop
+   #:inject-tablet-pad-strip
+   #:inject-tablet-pad-strip-stop
+   #:inject-tablet-pad-dial
+   #:inject-tablet-pad-mode-switch
+   #:handle-tablet-input
    #:compositor-target
    #:compositor-frame-count
    #:compositor-frame-preparer
@@ -2339,6 +2411,35 @@ START-SWITCHER; ADVANCE-SWITCHER lets its own policy move the selection.")
                 #:inject-pointer-button
                 #:inject-pointer-axis
                 #:inject-pointer-gesture
+                #:inject-tablet-add
+                #:inject-tablet-remove
+                #:inject-tablet-tool-add
+                #:inject-tablet-tool-remove
+                #:inject-tablet-pad-add
+                #:inject-tablet-pad-remove
+                #:inject-tablet-tool-proximity-in
+                #:inject-tablet-tool-proximity-out
+                #:inject-tablet-tool-motion
+                #:inject-tablet-tool-pressure
+                #:inject-tablet-tool-distance
+                #:inject-tablet-tool-tilt
+                #:inject-tablet-tool-rotation
+                #:inject-tablet-tool-slider
+                #:inject-tablet-tool-wheel
+                #:inject-tablet-tool-down
+                #:inject-tablet-tool-up
+                #:inject-tablet-tool-button
+                #:inject-tablet-tool-frame
+                #:inject-tablet-pad-enter
+                #:inject-tablet-pad-leave
+                #:inject-tablet-pad-button
+                #:inject-tablet-pad-ring
+                #:inject-tablet-pad-ring-stop
+                #:inject-tablet-pad-strip
+                #:inject-tablet-pad-strip-stop
+                #:inject-tablet-pad-dial
+                #:inject-tablet-pad-mode-switch
+                #:handle-tablet-input
                 #:compositor-frame-count
                 #:compositor-output-power
                 #:call-output-power
@@ -2636,6 +2737,35 @@ defines it.")
    #:inject-pointer-button
    #:inject-pointer-axis
    #:inject-pointer-gesture
+   #:inject-tablet-add
+   #:inject-tablet-remove
+   #:inject-tablet-tool-add
+   #:inject-tablet-tool-remove
+   #:inject-tablet-pad-add
+   #:inject-tablet-pad-remove
+   #:inject-tablet-tool-proximity-in
+   #:inject-tablet-tool-proximity-out
+   #:inject-tablet-tool-motion
+   #:inject-tablet-tool-pressure
+   #:inject-tablet-tool-distance
+   #:inject-tablet-tool-tilt
+   #:inject-tablet-tool-rotation
+   #:inject-tablet-tool-slider
+   #:inject-tablet-tool-wheel
+   #:inject-tablet-tool-down
+   #:inject-tablet-tool-up
+   #:inject-tablet-tool-button
+   #:inject-tablet-tool-frame
+   #:inject-tablet-pad-enter
+   #:inject-tablet-pad-leave
+   #:inject-tablet-pad-button
+   #:inject-tablet-pad-ring
+   #:inject-tablet-pad-ring-stop
+   #:inject-tablet-pad-strip
+   #:inject-tablet-pad-strip-stop
+   #:inject-tablet-pad-dial
+   #:inject-tablet-pad-mode-switch
+   #:handle-tablet-input
    #:start-input
    #:stop-input
    #:suspend-input

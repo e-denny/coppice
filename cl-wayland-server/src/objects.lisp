@@ -353,6 +353,12 @@ output can change while a client is bound to it."))
    ;; list is what SURFACE-TEXT-INPUT-COMMIT walks at commit time for the
    ;; version-2 cursor-rectangle application rule.
    (text-inputs :initform nil :accessor surface-text-inputs)
+   ;; The zwp_tablet_tool_v2 resources currently in proximity of this surface
+   ;; and the zwp_tablet_pad_v2 resources focused on it.  Both are lists because
+   ;; a client may have several tablet-seat objects; surface destruction clears
+   ;; the links so no later event names a destroyed surface.
+   (tablet-tools :initform nil :accessor surface-tablet-tools)
+   (tablet-pads :initform nil :accessor surface-tablet-pads)
    ;; The live zwp_idle_inhibitor_v1 objects made for this surface.  An idle
    ;; inhibitor is not a role: it does not change what the surface is, only what
    ;; the compositor may do to the output while the surface is visible.  More
@@ -821,6 +827,18 @@ and it does not: what changed, and whether anything changed at all."))
    ;; Text-input focus follows keyboard focus, so a seat-level list is what
    ;; SET-KEYBOARD-FOCUS walks to send enter and leave.
    (text-inputs :initform nil :accessor seat-text-inputs)
+   ;; Graphic tablets physically attached to this seat, the tools that have been
+   ;; seen on them, and the pads.  These are the compositor's device records, not
+   ;; per-client resources: a client learns about them through a
+   ;; zwp_tablet_seat_v2, which is materialised for each client from these lists
+   ;; so a client that binds late receives the same devices as one that was
+   ;; already listening.
+   (tablets :initform nil :accessor seat-tablets)
+   (tablet-tools :initform nil :accessor seat-tablet-tools)
+   (tablet-pads :initform nil :accessor seat-tablet-pads)
+   ;; The live zwp_tablet_seat_v2 objects clients have created on this seat.
+   ;; They are where later device additions are announced.
+   (tablet-seats :initform nil :accessor seat-tablet-seats)
    ;; Functions called after any selection changes, with (SEAT SOURCE PRIMARY-P).
    ;; Data-control registers its mirror here, so a selection set through
    ;; wl_data_device or the primary selection protocol reaches a clipboard
@@ -1268,13 +1286,18 @@ do."))
   ((manager :initarg :manager :initform nil
             :accessor wp-cursor-shape-device-v1-manager)
    (pointer :initarg :pointer :initform nil
-            :accessor wp-cursor-shape-device-v1-pointer))
+            :accessor wp-cursor-shape-device-v1-pointer)
+   ;; The zwp_tablet_tool_v2 this device was made for, or NIL for a pointer
+   ;; device.  At most one of POINTER and TABLET-TOOL is set.
+   (tablet-tool :initarg :tablet-tool :initform nil
+                :accessor wp-cursor-shape-device-v1-tablet-tool))
   (:documentation
-   "wp_cursor_shape_device_v1: one pointer's handle on the named-cursor protocol.
+   "wp_cursor_shape_device_v1: one wl_pointer or zwp_tablet_tool_v2 handle on
+the named-cursor protocol.
 
-The device becomes inert when its wl_pointer is destroyed; set_shape on an inert
-device is ignored rather than refused.  Destroying the device leaves the cursor
-shape in force, as the protocol says."))
+The device becomes inert when its pointer or tablet tool is destroyed; set_shape
+on an inert device is ignored rather than refused.  Destroying the device leaves
+the cursor shape in force, as the protocol says."))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Logical outputs, fractional scale, and crop-and-scale viewports
@@ -2088,3 +2111,190 @@ is the on-screen keyboard and this object records the surfaces it made."))
 
 ROLE is :TOPLEVEL after set_toplevel, :OVERLAY after set_overlay_panel, and
 NIL before either.  OUTPUT and POSITION are the arguments of set_toplevel."))
+
+
+;;; ---------------------------------------------------------------------------
+;;; Tablets
+;;;
+;;; tablet-v2 has two layers.  TABLET-DEVICE, TABLET-TOOL-DEVICE and
+;;; TABLET-PAD-DEVICE are the compositor's device records on a seat: they exist
+;;; once per physical device or tool and describe what the protocol calls the
+;;; tablet, the tool and the pad.  The ZWP-* classes below are the per-client
+;;; resources created from those records; a client that binds after a device
+;;; appeared is told about it just as one that was already listening is.  The
+;;; state machine lives in TABLET.LISP.
+;;; ---------------------------------------------------------------------------
+
+(defclass tablet-device ()
+  ((seat :initarg :seat :reader tablet-device-seat)
+   (name :initarg :name :initform "" :accessor tablet-device-name)
+   (vid :initarg :vid :initform nil :accessor tablet-device-vid)
+   (pid :initarg :pid :initform nil :accessor tablet-device-pid)
+   (paths :initarg :paths :initform nil :accessor tablet-device-paths)
+   (bustype :initarg :bustype :initform nil :accessor tablet-device-bustype)
+   (removed-p :initform nil :accessor tablet-device-removed-p)
+   ;; The zwp_tablet_v2 resources made for this device, across clients.  They
+   ;; outlive the device record when it is removed; REMOVED-P tells them no more
+   ;; events will come.
+   (resources :initform nil :accessor tablet-device-resources))
+  (:documentation
+   "A physical tablet on a seat, as the compositor knows it.
+
+NAME, VID, PID, PATHS and BUSTYPE are the static description sent through
+zwp_tablet_v2.name, id, path and bustype before done.  RESOURCES is every live
+per-client zwp_tablet_v2 made from this record."))
+
+(defclass tablet-tool-device ()
+  ((seat :initarg :seat :reader tablet-tool-device-seat)
+   (name :initarg :name :initform "" :accessor tablet-tool-device-name)
+   ;; One of the protocol's tool types: :pen, :eraser, :brush, :pencil,
+   ;; :airbrush, :finger, :mouse or :lens.
+   (tool-type :initarg :tool-type :initform :pen
+              :accessor tablet-tool-device-tool-type)
+   (hardware-serial :initarg :hardware-serial :initform nil
+                    :accessor tablet-tool-device-hardware-serial)
+   (hardware-id :initarg :hardware-id :initform nil
+                :accessor tablet-tool-device-hardware-id)
+   (capabilities :initarg :capabilities :initform nil
+                 :accessor tablet-tool-device-capabilities)
+   (removed-p :initform nil :accessor tablet-tool-device-removed-p)
+   (resources :initform nil :accessor tablet-tool-device-resources))
+  (:documentation
+   "A physical tablet tool, independent of the tablet it is used on.
+
+HARDWARE-SERIAL is the 64-bit unique serial when the tool reports one, and
+HARDWARE-ID is the Wacom-format hardware id when it has one.  CAPABILITIES is a
+list of keywords from :tilt, :pressure, :distance, :rotation, :slider and
+:wheel, sent as one capability event each before done."))
+
+(defclass tablet-pad-device ()
+  ((seat :initarg :seat :reader tablet-pad-device-seat)
+   (path :initarg :path :initform "" :accessor tablet-pad-device-path)
+   ;; The tablet the pad is physically attached to, or NIL for a standalone pad.
+   (tablet :initarg :tablet :initform nil :accessor tablet-pad-device-tablet)
+   (buttons :initarg :buttons :initform 0 :accessor tablet-pad-device-buttons)
+   ;; A list of group plists: :buttons (indices), :rings N, :strips N, :dials N,
+   ;; :modes N and :mode N.
+   (groups :initarg :groups :initform nil :accessor tablet-pad-device-groups)
+   (removed-p :initform nil :accessor tablet-pad-device-removed-p)
+   (resources :initform nil :accessor tablet-pad-device-resources))
+  (:documentation
+   "A physical tablet pad and the groups, rings, strips and dials it offers.
+
+GROUPS is the normalised group description a zwp_tablet_pad_v2 announces: one
+entry per group, each with the button indices in the group, how many rings,
+strips and dials it has, how many modes, and the starting mode."))
+
+(defclass zwp-tablet-manager-v2 (resource)
+  ()
+  (:documentation
+   "zwp_tablet_manager_v2: the global that makes per-seat tablet objects.
+
+The manager itself carries no state; destroying it leaves the tablet seats and
+everything below them alive, as the protocol requires."))
+
+(defclass zwp-tablet-seat-v2 (resource)
+  ((manager :initarg :manager :initform nil :accessor tablet-seat-manager)
+   ;; The wl_seat resource the client named, and the server seat behind it.
+   (wl-seat :initarg :wl-seat :initform nil :accessor tablet-seat-wl-seat)
+   (core :initarg :core :initform nil :accessor tablet-seat-core))
+  (:documentation
+   "zwp_tablet_seat_v2: one client's view of a seat's tablets, tools and pads.
+
+The objects for devices already present are created and announced when this
+object is created, and later additions are announced here too."))
+
+(defclass zwp-tablet-v2 (resource)
+  ((tablet-seat :initarg :tablet-seat :initform nil :accessor zwp-tablet-v2-tablet-seat)
+   (device :initarg :device :initform nil :accessor zwp-tablet-v2-device))
+  (:documentation
+   "zwp_tablet_v2: one client's handle on a physical tablet.
+
+DEVICE is the physical tablet record; it becomes NIL if only the client's
+resource outlives the seat, not when the tablet is removed -- removed is an
+event and the client is still expected to destroy the object."))
+
+(defclass zwp-tablet-tool-v2 (resource)
+  ((tablet-seat :initarg :tablet-seat :initform nil :accessor zwp-tablet-tool-v2-tablet-seat)
+   (device :initarg :device :initform nil :accessor zwp-tablet-tool-v2-device)
+   ;; Proximity state: the surface this tool is in proximity of, the tablet
+   ;; resource proximity_in named, and the serial that request carried.  NIL
+   ;; surface means the tool is out of proximity and receives no axis events.
+   (proximity-surface :initform nil :accessor zwp-tablet-tool-v2-proximity-surface)
+   (proximity-tablet :initform nil :accessor zwp-tablet-tool-v2-proximity-tablet)
+   (proximity-serial :initform nil :accessor zwp-tablet-tool-v2-proximity-serial)
+   ;; The cursor surface set_cursor named, and its hot spot and serial.
+   (cursor-surface :initform nil :accessor zwp-tablet-tool-v2-cursor-surface)
+   (cursor-serial :initform nil :accessor zwp-tablet-tool-v2-cursor-serial)
+   (cursor-hotspot-x :initform 0 :accessor zwp-tablet-tool-v2-cursor-hotspot-x)
+   (cursor-hotspot-y :initform 0 :accessor zwp-tablet-tool-v2-cursor-hotspot-y)
+   ;; The named cursor shape from wp_cursor_shape_device_v1.set_shape, or NIL
+   ;; when a surface image is in use.
+   (cursor-shape :initform nil :accessor zwp-tablet-tool-v2-cursor-shape)
+   (cursor-shape-devices :initform nil
+                         :accessor zwp-tablet-tool-v2-cursor-shape-devices))
+  (:documentation
+   "zwp_tablet_tool_v2: one client's handle on a physical tool.
+
+PROXIMITY-SURFACE is the surface the tool entered on, or NIL out of proximity;
+PROXIMITY-SERIAL is the serial proximity_in carried, which set_cursor and
+wp_cursor_shape_device_v1.set_shape must echo.  CURSOR-SURFACE and CURSOR-SHAPE
+are the two mutually exclusive cursor images the client may name."))
+
+(defclass zwp-tablet-pad-v2 (resource)
+  ((tablet-seat :initarg :tablet-seat :initform nil :accessor zwp-tablet-pad-v2-tablet-seat)
+   (device :initarg :device :initform nil :accessor zwp-tablet-pad-v2-device)
+   (groups :initform nil :accessor zwp-tablet-pad-v2-groups)
+   ;; Pad focus: the surface enter named and the tablet resource that event
+   ;; carried.  Button, ring, strip and dial events go only to a focused pad.
+   (focus-surface :initform nil :accessor zwp-tablet-pad-v2-focus-surface)
+   (focus-tablet :initform nil :accessor zwp-tablet-pad-v2-focus-tablet)
+   (focus-serial :initform nil :accessor zwp-tablet-pad-v2-focus-serial)
+   ;; button index -> (description . serial) from set_feedback.
+   (button-feedback :initform nil :accessor zwp-tablet-pad-v2-button-feedback))
+  (:documentation
+   "zwp_tablet_pad_v2: one client's handle on a physical pad.
+
+GROUPS are the zwp_tablet_pad_group_v2 resources announced for this pad, and
+FOCUS-SURFACE is the surface it is currently focused on, or NIL."))
+
+(defclass zwp-tablet-pad-group-v2 (resource)
+  ((pad :initarg :pad :initform nil :accessor zwp-tablet-pad-group-v2-pad)
+   (index :initarg :index :initform 0 :accessor zwp-tablet-pad-group-v2-index)
+   (buttons :initarg :buttons :initform nil
+            :accessor zwp-tablet-pad-group-v2-buttons)
+   (rings :initform nil :accessor zwp-tablet-pad-group-v2-rings)
+   (strips :initform nil :accessor zwp-tablet-pad-group-v2-strips)
+   (dials :initform nil :accessor zwp-tablet-pad-group-v2-dials)
+   (modes :initarg :modes :initform 1 :accessor zwp-tablet-pad-group-v2-modes)
+   (mode :initarg :mode :initform 0 :accessor zwp-tablet-pad-group-v2-mode)
+   ;; The serial of the last mode_switch sent for this group, which ring/strip/
+   ;; dial set_feedback requests must echo to be accepted.
+   (mode-serial :initform nil
+                :accessor zwp-tablet-pad-group-v2-mode-serial))
+  (:documentation
+   "zwp_tablet_pad_group_v2: a group of a pad's buttons, rings, strips and dials.
+
+MODE is the current mode and MODE-SERIAL the serial of the last mode_switch
+event sent for this group."))
+
+(defclass zwp-tablet-pad-ring-v2 (resource)
+  ((group :initarg :group :initform nil :accessor zwp-tablet-pad-ring-v2-group)
+   (index :initarg :index :initform 0 :accessor zwp-tablet-pad-ring-v2-index)
+   (feedback :initform nil :accessor zwp-tablet-pad-ring-v2-feedback))
+  (:documentation
+   "zwp_tablet_pad_ring_v2: one ring on a pad group."))
+
+(defclass zwp-tablet-pad-strip-v2 (resource)
+  ((group :initarg :group :initform nil :accessor zwp-tablet-pad-strip-v2-group)
+   (index :initarg :index :initform 0 :accessor zwp-tablet-pad-strip-v2-index)
+   (feedback :initform nil :accessor zwp-tablet-pad-strip-v2-feedback))
+  (:documentation
+   "zwp_tablet_pad_strip_v2: one strip on a pad group."))
+
+(defclass zwp-tablet-pad-dial-v2 (resource)
+  ((group :initarg :group :initform nil :accessor zwp-tablet-pad-dial-v2-group)
+   (index :initarg :index :initform 0 :accessor zwp-tablet-pad-dial-v2-index)
+   (feedback :initform nil :accessor zwp-tablet-pad-dial-v2-feedback))
+  (:documentation
+   "zwp_tablet_pad_dial_v2: one dial on a pad group (protocol version 2)."))

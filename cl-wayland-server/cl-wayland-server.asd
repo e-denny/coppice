@@ -33,6 +33,10 @@ Not a libwayland-server binding: the wire format and the object model are ours."
                (:file "src/subcompositor")
                (:file "src/region")
                (:file "src/xdg-shell")
+               ;; Paper tablets and their pads: tablet-v2 resources belong to the
+               ;; seat, and cursor-shape devices for their tools link to the tool
+               ;; objects this file defines.
+               (:file "src/tablet")
                (:file "src/xdg-decoration")
                (:file "src/layer-shell")
                (:file "src/idle-inhibit")

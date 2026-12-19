@@ -383,7 +383,7 @@ explicitly authorized step (it maps a window on the user's desktop).
 - [x] a session's own acceleration speed and profile and its scrolling direction: the
       settings are written to every pointer as it arrives and to the ones already open,
       which is why the driver keeps a reference to each device (D194)
-- [ ] touch, tablet, pad, switch and gesture decoding
+- [ ] touch and switch decoding (gesture and tablet tool/pad decoding landed, D269, D271)
 - [x] xkb keymap compile, state, mods, keysyms, repeat (D57)
 - [x] keymap memfd to clients: the rules-compiled map, parsed back and by a real client (D57)
 - [ ] device-specific keymaps (one layout per seat today)
@@ -848,7 +848,8 @@ Protocols (PLAN §6 "phase 6" rows)
       resolution, and no blurry text on the clients that speak fractional-scale
 - [x] `cursor-shape-v1` (D169): the manager and per-pointer device, the enter-serial
       and focus gates, version-gated shapes, and a table of framework-drawn pictures
-      with the scene's gesture override still winning; the tablet half is refused
+      with the scene's gesture override still winning; the tablet-tool half is served
+      with proximity-serial gating since D271 (framework drawing for it is still open)
 - [ ] `keyboard-shortcuts-inhibit`
 - [x] `idle-inhibit` (D167): the manager and inhibitor state, surface-lifetime handling,
       and `cf:idle-inhibited-p`; the idle timer that will consult it is the session item
@@ -1057,7 +1058,36 @@ Session
       protocol's reset-commit string and cursor_position have no text-input-v3
       equivalent and are dropped or recorded.  `wayland.test.text-input` (18 tests)
       and `wayland.test.input-method` (15 tests) pin the state machines and the bridge.
-- [ ] tablet
+- [x] tablet (D271).
+      `zwp_tablet_manager_v2` at version 2 with per-seat `zwp_tablet_seat_v2`,
+      `zwp_tablet_v2`, `zwp_tablet_tool_v2`, `zwp_tablet_pad_v2` and the pad's
+      group, ring, strip and dial objects in `cl-wayland-server/src/tablet.lisp`.
+      Physical tablet, tool and pad records live on the seat so late clients are
+      told about existing devices; `tablet_added`/`tool_added`/`pad_added` carry
+      the static description bursts (name/id/path/bustype, tool type/serial/Wacom
+      id/capabilities, pad groups/buttons/axes/modes/dials), version 1 skips the
+      since-2 events, removing a device sends `removed` after proximity_out or
+      leave, and destroying the manager or tablet seat leaves the objects below
+      them working.  Tool events are gated by a proximity surface and carry
+      protocol coordinates/axes/tip/button serials; `set_cursor` requires the
+      proximity serial, takes a surface role with the protocol's `role` error,
+      and is replaced by `wp_cursor_shape_device_v1.set_shape`, whose tablet-tool
+      half now accepts a `zwp_tablet_tool_v2` and gates on the proximity serial.
+      Pads are focused with enter/leave, announce `mode_switch` on each group,
+      deliver button/ring/strip/dial events only while focused, and validate
+      feedback serials against the group's latest mode serial.  The framework
+      seam in `cl-compositor-framework/src/tablet.lisp` provides
+      `cf:inject-tablet-*` virtual devices/events and `cf:handle-tablet-input`,
+      the sink path from libinput; `cf.backend.libinput` decodes tool events
+      600-603 and pad events 700-704 into raw events, reads the device's bus and
+      pad mode groups, and corrects libinput's capability enum (tablet tool 3,
+      tablet pad 4, gesture 5).  Known limits: no real tablet hardware or toolkit
+      client exercised; framework proximity targets the pointer/keyboard-focused
+      surface with no coordinate hit-test or grab policy; standalone pads focus
+      lazily on that surface; libinput pad-key events are dropped; totem maps to
+      `:pen`; tablet cursor drawing and pad mode bindings are not implemented.
+      `wayland.test.tablet` (23 tests) pins the state machines, cursor shapes
+      and seam.
 - [ ] multi-GPU, output leasing, virtual outputs, DRM leasing
 - [x] animated workspace transitions, `:reveal`, and overview animations (D251, D252, D253)
 - [ ] sandboxed client sockets, per-client logging, crash reporting
