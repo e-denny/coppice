@@ -41,15 +41,26 @@ it per session; this is what a session that says nothing gets.")
   '((:arrow . ("left_ptr" "default"))
     (:ew . ("sb_h_double_arrow" "ew-resize"))
     (:ns . ("sb_v_double_arrow" "ns-resize"))
+    ;; Each corner names the theme's own corner file before the shared CSS diagonal:
+    ;; themes such as Adwaita draw a distinct top-left, top-right, bottom-left and
+    ;; bottom-right arrow, and using top_left_corner for the bottom-right corner puts
+    ;; the arrow at the wrong end of the diagonal (D272).
+    (:nw . ("top_left_corner" "nw-resize" "nwse-resize"))
+    (:ne . ("top_right_corner" "ne-resize" "nesw-resize"))
+    (:sw . ("bottom_left_corner" "sw-resize" "nesw-resize"))
+    (:se . ("bottom_right_corner" "se-resize" "nwse-resize"))
     (:nwse . ("top_left_corner" "nwse-resize"))
     (:nesw . ("top_right_corner" "nesw-resize"))
     (:move . ("fleur" "move")))
   "The X cursor files a gesture shape is looked for under, best first.
 
 The first name is the X one -- sb_h_double_arrow is the horizontal double arrow every
-theme has -- and the second is the CSS name newer themes also ship.  A theme that has
-neither falls back to the shape table, which is why this list is a preference and not a
-requirement.")
+theme has -- and the second is the CSS name newer themes also ship.  A corner has four
+names because X cursor themes distinguish the four corners (top_left_corner,
+top_right_corner, bottom_left_corner, bottom_right_corner) and some draw a one-ended
+arrow pointing out of that corner; the shared diagonal name is the last fallback for a
+theme that only carries the CSS names.  A theme that has none of them falls back to the
+shape table, which is why this list is a preference and not a requirement.")
 
 (defparameter +cursor-shape-theme-names+
   '((:default . ("left_ptr" "default"))
@@ -164,10 +175,12 @@ framework's picture, which is what a session with no theme draws anyway.")
     )
   "The shapes rattoon draws, as ASCII tables, 16 rows of 16 characters.
 
-:EW and :NS are the two axis arrows a boundary line asks for; :NWSE and :NESW are a
-floating window's corners; :MOVE is a floating window's body, where a drag moves the
-window rather than resizing it.  The arrow itself is the framework's, because it is also
-what a scene with no policy draws.")
+The :EW and :NS tables are the two axis arrows a boundary line asks for; the two
+diagonal tables are shared by a floating window's four corners (:NW and :SE use the
+nwse diagonal, :NE and :SW the nesw one); :MOVE is a floating window's body, where a drag
+moves the window rather than resizing it.  A theme's own top/bottom corner files, when
+it has them, are looked up before these shared pictures.  The arrow itself is the
+framework's, because it is also what a scene with no policy draws.")
 
 (defvar *cursor-images* (make-hash-table :test #'equal)
   "The octets each (SHAPE SIZE THEME) was turned into, so a picture is built once.
@@ -283,6 +296,18 @@ rather than an error the session has to survive."
                                  path condition))))))))
   nil)
 
+(defun built-in-cursor-shape (shape)
+  "The shape-table key whose art SHAPE draws with when no theme supplies a picture.
+
+The built-in art is the two symmetric diagonals, so the four oriented corner names
+share them: NW and SE use the :NWSE rows and NE and SW the :NESW rows.  The theme lookup
+used the oriented name already, so a theme with distinct corner files never reaches
+here."
+  (case shape
+    ((:nw :se :nwse) :nwse)
+    ((:ne :sw :nesw) :nesw)
+    (t shape)))
+
 (defun built-in-cursor-image (compositor shape)
   "SHAPE from the shape tables, resized to COMPOSITOR's cursor size."
   (let* ((size (cursor-size compositor))
@@ -291,7 +316,8 @@ rather than an error the session has to survive."
       (setf cached
             (if (eq shape :arrow)
                 (scale-arrow-image size)
-                (let ((rows (cdr (assoc shape +cursor-shape-tables+))))
+                (let ((rows (cdr (assoc (built-in-cursor-shape shape)
+                                        +cursor-shape-tables+))))
                   (unless rows
                     (error "no cursor shape named ~S; the shapes are ~{~S~^, ~} and :ARROW"
                            shape (mapcar #'car +cursor-shape-tables+)))
@@ -411,18 +437,19 @@ cursor is cached anywhere."
 (defun cursor-shape-for-edges (edges)
   "The shape a press on EDGES of a floating window would use.
 
-EDGES is FLOATING-EDGES' answer.  A corner is a diagonal arrow whose direction is the one
-the drag would grow the window in; one edge is its axis; no edge at all is the body of the
+EDGES is FLOATING-EDGES' answer.  A corner is the arrow for that corner -- :NW, :NE,
+:SW or :SE -- because an X cursor theme may draw a distinct top-left and bottom-right
+file for the same diagonal; one edge is its axis; no edge at all is the body of the
 window, where the drag moves it."
   (let ((left (and (member :left edges) t))
         (right (and (member :right edges) t))
         (top (and (member :top edges) t))
         (bottom (and (member :bottom edges) t)))
     (cond
-      ;; A corner arrow runs along the diagonal the drag grows the window on: the
-      ;; top-left and bottom-right corners run one way, the other two the other.
-      ((and (or left right) (or top bottom))
-       (if (or (and left top) (and right bottom)) :nwse :nesw))
+      ((and left top) :nw)
+      ((and right top) :ne)
+      ((and left bottom) :sw)
+      ((and right bottom) :se)
       ((or left right) :ew)
       ((or top bottom) :ns)
       (t :move))))

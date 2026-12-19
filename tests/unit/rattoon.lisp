@@ -2772,7 +2772,7 @@ with one window wants; a test with a neighbour needs the frame the new window go
 ;; gesture it announces would actually take place.
 
 (deftest every-resize-shape-is-a-sixteen-pixel-image-centred-on-the-pointer
-  (dolist (shape '(:ew :ns :nwse :nesw :move))
+  (dolist (shape '(:ew :ns :nw :ne :sw :se :nwse :nesw :move))
     (multiple-value-bind (octets width height hotspot-x hotspot-y)
         (rattoon:cursor-image shape)
       (ok (= (* 4 16 16) (length octets))
@@ -2792,6 +2792,12 @@ with one window wants; a test with a neighbour needs the frame the new window go
       "the horizontal and vertical arrows differ")
   (ok (not (equalp (rattoon:cursor-image :nwse) (rattoon:cursor-image :nesw)))
       "and the two diagonals differ")
+  (ok (not (equalp (rattoon:cursor-image :sw) (rattoon:cursor-image :se)))
+      "the bottom corners use the two diagonal directions, not the same picture")
+  (ok (equalp (rattoon:cursor-image :nw) (rattoon:cursor-image :se))
+      "the built-in NW and SE corners share the symmetric diagonal")
+  (ok (equalp (rattoon:cursor-image :ne) (rattoon:cursor-image :sw))
+      "and NE and SW share the other one")
   (ok (eq (nth-value 0 (rattoon:cursor-image :ew))
           (nth-value 0 (rattoon:cursor-image :ew)))
       "a shape is built once and kept"))
@@ -2830,8 +2836,10 @@ with one window wants; a test with a neighbour needs the frame the new window go
       (ok (eq :ew (shape-at 499 300)) "the right edge too")
       (ok (eq :ns (shape-at 400 226)) "the top edge resizes vertically")
       (ok (eq :ns (shape-at 400 374)) "the bottom edge too")
-      (ok (eq :nwse (shape-at 301 226)) "the top-left corner resizes both ways")
-      (ok (eq :nesw (shape-at 499 226)) "so does the top-right")
+      (ok (eq :nw (shape-at 301 226)) "the top-left corner resizes both ways")
+      (ok (eq :ne (shape-at 499 226)) "so does the top-right")
+      (ok (eq :sw (shape-at 301 374)) "and the bottom-left points the other way")
+      (ok (eq :se (shape-at 499 374)) "and the bottom-right points the other way")
       (ok (eq :move (shape-at 400 300)) "and the body of the window moves it")
       (ok (eq :arrow (shape-at 600 500)) "the bare region has no gesture"))
     (cf:inject-key compositor "Super_L" :released)))
@@ -4027,6 +4035,31 @@ RATTOON:*CURSOR-THEME-DIRECTORIES*."
                    "and is not the theme's picture"))
              (ok (= 24 (nth-value 1 (rattoon:cursor-image :ew compositor)))
                  "a picture is built once per shape, size and theme"))
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
+
+(deftest a-theme-s-distinct-corner-files-are-used-for-the-four-corners
+  (with-rattoon (compositor :width 400 :height 300)
+    (let* ((directory (make-test-directory))
+           (cursors (merge-pathnames "Corners/cursors/" directory))
+           (rattoon:*cursor-theme-directories* (list (namestring directory))))
+      (unwind-protect
+           (progn
+             (ensure-directories-exist cursors)
+             (write-test-xcursor (merge-pathnames "top_left_corner" cursors)
+                                 24 2 2 :pixel #xFF110000)
+             (write-test-xcursor (merge-pathnames "top_right_corner" cursors)
+                                 24 2 2 :pixel #xFF220000)
+             (write-test-xcursor (merge-pathnames "bottom_left_corner" cursors)
+                                 24 2 2 :pixel #xFF330000)
+             (write-test-xcursor (merge-pathnames "bottom_right_corner" cursors)
+                                 24 2 2 :pixel #xFF440000)
+             (apply-rule-config compositor "(set-cursor :size 24 :theme \"Corners\")")
+             (flet ((red (shape)
+                      (aref (nth-value 0 (rattoon:cursor-image shape compositor)) 2)))
+               (ok (= #x11 (red :nw)) "top-left uses top_left_corner")
+               (ok (= #x22 (red :ne)) "top-right uses top_right_corner")
+               (ok (= #x33 (red :sw)) "bottom-left uses bottom_left_corner")
+               (ok (= #x44 (red :se)) "bottom-right uses bottom_right_corner")))
         (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))))))
 
 (deftest a-theme-with-a-broken-file-is-a-fallback
